@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}Notebook{% endblock %}
+{% block content %}
+<section class="stats">
+  <div class="stat">
+    <div class="stat-num">{{ stats.total }}</div>
+    <div class="stat-label">全部题目</div>
+  </div>
+  <div class="stat">
+    <div class="stat-num t-mastered">{{ stats.mastered or 0 }}</div>
+    <div class="stat-label">已掌握</div>
+  </div>
+  <div class="stat">
+    <div class="stat-num t-wrong">{{ stats.wrong or 0 }}</div>
+    <div class="stat-label">错题</div>
+  </div>
+</section>
+
+<h2 class="section-title">模块</h2>
+{% if modules %}
+<section class="cards">
+  {% for m in modules %}
+  <a class="card module-card" href="/modules/{{ m.id }}">
+    <div class="card-title">{{ m.name }}</div>
+    <div class="card-desc">{{ m.description or '暂无描述' }}</div>
+    <div class="card-meta">
+      <span>全部 {{ m.total }}</span>
+      <span class="t-mastered">已掌握 {{ m.mastered or 0 }}</span>
+      <span class="t-wrong">错题 {{ m.wrong or 0 }}</span>
+    </div>
+  </a>
+  {% endfor %}
+</section>
+{% else %}
+<div class="empty">
+  <p>还没有模块。在左侧输入名称新建一个，比如 Redis、MySQL、计算机网络。</p>
+</div>
+{% endif %}
+
+{% if recent %}
+<h2 class="section-title">最近更新</h2>
+<ul class="recent">
+  {% for r in recent %}
+  <li>
+    <a class="recent-title" href="/questions/{{ r.id }}">{{ r.title|first_line }}</a>
+    <span class="recent-meta">
+      {{ ui.badge(r.status, status_labels) }}
+      <span class="muted">{{ r.module_name }}</span>
+      <span class="muted">{{ r.updated_at }}</span>
+    </span>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

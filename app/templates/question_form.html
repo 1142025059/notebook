@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+
+{% block title %}{{ '编辑题目' if question else '新建题目' }} · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>{{ '编辑题目' if question else '新建题目' }}</h1>
+  {% if question %}<a class="btn ghost" href="/questions/{{ question.id }}">返回题目</a>{% endif %}
+</div>
+
+<form class="stack" method="post" action="{{ action }}">
+  <label>所属模块
+    <select name="module_id" required>
+      {% for m in modules %}
+      <option value="{{ m.id }}" {% if m.id == module_id %}selected{% endif %}>{{ m.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% if not modules %}<p class="hint">还没有模块，请先在左侧新建一个。</p>{% endif %}
+
+  <label>题干（支持 Markdown）
+    <textarea name="title" rows="5" required placeholder="例如：Redis 的持久化机制有哪些？RDB 和 AOF 有什么区别？">{{ question.title if question else '' }}</textarea>
+  </label>
+
+  <div class="grid-2">
+    <label>标签（逗号分隔）
+      <input type="text" name="tags" value="{{ question.tags if question else '' }}" placeholder="持久化, AOF, RDB">
+    </label>
+    <label>状态
+      <select name="status">
+        <option value="normal" {% if not question or question.status == 'normal' %}selected{% endif %}>正常</option>
+        <option value="mastered" {% if question and question.status == 'mastered' %}selected{% endif %}>已掌握</option>
+        <option value="wrong" {% if question and question.status == 'wrong' %}selected{% endif %}>错题</option>
+      </select>
+    </label>
+  </div>
+
+  <label>来源（可选）
+    <input type="text" name="source" value="{{ question.source if question else '' }}" placeholder="手动录入 / 某份面经">
+  </label>
+
+  <div class="form-actions">
+    <button class="btn primary" type="submit" {% if not modules %}disabled{% endif %}>{{ '保存' if question else '创建' }}</button>
+  </div>
+</form>
+{% endblock %}

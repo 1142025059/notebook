@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}{{ question.title|first_line }} · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/modules/{{ module.id }}">{{ module.name }}</a>
+  <span>/</span>
+  <span>题目 #{{ question.id }}</span>
+</div>
+
+<article class="card question-card">
+  <div class="qhead-meta">
+    {{ ui.badge(question.status, status_labels) }}
+    {% for t in tags %}<span class="tag">#{{ t }}</span>{% endfor %}
+    {% if question.source %}<span class="muted">来源：{{ question.source }}</span>{% endif %}
+  </div>
+  <div class="md question-title">{{ question.title|md }}</div>
+
+  <div class="qhead-actions">
+    <form method="post" action="/questions/{{ question.id }}/status">
+      <input type="hidden" name="status" value="normal">
+      <button class="btn small {% if question.status == 'normal' %}on{% endif %}" type="submit">正常</button>
+    </form>
+    <form method="post" action="/questions/{{ question.id }}/status">
+      <input type="hidden" name="status" value="mastered">
+      <button class="btn small t-mastered-border {% if question.status == 'mastered' %}on{% endif %}" type="submit">已掌握</button>
+    </form>
+    <form method="post" action="/questions/{{ question.id }}/status">
+      <input type="hidden" name="status" value="wrong">
+      <button class="btn small t-wrong-border {% if question.status == 'wrong' %}on{% endif %}" type="submit">错题</button>
+    </form>
+    <span class="push-right"></span>
+    <a class="btn small" href="/questions/{{ question.id }}/edit">编辑</a>
+    <form method="post" action="/questions/{{ question.id }}/delete"
+          onsubmit="return confirm('确定删除这道题？它的全部作答记录也会一并删除。')">
+      <button class="btn small danger" type="submit">删除</button>
+    </form>
+  </div>
+</article>
+
+<section class="card">
+  <h2 class="section-title">写下回答</h2>
+  <form class="stack" method="post" action="/questions/{{ question.id }}/answers">
+    <textarea name="content" rows="8" required placeholder="用自己的话回答，支持 Markdown 和代码块"></textarea>
+    <div class="form-actions">
+      <span class="muted">保存后不会自动调用 AI，评审需要你手动点击。</span>
+      <button class="btn primary" type="submit">保存回答</button>
+    </div>
+  </form>
+</section>
+
+<section>
+  <h2 class="section-title">作答记录 <span class="muted">（共 {{ answers|length }} 次，新的在前）</span></h2>
+  {% if not answers %}
+  <div class="empty"><p>还没有作答记录。</p></div>
+  {% endif %}
+  {% for a in answers %}
+  <article class="card answer">
+    <header class="answer-head">
+      <span class="answer-no">第 {{ a.ordinal }} 次作答</span>
+      <span class="muted">{{ a.created_at }}</span>
+      {% if a.score is not none %}<span class="push-right"></span>{{ ui.score(a.score) }}{% endif %}
+    </header>
+    <div class="md">{{ a.content|md }}</div>
+
+    {% if a.score is not none %}
+    <div class="review">
+      <div class="review-meta muted">AI 评审 · {{ a.reviewed_at }}{% if a.model %} · {{ a.model }}{% endif %}</div>
+      <h4>评价</h4>
+      <div class="md">{{ a.comment|md }}</div>
+      <h4>补充</h4>
+      <div class="md">{{ a.gaps|md }}</div>
+      <h4>标准答案</h4>
+      <div class="md">{{ a.standard_answer|md }}</div>
+    </div>
+    {% else %}
+    <form class="review-trigger" method="post" action="/answers/{{ a.id }}/review"
+          onsubmit="return confirm('将调用 AI 模型评审这次作答，会产生模型费用。继续吗？')">
+      <button class="btn ai" type="submit">调用 AI 评审</button>
+      <span class="muted">尚未接入模型，点击后会提示未配置</span>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endblock %}

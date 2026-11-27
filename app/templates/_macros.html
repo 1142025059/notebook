@@ -1,0 +1,8 @@
+{% macro badge(status, labels) -%}
+<span class="badge badge-{{ status }}">{{ labels[status] }}</span>
+{%- endmacro %}
+
+{% macro score(value) -%}
+{%- set cls = 'good' if value >= 8 else ('mid' if value >= 5 else 'bad') -%}
+<span class="score score-{{ cls }}">{{ value }}<small>/10</small></span>
+{%- endmacro %}
