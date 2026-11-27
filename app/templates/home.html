@@ -179,6 +179,25 @@
     dragged = null;
     target = null;
   });
+
+  // 新建 / 重命名 / 删除分类改用 fetch 提交：成功后拿服务器返回的最新网格原地替换卡片，
+  // 页面不做整页刷新，滚动位置保持不动（整页刷新会弹回顶部）
+  grid.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;  // confirm() 取消的提交维持“什么都不发生”
+    e.preventDefault();
+    var form = e.target;
+    fetch(form.getAttribute('action'), { method: 'POST', body: new FormData(form) })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.text();
+      })
+      .then(function (html) {
+        var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.cat-grid');
+        if (!fresh) return;  // 服务端跳去了其他页面（如删除失败），屏幕状态与服务端一致，原地不动
+        grid.replaceChildren.apply(grid, Array.prototype.slice.call(fresh.children));
+      })
+      .catch(function () { location.reload(); });  // 网络失败拿不到新页面时，退回整页刷新兜底
+  });
 })();
 </script>
 {% endblock %}
