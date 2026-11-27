@@ -170,6 +170,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .btn-group { display: flex; align-items: center; gap: 10px; }
 .vditor-mount { margin-top: 5px; }
+
+/* 语雀式：标题渲染后不再显示 #### 源码标记（Vditor 默认在光标所在行展开显示源码） */
+.vditor-ir .vditor-reset .vditor-ir__node--expand .vditor-ir__marker--heading { display: none; }
 .hint { margin: 0; color: var(--bad); font-size: 13px; }
 
 .batch-rows { display: flex; flex-direction: column; gap: 10px; }
