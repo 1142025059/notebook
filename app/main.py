@@ -370,41 +370,41 @@ def answer_save(question_id: int, content: str = Form("")):
             return redirect("/", "题目不存在", "err")
         existing = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         if existing is None:
-            conn.execute("INSERT INTO answers (question_id, content, created_at) VALUES (?, ?, ?)",
-                         (question_id, content, ts))
-            msg = "回答已保存"
+            conn.execute("INSERT INTO answers (question_id, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                         (question_id, content, ts, ts))
         elif existing["content"] == content:
             return redirect(f"/questions/{question_id}", "回答没有变化")
         else:
-            had_review = conn.execute("SELECT 1 FROM reviews WHERE answer_id = ?", (existing["id"],)).fetchone() is not None
-            conn.execute("UPDATE answers SET content = ? WHERE id = ?", (content, existing["id"]))
-            # 回答改了，旧评审不再成立
-            conn.execute("DELETE FROM reviews WHERE answer_id = ?", (existing["id"],))
-            msg = "回答已更新，原 AI 评审已失效" if had_review else "回答已更新"
+            # 回答与评审相互独立：改回答不清掉评审，
+            # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
+            conn.execute("UPDATE answers SET content = ?, updated_at = ? WHERE id = ?",
+                         (content, ts, existing["id"]))
         conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
-    return redirect(f"/questions/{question_id}", msg)
+    return redirect(f"/questions/{question_id}", "回答已保存")
 
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
 
 def _upsert_review(conn, answer_id: int, score: int, comment: str, standard_answer: str,
-                   provider: str = "", model: str = "") -> None:
+                   reviewed_answer_updated_at: str, provider: str = "", model: str = "") -> None:
     conn.execute(
         """
-        INSERT INTO reviews (answer_id, score, comment, standard_answer, provider, model, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO reviews (answer_id, score, comment, standard_answer,
+                             reviewed_answer_updated_at, provider, model, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(answer_id) DO UPDATE SET
             score = excluded.score, comment = excluded.comment,
-            standard_answer = excluded.standard_answer, provider = excluded.provider,
-            model = excluded.model, created_at = excluded.created_at
+            standard_answer = excluded.standard_answer,
+            reviewed_answer_updated_at = excluded.reviewed_answer_updated_at,
+            provider = excluded.provider, model = excluded.model, created_at = excluded.created_at
         """,
-        (answer_id, score, comment, standard_answer, provider, model, now()),
+        (answer_id, score, comment, standard_answer, reviewed_answer_updated_at, provider, model, now()),
     )
 
 
-def _answer_question_id(conn, answer_id: int) -> int | None:
-    row = conn.execute("SELECT question_id FROM answers WHERE id = ?", (answer_id,)).fetchone()
-    return row["question_id"] if row else None
+def _get_answer(conn, answer_id: int):
+    return conn.execute("SELECT id, question_id, updated_at FROM answers WHERE id = ?",
+                        (answer_id,)).fetchone()
 
 
 @app.post("/answers/{answer_id}/review/save")
@@ -412,13 +412,14 @@ def review_save(answer_id: int, score: int = Form(...), comment: str = Form(""),
                 standard_answer: str = Form("")):
     """人工保存评审：评分、评价、标准回答都可以手动填写和修改。"""
     with db() as conn:
-        question_id = _answer_question_id(conn, answer_id)
-        if question_id is None:
+        answer = _get_answer(conn, answer_id)
+        if answer is None:
             return redirect("/", "回答不存在", "err")
         if score not in SCORE_LABELS:
-            return redirect(f"/questions/{question_id}", "评分无效，请选择 0-5 的分数", "err")
-        _upsert_review(conn, answer_id, score, comment.strip(), standard_answer.strip())
-    return redirect(f"/questions/{question_id}", "评审已保存")
+            return redirect(f"/questions/{answer['question_id']}", "评分无效，请选择 0-5 的分数", "err")
+        _upsert_review(conn, answer_id, score, comment.strip(), standard_answer.strip(),
+                       answer["updated_at"])
+    return redirect(f"/questions/{answer['question_id']}", "评审已保存")
 
 
 @app.post("/answers/{answer_id}/review")
@@ -427,7 +428,7 @@ def answer_review(answer_id: int):
     with db() as conn:
         row = conn.execute(
             """
-            SELECT a.id, a.content, a.question_id, q.title, m.name AS category_name
+            SELECT a.id, a.content, a.updated_at, a.question_id, q.title, m.name AS category_name
             FROM answers a JOIN questions q ON q.id = a.question_id JOIN modules m ON m.id = q.module_id
             WHERE a.id = ?
             """,
@@ -444,5 +445,5 @@ def answer_review(answer_id: int):
 
     with db() as conn:
         _upsert_review(conn, answer_id, result.score, result.comment, result.standard_answer,
-                       result.provider, result.model)
+                       row["updated_at"], result.provider, result.model)
     return redirect(f"/questions/{question_id}", f"AI 已填入评审，得分 {result.score}/5，可手动修改后保存")

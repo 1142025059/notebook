@@ -42,12 +42,12 @@ uvicorn app.main:app --reload --port 8000 --log-config logging.json
 |---|---|---|
 | `modules` | 分类：Redis、MySQL、操作系统等（表名沿用 module） | `name` 唯一 |
 | `questions` | 题目 | `module_id`、`title`（Markdown 题干）、`status` |
-| `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content` |
-| `reviews` | 评审（AI 填入或人工填写，可随时编辑） | `answer_id`、`score`(0-5)、`comment`、`standard_answer`、`model` |
+| `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content`、`updated_at` |
+| `reviews` | 评审（AI 填入或人工填写，可随时编辑） | `answer_id`、`score`(0-5)、`comment`、`standard_answer`、`reviewed_answer_updated_at`、`model` |
 
 设计要点：
 
-- 回答是「这道题我怎么答」的唯一版本，不保留多次作答历史；改动回答后旧评审自动失效，避免拿过期评审判断。
+- 回答与评审相互独立：保存回答不会清除评审。评审记录它针对的回答版本（`reviewed_answer_updated_at`），与回答的 `updated_at` 不一致时，详情页提示「评审可能过时」，是否更新（人工微调或 AI 重新填入）由用户决定。回答内容没变时不会刷新修改时间，避免误报过时。
 - 题目列表只展示分类、创建时间、更新时间，以及行尾的状态 / 编辑 / 删除操作。没有描述、标签这类附加信息。
 - 空分类才能删除；删除题目会级联删除它的回答和评审。
 
@@ -79,7 +79,7 @@ data/notebook.db     本地数据库（不入库）
 - [x] 分类：新建、重命名、删除
 - [x] 题目：新建（批量，一行一题）、编辑、删除，Markdown 题干
 - [x] 状态：正常 / 已掌握 / 错题，按状态与分类筛选，按关键词搜索
-- [x] 回答：一题一份，Markdown 与代码高亮，修改后旧评审失效
+- [x] 回答：一题一份，Markdown 与代码高亮；修改不清评审，按时间戳比对提示评审可能过时
 - [x] 评审：评分（0-5）/ 评价 / 标准回答可编辑，AI 可填入，提示词独立成文件（未接入模型）
 - [ ] AI 评审接入模型
 - [ ] 面经导入：粘贴 → AI 拆题并分类 → 勾选入库

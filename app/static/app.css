@@ -226,6 +226,7 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
 .review-trigger { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 13px; }
+.stale-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--mid); background: var(--mid-soft); border-radius: var(--radius); }
 .review-block .section-title { margin-top: 0; }
 .review-block h2 { margin-top: 0; }
 .card > h2:first-child { margin-top: 0; }

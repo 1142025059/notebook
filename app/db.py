@@ -28,21 +28,25 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 CREATE INDEX IF NOT EXISTS idx_questions_module ON questions(module_id, status);
 
--- 一道题只有一份回答，可以反复修改
+-- 一道题只有一份回答，可以反复修改；updated_at 即「最新修改时间」
 CREATE TABLE IF NOT EXISTS answers (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
     content     TEXT NOT NULL,
-    created_at  TEXT NOT NULL
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
 );
 
--- 一份回答至多一份评审（AI 填入或人工填写，均可再编辑）；回答改动后旧评审会被清掉
+-- 一份回答至多一份评审（AI 填入或人工填写，均可再编辑）。
+-- reviewed_answer_updated_at 记录评审针对的回答版本（answers.updated_at），
+-- 两者不一致说明回答在评审后有修改，评审可能过时，是否更新由人工决定。
 CREATE TABLE IF NOT EXISTS reviews (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
     score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
     comment         TEXT NOT NULL,
     standard_answer TEXT NOT NULL,
+    reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
     provider        TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL
@@ -94,32 +98,53 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ")"
         )
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_answers_question_unique ON answers(question_id)")
+    _migrate_answers_updated_at(conn)
     _migrate_reviews(conn)
 
 
+def _migrate_answers_updated_at(conn: sqlite3.Connection) -> None:
+    """回答没有 updated_at 的旧库补上，历史回答按创建时间起算。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(answers)")}
+    if "updated_at" not in cols:
+        conn.execute("ALTER TABLE answers ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE answers SET updated_at = created_at WHERE updated_at = ''")
+
+
 def _migrate_reviews(conn: sqlite3.Connection) -> None:
-    """旧评审是 AI 专有（0-10 分 + gaps 字段），收敛为 0-5 分三字段的人工可编辑结构。"""
+    """旧评审结构收敛：gaps 并入评价；补 reviewed_answer_updated_at 对应回答版本。"""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
-    if "gaps" not in cols:
-        return
-    conn.execute("""
-        CREATE TABLE reviews_new (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
-            score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
-            comment         TEXT NOT NULL,
-            standard_answer TEXT NOT NULL,
-            provider        TEXT NOT NULL DEFAULT '',
-            model           TEXT NOT NULL DEFAULT '',
-            created_at      TEXT NOT NULL
-        )
-    """)
-    conn.execute("""
-        INSERT INTO reviews_new (id, answer_id, score, comment, standard_answer, provider, model, created_at)
-        SELECT id, answer_id, min(score, 5),
-               comment || CASE WHEN gaps != '' THEN char(10) || char(10) || '缺失：' || gaps ELSE '' END,
-               standard_answer, provider, model, created_at
-        FROM reviews
-    """)
-    conn.execute("DROP TABLE reviews")
-    conn.execute("ALTER TABLE reviews_new RENAME TO reviews")
+    if "gaps" in cols:
+        conn.execute("""
+            CREATE TABLE reviews_new (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
+                score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
+                comment         TEXT NOT NULL,
+                standard_answer TEXT NOT NULL,
+                reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
+                provider        TEXT NOT NULL DEFAULT '',
+                model           TEXT NOT NULL DEFAULT '',
+                created_at      TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            INSERT INTO reviews_new (id, answer_id, score, comment, standard_answer,
+                                     reviewed_answer_updated_at, provider, model, created_at)
+            SELECT r.id, r.answer_id, min(r.score, 5),
+                   r.comment || CASE WHEN r.gaps != '' THEN char(10) || char(10) || '缺失：' || r.gaps ELSE '' END,
+                   r.standard_answer,
+                   COALESCE((SELECT a.updated_at FROM answers a WHERE a.id = r.answer_id), ''),
+                   r.provider, r.model, r.created_at
+            FROM reviews r
+        """)
+        conn.execute("DROP TABLE reviews")
+        conn.execute("ALTER TABLE reviews_new RENAME TO reviews")
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
+    if "reviewed_answer_updated_at" not in cols:
+        conn.execute("ALTER TABLE reviews ADD COLUMN reviewed_answer_updated_at TEXT NOT NULL DEFAULT ''")
+        # 旧评审按「对应最新回答」处理，避免迁移后全部误报过时
+        conn.execute("""
+            UPDATE reviews SET reviewed_answer_updated_at = COALESCE(
+                (SELECT a.updated_at FROM answers a WHERE a.id = reviews.answer_id), '')
+            WHERE reviewed_answer_updated_at = ''
+        """)

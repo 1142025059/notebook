@@ -23,12 +23,12 @@
 <section class="card">
   <h2 class="section-title">我的回答</h2>
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
-        {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，原有的 AI 评审也会失效，继续？')"{% endif %}>
+        {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
     <textarea name="content" rows="10" required
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
-      <span class="muted">保存不会调用 AI，评审需要手动点击。</span>
-      <button class="btn primary" type="submit">{{ '更新回答' if answer else '保存回答' }}</button>
+      <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }} · {% endif %}保存不会调用 AI</span>
+      <button class="btn primary" type="submit">保存回答</button>
     </div>
   </form>
 </section>
@@ -36,6 +36,9 @@
 <section class="card review-block">
   <h2 class="section-title">评审</h2>
   {% if answer %}
+  {% if review and review.reviewed_answer_updated_at != answer.updated_at %}
+  <p class="stale-note">回答在评审之后有修改，评审对应的是旧版本回答，可能已过时——可人工微调，或让 AI 重新填入。</p>
+  {% endif %}
   <form class="stack" method="post" action="/answers/{{ answer.id }}/review/save">
     <label>评分（0-5）
       <select name="score" required>
