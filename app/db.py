@@ -80,6 +80,19 @@ def db():
         conn.close()
 
 
+def backup_to(target: Path) -> None:
+    """用 SQLite backup API 把当前库备份成独立文件（边写入也能拿到一致的快照）。"""
+    src = get_conn()
+    try:
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+
+
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)

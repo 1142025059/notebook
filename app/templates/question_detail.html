@@ -24,7 +24,7 @@
   <h2 class="section-title">我的回答</h2>
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
         {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
-    <textarea name="content" rows="10" required
+    <textarea name="content" rows="10" data-md required
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
       <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }} · {% endif %}保存不会调用 AI</span>
@@ -49,20 +49,19 @@
       </select>
     </label>
     <label>评价（回答得怎么样，有哪些关键错误、表达不当或缺漏）
-      <textarea name="comment" rows="6" placeholder="支持 Markdown">{{ review.comment if review else '' }}</textarea>
+      <textarea name="comment" rows="6" data-md placeholder="支持 Markdown">{{ review.comment if review else '' }}</textarea>
     </label>
     <label>标准回答（面试参考答案，答到要点即可，不过分扩展）
-      <textarea name="standard_answer" rows="8" placeholder="支持 Markdown">{{ review.standard_answer if review else '' }}</textarea>
+      <textarea name="standard_answer" rows="8" data-md placeholder="支持 Markdown">{{ review.standard_answer if review else '' }}</textarea>
     </label>
     <div class="form-actions">
       {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
-      <button class="btn primary" type="submit">保存评审</button>
+      <div class="btn-group">
+        <button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
+                onclick="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>
+        <button class="btn primary" type="submit">保存评审</button>
+      </div>
     </div>
-  </form>
-  <form class="review-trigger" method="post" action="/answers/{{ answer.id }}/review"
-        onsubmit="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">
-    <button class="btn ai" type="submit">{{ 'AI 重新填入' if review else 'AI 填入' }}</button>
-    <span class="muted">AI 只负责填入数据，填入后可手动修改再保存</span>
   </form>
   {% else %}
   <p class="muted">先写下回答，再手动填写评审或让 AI 填入。</p>

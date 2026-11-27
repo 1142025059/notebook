@@ -168,6 +168,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .stack.narrow { max-width: 620px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.btn-group { display: flex; align-items: center; gap: 10px; }
+.md-toolbar { display: flex; justify-content: flex-end; margin-top: 5px; }
+.md-preview { margin-top: 8px; padding: 10px 14px; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); overflow-x: auto; }
 .hint { margin: 0; color: var(--bad); font-size: 13px; }
 
 .batch-rows { display: flex; flex-direction: column; gap: 10px; }
@@ -225,7 +228,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review-head .score { font-size: 15px; }
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
-.review-trigger { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 13px; }
 .stale-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--mid); background: var(--mid-soft); border-radius: var(--radius); }
 .review-block .section-title { margin-top: 0; }
 .review-block h2 { margin-top: 0; }

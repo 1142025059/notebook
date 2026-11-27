@@ -1,14 +1,19 @@
+import os
+import tempfile
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from .ai.reviewer import AIError, review_answer
-from .db import db, init_db, now
+from .db import backup_to, db, init_db, now
 from .render import first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -100,6 +105,16 @@ def page(request: Request, template: str, **ctx):
     return templates.TemplateResponse(request, template, ctx)
 
 
+class PreviewBody(BaseModel):
+    text: str = ""
+
+
+@app.post("/api/preview")
+def markdown_preview(body: PreviewBody):
+    """编辑时的 Markdown 预览，渲染逻辑与最终展示完全一致。"""
+    return {"html": str(render_md(body.text))}
+
+
 # ---------- 知识问答：分类网格首页 ----------
 
 @app.get("/")
@@ -112,6 +127,16 @@ def home(request: Request):
             "COALESCE(SUM(status = 'wrong'), 0) AS wrong FROM questions"
         ).fetchone()
     return page(request, "home.html", categories=categories, stats=stats)
+
+
+@app.get("/export")
+def export_data():
+    """导出数据：整库备份成 SQLite 文件，由浏览器弹出保存对话框选择位置。"""
+    filename = f"notebook_{datetime.now().strftime('%y%m%d%H%M%S')}.db"
+    tmp_path = Path(tempfile.gettempdir()) / filename
+    backup_to(tmp_path)
+    return FileResponse(tmp_path, filename=filename, media_type="application/octet-stream",
+                        background=BackgroundTask(os.remove, tmp_path))
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
