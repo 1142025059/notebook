@@ -15,49 +15,84 @@
   </div>
 </div>
 
-{% if categories %}
 <div class="cat-grid">
   {% for c in categories %}
-  <a class="cat-card" href="/categories/{{ c.id }}">
-    <div class="cat-name">{{ c.name }}</div>
-    <div class="cat-bottom">
-      <div class="cat-count">{{ c.total }} 题</div>
-      <div class="cat-flags">
-        <span>已掌握 {{ c.mastered or 0 }}</span>
-        <span>错题 {{ c.wrong or 0 }}</span>
+  <div class="cat-card">
+    <a class="cat-open" href="/categories/{{ c.id }}">
+      <div class="cat-name">{{ c.name }}</div>
+      <div class="cat-bottom">
+        <div class="cat-count">{{ c.total }} 题</div>
+        <div class="cat-flags">
+          <span>已掌握 {{ c.mastered or 0 }}</span>
+          <span>错题 {{ c.wrong or 0 }}</span>
+        </div>
       </div>
-    </div>
-  </a>
-  {% endfor %}
-</div>
-{% else %}
-<div class="empty-state">
-  <p class="muted">还没有分类，先在下面建一个，比如 Redis、MySQL、操作系统。</p>
-</div>
-{% endif %}
+    </a>
 
-<details class="manage">
-  <summary>分类管理</summary>
-  <form class="inline-form" method="post" action="/modules">
-    <input type="text" name="name" placeholder="新分类名称，如 Redis、MySQL" maxlength="40" required>
-    <button class="btn" type="submit">新建分类</button>
-  </form>
-  {% if categories %}
-  <ul class="cat-list">
-    {% for c in categories %}
-    <li>
-      <form class="inline-form" method="post" action="/modules/{{ c.id }}/update">
-        <input type="text" name="name" value="{{ c.name }}" maxlength="40" required>
-        <button class="btn small" type="submit">重命名</button>
-      </form>
-      <span class="muted">{{ c.total }} 题</span>
+    <div class="cat-actions">
+      <button type="button" class="icon-btn cat-edit" title="重命名">✎</button>
       <form method="post" action="/modules/{{ c.id }}/delete"
             onsubmit="return confirm('确定删除分类「{{ c.name }}」？只有空分类才能删除。')">
-        <button class="btn small danger" type="submit">删除</button>
+        <button type="submit" class="icon-btn danger" title="删除分类">✕</button>
       </form>
-    </li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-</details>
+    </div>
+
+    <form class="cat-panel cat-rename" method="post" action="/modules/{{ c.id }}/update" hidden
+          onsubmit="return confirm('把分类名改成「' + this.name.value.trim() + '」？')">
+      <input type="text" name="name" value="{{ c.name }}" maxlength="40" required>
+      <div class="cat-panel-actions">
+        <button class="btn small primary" type="submit">保存</button>
+        <button class="btn small cat-cancel" type="button">取消</button>
+      </div>
+    </form>
+  </div>
+  {% endfor %}
+
+  <div class="cat-card cat-new">
+    <button type="button" class="cat-new-open">＋ 新建分类</button>
+    <form class="cat-panel cat-new-form" method="post" action="/modules" hidden>
+      <input type="text" name="name" placeholder="分类名，如 MySQL" maxlength="40" required>
+      <div class="cat-panel-actions">
+        <button class="btn small primary" type="submit">创建</button>
+        <button class="btn small cat-cancel" type="button">取消</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function () {
+  function close(card) {
+    card.classList.remove('editing');
+    card.querySelectorAll('.cat-panel').forEach(function (p) { p.hidden = true; });
+  }
+
+  document.addEventListener('click', function (e) {
+    var edit = e.target.closest('.cat-edit');
+    if (edit) {
+      var card = edit.closest('.cat-card');
+      card.classList.add('editing');
+      var panel = card.querySelector('.cat-rename');
+      panel.hidden = false;
+      var input = panel.querySelector('input');
+      input.focus();
+      input.select();
+      return;
+    }
+
+    var open = e.target.closest('.cat-new-open');
+    if (open) {
+      var newCard = open.closest('.cat-card');
+      newCard.classList.add('editing');
+      var form = newCard.querySelector('.cat-new-form');
+      form.hidden = false;
+      form.querySelector('input').focus();
+      return;
+    }
+
+    var cancel = e.target.closest('.cat-cancel');
+    if (cancel) close(cancel.closest('.cat-card'));
+  });
+})();
+</script>
 {% endblock %}

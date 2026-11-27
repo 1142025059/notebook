@@ -7,7 +7,8 @@
   {% if question %}<a class="btn ghost" href="/questions/{{ question.id }}">返回题目</a>{% endif %}
 </div>
 
-<form class="stack narrow" method="post" action="{{ action }}">
+<form class="stack narrow" method="post" action="{{ action }}"
+      {% if question %}onsubmit="return confirm('保存对这道题的修改？')"{% endif %}>
   <label>分类
     <select name="category_id" required>
       {% for c in categories %}

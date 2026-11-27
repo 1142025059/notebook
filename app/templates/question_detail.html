@@ -21,15 +21,18 @@
   <div class="md question-title">{{ question.title|md }}</div>
 
   <div class="qhead-actions">
-    <form method="post" action="/questions/{{ question.id }}/status">
+    <form method="post" action="/questions/{{ question.id }}/status"
+          {% if question.status != 'normal' %}onsubmit="return confirm('把状态改为「正常」？')"{% endif %}>
       <input type="hidden" name="status" value="normal">
       <button class="btn small {% if question.status == 'normal' %}on{% endif %}" type="submit">正常</button>
     </form>
-    <form method="post" action="/questions/{{ question.id }}/status">
+    <form method="post" action="/questions/{{ question.id }}/status"
+          {% if question.status != 'mastered' %}onsubmit="return confirm('把状态改为「已掌握」？')"{% endif %}>
       <input type="hidden" name="status" value="mastered">
       <button class="btn small t-mastered-border {% if question.status == 'mastered' %}on{% endif %}" type="submit">已掌握</button>
     </form>
-    <form method="post" action="/questions/{{ question.id }}/status">
+    <form method="post" action="/questions/{{ question.id }}/status"
+          {% if question.status != 'wrong' %}onsubmit="return confirm('把状态改为「错题」？')"{% endif %}>
       <input type="hidden" name="status" value="wrong">
       <button class="btn small t-wrong-border {% if question.status == 'wrong' %}on{% endif %}" type="submit">错题</button>
     </form>
@@ -44,7 +47,8 @@
 
 <section class="card">
   <h2 class="section-title">我的回答</h2>
-  <form class="stack" method="post" action="/questions/{{ question.id }}/answer">
+  <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
+        {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，原有的 AI 评审也会失效，继续？')"{% endif %}>
     <textarea name="content" rows="10" required
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
