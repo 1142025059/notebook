@@ -95,11 +95,11 @@
     if (cancel) close(cancel.closest('.cat-card'));
   });
 
-  // 拖拽换位：按鼠标最近的卡片实时插入，松手后顺序有变化才提交
+  // 拖拽交换：拖动中源卡片原地不动，悬停的卡片高亮，松手后两者互换位置
   var grid = document.querySelector('.cat-grid');
   var dragged = null;
+  var target = null;
   var before = '';
-  var lastX = 0, lastY = 0, dir = 1;  // dir: 1=往下/右拖，-1=往回拖
 
   function cardIds() {
     return Array.prototype.map.call(grid.querySelectorAll('.cat-card[data-id]'),
@@ -116,6 +116,13 @@
     }).catch(function () { location.reload(); });
   }
 
+  function setTarget(card) {
+    if (target === card) return;
+    if (target) target.classList.remove('drop-target');
+    target = card;
+    if (target) target.classList.add('drop-target');
+  }
+
   grid.addEventListener('dragstart', function (e) {
     var card = e.target.closest('.cat-card');
     if (!card || !card.dataset.id || card.classList.contains('editing')) {
@@ -123,10 +130,8 @@
       return;
     }
     dragged = card;
+    target = null;
     before = cardIds().join(',');
-    lastX = e.clientX;
-    lastY = e.clientY;
-    dir = 1;
     card.classList.add('dragging');
     e.dataTransfer.effectAllowed = 'move';
     try { e.dataTransfer.setData('text/plain', card.dataset.id); } catch (_) {}
@@ -136,11 +141,9 @@
     if (!dragged) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    var ddx = e.clientX - lastX, ddy = e.clientY - lastY;
-    if (ddx || ddy) dir = ddy ? (ddy > 0 ? 1 : -1) : (ddx > 0 ? 1 : -1);
-    lastX = e.clientX;
-    lastY = e.clientY;
-    // 找到离鼠标中心最近的其他卡片作为落点
+    // 悬停在「新建分类」上不算有效目标
+    if (e.target.closest('.cat-new')) { setTarget(null); return; }
+    // 高亮离鼠标中心最近的卡片，松手时与它互换
     var best = null, bestDist = Infinity;
     var cards = grid.querySelectorAll('.cat-card[data-id]:not(.dragging)');
     for (var i = 0; i < cards.length; i++) {
@@ -150,22 +153,31 @@
       var d = dx * dx + dy * dy;
       if (d < bestDist) { bestDist = d; best = cards[i]; }
     }
-    if (!best) return;
-    // 往下/右拖 → 插到目标后面（占据它的槽位）；往回拖 → 插到它前面；
-    // 「新建分类」卡片不可拖也不参与落点，始终垫底
-    if (dir > 0) grid.insertBefore(dragged, best.nextSibling);
-    else grid.insertBefore(dragged, best);
+    setTarget(best);
+  });
+
+  grid.addEventListener('dragleave', function (e) {
+    // 移出网格区域时取消高亮（进入子元素也会触发 dragleave，用 relatedTarget 过滤）
+    if (dragged && !grid.contains(e.relatedTarget)) setTarget(null);
   });
 
   grid.addEventListener('drop', function (e) {
-    if (dragged) e.preventDefault();
+    e.preventDefault();
+    if (dragged && target && target !== dragged) {
+      // 互换两张卡片的位置
+      var aNext = dragged.nextSibling === target ? dragged : dragged.nextSibling;
+      grid.insertBefore(dragged, target);
+      grid.insertBefore(target, aNext);
+      if (cardIds().join(',') !== before) saveOrder();
+    }
   });
 
   grid.addEventListener('dragend', function () {
     if (!dragged) return;
     dragged.classList.remove('dragging');
+    setTarget(null);
     dragged = null;
-    if (cardIds().join(',') !== before) saveOrder();
+    target = null;
   });
 })();
 </script>

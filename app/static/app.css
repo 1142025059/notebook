@@ -88,6 +88,7 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .cat-card[data-id], .cat-card[data-id] .cat-open { cursor: grab; }
 .cat-card.dragging { opacity: 0.4; border-style: dashed; }
 .cat-card.dragging .cat-actions { opacity: 0; }
+.cat-card.drop-target { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
 .cat-open { display: flex; flex-direction: column; justify-content: space-between; height: 100%; padding: 16px; color: var(--text); }
 .cat-open:hover { text-decoration: none; }
 .cat-name { font-size: 16px; font-weight: 600; line-height: 1.4; word-break: break-word; padding-right: 44px; }
