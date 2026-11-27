@@ -38,6 +38,14 @@ def redirect(url: str, msg: str = "", kind: str = "ok") -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
 
+def safe_back(raw: str, fallback: str) -> str:
+    """只接受站内相对路径，避免被改造成外部跳转。"""
+    raw = (raw or "").strip()
+    if raw.startswith("/") and not raw.startswith("//"):
+        return raw
+    return fallback
+
+
 def load_categories(conn) -> list:
     """分类（Redis、MySQL、操作系统…）及其题目数量。"""
     return conn.execute(
@@ -143,7 +151,7 @@ def render_question_list(request: Request, category_id: int = 0,
         request, "question_list.html",
         questions=questions, current=current, counts=counts,
         total=sum(counts.values()), status=status, q=q,
-        tab_urls=tab_urls, base=base,
+        tab_urls=tab_urls, base=base, back=build_url(base, status, q),
     )
 
 
@@ -303,23 +311,24 @@ def question_update(question_id: int, category_id: int = Form(...), title: str =
 
 
 @app.post("/questions/{question_id}/status")
-def question_status(question_id: int, status: str = Form(...)):
+def question_status(question_id: int, status: str = Form(...), back: str = Form("")):
+    target = safe_back(back, f"/questions/{question_id}")
     if status not in STATUS_LABELS:
-        return redirect(f"/questions/{question_id}", "无效的状态", "err")
+        return redirect(target, "无效的状态", "err")
     with db() as conn:
         conn.execute("UPDATE questions SET status = ?, updated_at = ? WHERE id = ?", (status, now(), question_id))
-    return redirect(f"/questions/{question_id}", f"已标记为「{STATUS_LABELS[status]}」")
+    return redirect(target, f"已标记为「{STATUS_LABELS[status]}」")
 
 
 @app.post("/questions/{question_id}/delete")
-def question_delete(question_id: int):
+def question_delete(question_id: int, back: str = Form("")):
     with db() as conn:
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/", "题目不存在", "err")
         category_id = question["module_id"]
         conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-    return redirect(f"/categories/{category_id}", "题目已删除")
+    return redirect(safe_back(back, f"/categories/{category_id}"), "题目已删除")
 
 
 # ---------- 题目详情 / 回答 ----------

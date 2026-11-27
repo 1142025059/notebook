@@ -204,6 +204,13 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .qitem:last-child { border-bottom: none; }
 .qitem-title { color: var(--text); font-size: 15px; }
 .qitem-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; flex-wrap: wrap; }
+.qitem-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.qitem-actions form { display: contents; }
+.qitem-actions .btn.small { padding: 3px 9px; font-size: 12px; color: var(--muted); }
+.qitem-actions .btn.small.on { padding: 3px 9px; border-width: 1px; background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.qitem-actions .btn.small.t-mastered-border.on { background: var(--good-soft); border-color: var(--good); color: var(--good); }
+.qitem-actions .btn.small.t-wrong-border.on { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+.qitem-actions .btn.small.danger { color: var(--bad); }
 .qlist .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
 .qlist .empty p { margin: 0; }
 
@@ -212,8 +219,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 
 .question-card .qhead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
 .question-card .question-title { font-size: 15px; }
-.qhead-actions { display: flex; align-items: center; gap: 6px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
-.qhead-actions form { display: contents; }
 
 .review { padding: 14px 16px; border-left: 3px solid var(--ai); background: var(--ai-soft); border-radius: 0 var(--radius) var(--radius) 0; }
 .review-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }

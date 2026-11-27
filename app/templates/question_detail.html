@@ -19,30 +19,6 @@
     {% if question.source %}<span class="muted">来源：{{ question.source }}</span>{% endif %}
   </div>
   <div class="md question-title">{{ question.title|md }}</div>
-
-  <div class="qhead-actions">
-    <form method="post" action="/questions/{{ question.id }}/status"
-          {% if question.status != 'normal' %}onsubmit="return confirm('把状态改为「正常」？')"{% endif %}>
-      <input type="hidden" name="status" value="normal">
-      <button class="btn small {% if question.status == 'normal' %}on{% endif %}" type="submit">正常</button>
-    </form>
-    <form method="post" action="/questions/{{ question.id }}/status"
-          {% if question.status != 'mastered' %}onsubmit="return confirm('把状态改为「已掌握」？')"{% endif %}>
-      <input type="hidden" name="status" value="mastered">
-      <button class="btn small t-mastered-border {% if question.status == 'mastered' %}on{% endif %}" type="submit">已掌握</button>
-    </form>
-    <form method="post" action="/questions/{{ question.id }}/status"
-          {% if question.status != 'wrong' %}onsubmit="return confirm('把状态改为「错题」？')"{% endif %}>
-      <input type="hidden" name="status" value="wrong">
-      <button class="btn small t-wrong-border {% if question.status == 'wrong' %}on{% endif %}" type="submit">错题</button>
-    </form>
-    <span class="push-right"></span>
-    <a class="btn small" href="/questions/{{ question.id }}/edit">编辑</a>
-    <form method="post" action="/questions/{{ question.id }}/delete"
-          onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
-      <button class="btn small danger" type="submit">删除</button>
-    </form>
-  </div>
 </article>
 
 <section class="card">
