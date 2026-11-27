@@ -20,9 +20,3 @@ def first_line(text: str | None) -> str:
         if stripped:
             return stripped
     return "(无标题)"
-
-
-def split_tags(text: str | None) -> list[str]:
-    """标签以中英文逗号分隔。"""
-    normalized = (text or "").replace("，", ",")
-    return [t.strip() for t in normalized.split(",") if t.strip()]

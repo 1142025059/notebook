@@ -106,7 +106,6 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 20px; background: #eef0f3; color: var(--muted); }
 .badge-mastered { background: var(--good-soft); color: var(--good); }
 .badge-wrong { background: var(--bad-soft); color: var(--bad); }
-.tag { display: inline-block; font-size: 12px; color: var(--primary); background: var(--primary-soft); padding: 1px 8px; border-radius: 999px; line-height: 20px; }
 
 .score { font-weight: 600; padding: 0 8px; border-radius: 6px; font-size: 13px; line-height: 22px; }
 .score small { font-weight: 400; color: var(--muted); margin-left: 2px; }
@@ -189,13 +188,14 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .qhead-actions { display: flex; align-items: center; gap: 6px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
 .qhead-actions form { display: contents; }
 
-.answer-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.answer-no { font-weight: 500; }
-.review { margin-top: 14px; padding: 14px 16px; border-left: 3px solid var(--ai); background: var(--ai-soft); border-radius: 0 var(--radius) var(--radius) 0; }
+.review { padding: 14px 16px; border-left: 3px solid var(--ai); background: var(--ai-soft); border-radius: 0 var(--radius) var(--radius) 0; }
+.review-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.review-head .score { font-size: 15px; }
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
 .review-meta { font-size: 12px; }
-.review-trigger { display: flex; align-items: center; gap: 12px; margin-top: 14px; font-size: 13px; }
+.review-trigger { display: flex; align-items: center; gap: 12px; margin-top: 16px; font-size: 13px; }
+.review-block .section-title { margin-top: 0; }
 
 .empty { padding: 28px 16px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
 .empty p { margin: 0; }

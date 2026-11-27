@@ -9,7 +9,7 @@ from fastapi.templating import Jinja2Templates
 
 from .ai.reviewer import AIError, review_answer
 from .db import db, init_db, now
-from .render import first_line, render_md, split_tags
+from .render import first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -96,7 +96,7 @@ def home(request: Request):
 # ---------- 模块 ----------
 
 @app.post("/modules")
-def create_module(request: Request, name: str = Form(...), description: str = Form("")):
+def create_module(name: str = Form(...), description: str = Form("")):
     name = name.strip()
     if not name:
         return redirect("/", "模块名不能为空", "err")
@@ -147,28 +147,22 @@ def question_list(request: Request, module_id: int, status: str = "", q: str = "
     if status not in STATUS_LABELS:
         status = ""
     q = q.strip()
-    sql = """
-        SELECT q.*,
-               (SELECT COUNT(*) FROM answers a WHERE a.question_id = q.id) AS answer_count,
-               (SELECT r.score FROM answers a JOIN reviews r ON r.answer_id = a.id
-                WHERE a.question_id = q.id ORDER BY a.id DESC LIMIT 1) AS last_score
-        FROM questions q
-        WHERE q.module_id = ?
-    """
+    sql = "SELECT q.* FROM questions q WHERE q.module_id = ?"
     args: list = [module_id]
     if status:
         sql += " AND q.status = ?"
         args.append(status)
     if q:
-        sql += " AND (q.title LIKE ? OR q.tags LIKE ? OR q.source LIKE ?)"
-        args += [f"%{q}%"] * 3
+        sql += " AND (q.title LIKE ? OR q.source LIKE ?)"
+        args += [f"%{q}%"] * 2
     sql += " ORDER BY q.updated_at DESC, q.id DESC"
     with db() as conn:
         modules = load_modules(conn)
         module = get_module(conn, module_id)
         if module is None:
             return redirect("/", "模块不存在", "err")
-        counts = dict(conn.execute("SELECT status, COUNT(*) FROM questions WHERE module_id = ? GROUP BY status", (module_id,)).fetchall())
+        counts = {r[0]: r[1] for r in conn.execute(
+            "SELECT status, COUNT(*) FROM questions WHERE module_id = ? GROUP BY status", (module_id,))}
         questions = conn.execute(sql, args).fetchall()
     return page(
         request, "question_list.html", modules,
@@ -183,17 +177,13 @@ def question_list(request: Request, module_id: int, status: str = "", q: str = "
 def question_new(request: Request, module_id: int = 0):
     with db() as conn:
         modules = load_modules(conn)
-    return page(request, "question_form.html", modules, active_module=None, question=None, module_id=module_id, action="/questions")
+    return page(request, "question_form.html", modules, active_module=None, question=None,
+                module_id=module_id, action="/questions")
 
 
 @app.post("/questions")
-def question_create(
-    module_id: int = Form(...),
-    title: str = Form(...),
-    tags: str = Form(""),
-    source: str = Form(""),
-    status: str = Form("normal"),
-):
+def question_create(module_id: int = Form(...), title: str = Form(...),
+                    source: str = Form(""), status: str = Form("normal")):
     title = title.strip()
     if not title:
         return redirect("/questions/new", "题干不能为空", "err")
@@ -204,8 +194,8 @@ def question_create(
         if get_module(conn, module_id) is None:
             return redirect("/questions/new", "请选择模块", "err")
         cur = conn.execute(
-            "INSERT INTO questions (module_id, title, status, source, tags, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (module_id, title, status, source.strip(), ",".join(split_tags(tags)), ts, ts),
+            "INSERT INTO questions (module_id, title, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (module_id, title, status, source.strip(), ts, ts),
         )
         question_id = cur.lastrowid
     return redirect(f"/questions/{question_id}", "题目已创建")
@@ -219,34 +209,24 @@ def question_edit(request: Request, question_id: int):
         if question is None:
             return redirect("/", "题目不存在", "err")
         module = get_module(conn, question["module_id"])
-    return page(
-        request, "question_form.html", modules,
-        active_module=module, question=question, module_id=question["module_id"],
-        action=f"/questions/{question_id}/update",
-    )
+    return page(request, "question_form.html", modules, active_module=module, question=question,
+                module_id=question["module_id"], action=f"/questions/{question_id}/update")
 
 
 @app.post("/questions/{question_id}/update")
-def question_update(
-    question_id: int,
-    module_id: int = Form(...),
-    title: str = Form(...),
-    tags: str = Form(""),
-    source: str = Form(""),
-    status: str = Form("normal"),
-):
+def question_update(question_id: int, module_id: int = Form(...), title: str = Form(...),
+                    source: str = Form(""), status: str = Form("normal")):
     title = title.strip()
     if not title:
         return redirect(f"/questions/{question_id}/edit", "题干不能为空", "err")
     if status not in STATUS_LABELS:
         status = "normal"
     with db() as conn:
-        question = get_question(conn, question_id)
-        if question is None:
+        if get_question(conn, question_id) is None:
             return redirect("/", "题目不存在", "err")
         conn.execute(
-            "UPDATE questions SET module_id = ?, title = ?, status = ?, source = ?, tags = ?, updated_at = ? WHERE id = ?",
-            (module_id, title, status, source.strip(), ",".join(split_tags(tags)), now(), question_id),
+            "UPDATE questions SET module_id = ?, title = ?, status = ?, source = ?, updated_at = ? WHERE id = ?",
+            (module_id, title, status, source.strip(), now(), question_id),
         )
     return redirect(f"/questions/{question_id}", "题目已更新")
 
@@ -271,7 +251,7 @@ def question_delete(question_id: int):
     return redirect(f"/modules/{module_id}", "题目已删除")
 
 
-# ---------- 题目详情 / 作答 ----------
+# ---------- 题目详情 / 回答 ----------
 
 @app.get("/questions/{question_id}")
 def question_detail(request: Request, question_id: int):
@@ -281,35 +261,38 @@ def question_detail(request: Request, question_id: int):
         if question is None:
             return redirect("/", "题目不存在", "err")
         module = get_module(conn, question["module_id"])
-        answers = conn.execute(
-            """
-            SELECT a.*, r.score, r.comment, r.gaps, r.standard_answer, r.model, r.created_at AS reviewed_at
-            FROM answers a LEFT JOIN reviews r ON r.answer_id = a.id
-            WHERE a.question_id = ? ORDER BY a.id DESC
-            """,
-            (question_id,),
-        ).fetchall()
-    total = len(answers)
-    # 序号按时间正方向编：最早的一次是第 1 次
-    numbered = [dict(a, ordinal=total - i) for i, a in enumerate(answers)]
-    return page(
-        request, "question_detail.html", modules,
-        active_module=module, module=module, question=question,
-        answers=numbered, tags=split_tags(question["tags"]),
-    )
+        answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
+        review = None
+        if answer is not None:
+            review = conn.execute("SELECT * FROM reviews WHERE answer_id = ?", (answer["id"],)).fetchone()
+    return page(request, "question_detail.html", modules, active_module=module, module=module,
+                question=question, answer=answer, review=review)
 
 
-@app.post("/questions/{question_id}/answers")
-def answer_create(question_id: int, content: str = Form("")):
+@app.post("/questions/{question_id}/answer")
+def answer_save(question_id: int, content: str = Form("")):
     content = content.strip()
     if not content:
         return redirect(f"/questions/{question_id}", "回答内容不能为空", "err")
+    ts = now()
     with db() as conn:
         if get_question(conn, question_id) is None:
             return redirect("/", "题目不存在", "err")
-        conn.execute("INSERT INTO answers (question_id, content, created_at) VALUES (?, ?, ?)", (question_id, content, now()))
-        conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (now(), question_id))
-    return redirect(f"/questions/{question_id}", "回答已保存")
+        existing = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
+        if existing is None:
+            conn.execute("INSERT INTO answers (question_id, content, created_at) VALUES (?, ?, ?)",
+                         (question_id, content, ts))
+            msg = "回答已保存"
+        elif existing["content"] == content:
+            return redirect(f"/questions/{question_id}", "回答没有变化")
+        else:
+            had_review = conn.execute("SELECT 1 FROM reviews WHERE answer_id = ?", (existing["id"],)).fetchone() is not None
+            conn.execute("UPDATE answers SET content = ? WHERE id = ?", (content, existing["id"]))
+            # 回答改了，旧评审不再成立
+            conn.execute("DELETE FROM reviews WHERE answer_id = ?", (existing["id"],))
+            msg = "回答已更新，原 AI 评审已失效" if had_review else "回答已更新"
+        conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
+    return redirect(f"/questions/{question_id}", msg)
 
 
 # ---------- AI 评审（唯一入口，仅由用户点击触发） ----------
@@ -326,10 +309,8 @@ def answer_review(answer_id: int):
             (answer_id,),
         ).fetchone()
         if row is None:
-            return redirect("/", "作答记录不存在", "err")
+            return redirect("/", "回答不存在", "err")
         question_id = row["question_id"]
-        if conn.execute("SELECT 1 FROM reviews WHERE answer_id = ?", (answer_id,)).fetchone():
-            return redirect(f"/questions/{question_id}", "这次作答已经评审过了", "err")
 
     try:
         result = review_answer(row["title"], row["content"], row["module_name"])
@@ -341,6 +322,10 @@ def answer_review(answer_id: int):
             """
             INSERT INTO reviews (answer_id, score, comment, gaps, standard_answer, provider, model, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(answer_id) DO UPDATE SET
+                score = excluded.score, comment = excluded.comment, gaps = excluded.gaps,
+                standard_answer = excluded.standard_answer, provider = excluded.provider,
+                model = excluded.model, created_at = excluded.created_at
             """,
             (answer_id, result.score, result.comment, result.gaps, result.standard_answer,
              result.provider, result.model, now()),

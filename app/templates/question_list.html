@@ -37,7 +37,7 @@
     {% endfor %}
   </div>
   <div class="search">
-    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干 / 标签 / 来源">
+    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干 / 来源">
     <button class="btn" type="submit">搜索</button>
     {% if q %}<a class="btn ghost" href="/modules/{{ module.id }}{% if status %}?status={{ status }}{% endif %}">清除</a>{% endif %}
   </div>
@@ -49,11 +49,9 @@
     <a class="qitem-title" href="/questions/{{ item.id }}">{{ item.title|first_line }}</a>
     <div class="qitem-meta">
       {{ ui.badge(item.status, status_labels) }}
-      {% for t in item.tags.split(',') %}{% if t %}<span class="tag">#{{ t }}</span>{% endif %}{% endfor %}
-      {% if item.source %}<span class="muted">来源：{{ item.source }}</span>{% endif %}
-      <span class="muted">作答 {{ item.answer_count }} 次</span>
-      {% if item.last_score is not none %}{{ ui.score(item.last_score) }}{% endif %}
-      <span class="muted push-right">{{ item.updated_at[:10] }}</span>
+      <span class="muted">创建 {{ item.created_at[:16] }}</span>
+      <span class="muted">更新 {{ item.updated_at[:16] }}</span>
+      {% if item.source %}<span class="muted push-right">来源：{{ item.source }}</span>{% endif %}
     </div>
   </li>
   {% else %}

@@ -27,15 +27,16 @@ uvicorn app.main:app --reload --port 8000
 | 表 | 作用 | 关键字段 |
 |---|---|---|
 | `modules` | 模块：Redis、MySQL、操作系统等 | `name` 唯一、`description` |
-| `questions` | 题目 | `module_id`、`title`（Markdown 题干）、`status`、`tags`（逗号分隔）、`source` |
-| `answers` | 作答记录，一题可多次 | `question_id`、`content` |
-| `reviews` | AI 评审，一条作答至多一次 | `answer_id`、`score`(0-10)、`comment`、`gaps`、`standard_answer`、`model` |
+| `questions` | 题目 | `module_id`、`title`（Markdown 题干）、`status`、`source` |
+| `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content` |
+| `reviews` | AI 评审，一份回答至多一次 | `answer_id`、`score`(0-10)、`comment`、`gaps`、`standard_answer`、`model` |
 
 设计要点：
 
-- 评审挂在「作答记录」上而不是题目上，这样能看到同一题的进步曲线。
-- 模块是粗分类，标签是细粒度知识点，两者分开。
-- 空模块才能删除；删除题目会级联删除它的作答和评审。
+- 回答是「这道题我怎么答」的唯一版本，不保留多次作答历史；改动回答后旧评审自动失效，避免拿过期评审判断。
+- 题目列表只展示状态、创建时间、更新时间；标签暂不展示（数据库保留 `tags` 字段）。
+- 模块是粗分类（Redis / MySQL），后续做面经导入时用 AI 归类到模块。
+- 空模块才能删除；删除题目会级联删除它的回答和评审。
 
 ## 目录结构
 
@@ -43,7 +44,7 @@ uvicorn app.main:app --reload --port 8000
 app/
   main.py            路由与页面
   db.py              SQLite 连接、建表语句、事务
-  render.py          Markdown 渲染、标题提取、标签拆分
+  render.py          Markdown 渲染、标题提取
   ai/reviewer.py     AI 评审接口（目前是未接入的占位）
   templates/         Jinja2 页面
   static/            样式与代码高亮
@@ -62,7 +63,7 @@ data/notebook.db     本地数据库（不入库）
 - [x] 模块：新建、重命名、删除
 - [x] 题目：新建、编辑、删除，Markdown 题干，标签，来源
 - [x] 状态：正常 / 已掌握 / 错题，按状态筛选，按关键词搜索
-- [x] 作答记录：多次作答，Markdown 与代码高亮
+- [x] 作答：一题一份回答，Markdown 与代码高亮，修改后旧评审失效
 - [x] AI 评审的接口、数据表、触发入口（未接入模型）
 - [ ] AI 评审接入模型
 - [ ] 面经导入：粘贴 → AI 拆题并分类 → 勾选入库

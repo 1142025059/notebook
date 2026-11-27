@@ -22,8 +22,8 @@
   </label>
 
   <div class="grid-2">
-    <label>标签（逗号分隔）
-      <input type="text" name="tags" value="{{ question.tags if question else '' }}" placeholder="持久化, AOF, RDB">
+    <label>来源（可选）
+      <input type="text" name="source" value="{{ question.source if question else '' }}" placeholder="手动录入 / 某份面经">
     </label>
     <label>状态
       <select name="status">
@@ -33,10 +33,6 @@
       </select>
     </label>
   </div>
-
-  <label>来源（可选）
-    <input type="text" name="source" value="{{ question.source if question else '' }}" placeholder="手动录入 / 某份面经">
-  </label>
 
   <div class="form-actions">
     <button class="btn primary" type="submit" {% if not modules %}disabled{% endif %}>{{ '保存' if question else '创建' }}</button>

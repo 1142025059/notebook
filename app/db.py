@@ -29,15 +29,15 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 CREATE INDEX IF NOT EXISTS idx_questions_module ON questions(module_id, status);
 
+-- 一道题只有一份回答，可以反复修改
 CREATE TABLE IF NOT EXISTS answers (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    question_id INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
     content     TEXT NOT NULL,
     created_at  TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_answers_question ON answers(question_id);
 
--- 一条作答对应至多一次 AI 评审
+-- 一份回答至多一次 AI 评审；回答改动后旧评审会被清掉
 CREATE TABLE IF NOT EXISTS reviews (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
@@ -81,3 +81,18 @@ def db():
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """把早期「一题多条作答」的数据收敛成「一题一份回答」。"""
+    duplicated = conn.execute(
+        "SELECT COUNT(*) AS c FROM answers a WHERE a.id < (SELECT MAX(id) FROM answers b WHERE b.question_id = a.question_id)"
+    ).fetchone()["c"]
+    if duplicated:
+        conn.execute(
+            "DELETE FROM answers WHERE id IN ("
+            "  SELECT id FROM answers a WHERE a.id < (SELECT MAX(id) FROM answers b WHERE b.question_id = a.question_id)"
+            ")"
+        )
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_answers_question_unique ON answers(question_id)")
