@@ -25,7 +25,7 @@
     var editor = new Vditor(mount, {
       cdn: '/static/vditor',
       lang: 'zh_CN',
-      mode: 'ir',
+      mode: 'wysiwyg',
       value: ta.value,
       cache: false,
       placeholder: ta.getAttribute('placeholder') || '',
