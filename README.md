@@ -8,8 +8,14 @@ AI 赋能的面试知识问答平台。本地优先，数据存在本地 SQLite�
 python -m venv .venv
 .venv\Scripts\activate          # Windows
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000 --log-config logging.json
+
+dev.bat start    :: 启动开发服务（隐藏后台进程，--reload 热更新，重复启动有提示）
+dev.bat stop     :: 停止
+dev.bat status   :: 查看状态（PID、内存占用）
+dev.bat restart  :: 重启
 ```
+
+服务以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.err.log`（`data/` 不入库）。不用后台方式的话，也可以手动运行 `uvicorn app.main:app --reload --port 8000 --log-config logging.json`。
 
 打开 http://127.0.0.1:8000 。数据库文件在 `data/notebook.db`，首次启动自动建表。
 
