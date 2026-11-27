@@ -216,28 +216,63 @@ def legacy_category_url(category_id: int):
 def question_new(request: Request, category: int = 0):
     with db() as conn:
         categories = load_categories(conn)
-    return page(request, "question_form.html", question=None, categories=categories,
-                category_id=category, action="/questions")
+    ids = [c["id"] for c in categories]
+    default = category if category in ids else (ids[0] if ids else 0)
+    return page(request, "question_batch.html", categories=categories,
+                rows=[{"category_id": default, "title": ""}], error="")
 
 
 @app.post("/questions")
-def question_create(category_id: int = Form(...), title: str = Form(...),
-                    source: str = Form(""), status: str = Form("normal")):
-    title = title.strip()
-    if not title:
-        return redirect("/questions/new", "题干不能为空", "err")
-    if status not in STATUS_LABELS:
-        status = "normal"
-    ts = now()
+async def question_create(request: Request):
+    form = await request.form()
+    cat_values = form.getlist("category_id")
+    titles = form.getlist("title")
+
     with db() as conn:
-        if get_category(conn, category_id) is None:
-            return redirect("/questions/new", "请选择分类", "err")
-        cur = conn.execute(
-            "INSERT INTO questions (module_id, title, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (category_id, title, status, source.strip(), ts, ts),
-        )
-        question_id = cur.lastrowid
-    return redirect(f"/questions/{question_id}", "题目已创建")
+        categories = load_categories(conn)
+    valid_ids = {c["id"] for c in categories}
+    fallback = categories[0]["id"] if categories else 0
+
+    rows: list[dict] = []
+    errors: list[str] = []
+    if not titles:
+        errors.append("请至少填写一道题")
+    elif len(cat_values) != len(titles):
+        errors.append("表单数据不完整，请重试")
+
+    for i, (cat, title) in enumerate(zip(cat_values, titles), start=1):
+        try:
+            category_id = int(cat)
+        except (TypeError, ValueError):
+            category_id = 0
+        rows.append({
+            "category_id": category_id if category_id in valid_ids else fallback,
+            "title": title,
+        })
+        if not title.strip():
+            errors.append(f"第 {i} 行题干不能为空")
+        elif category_id not in valid_ids:
+            errors.append(f"第 {i} 行的分类不存在")
+
+    if errors:
+        return page(request, "question_batch.html", categories=categories,
+                    rows=rows, error="；".join(dict.fromkeys(errors)))
+
+    ts = now()
+    created: list[tuple[int, int]] = []
+    with db() as conn:
+        for row in rows:
+            cur = conn.execute(
+                "INSERT INTO questions (module_id, title, status, source, created_at, updated_at) "
+                "VALUES (?, ?, 'normal', '', ?, ?)",
+                (row["category_id"], row["title"].strip(), ts, ts),
+            )
+            created.append((cur.lastrowid, row["category_id"]))
+
+    category_ids = {cid for _, cid in created}
+    target = f"/categories/{category_ids.pop()}" if len(category_ids) == 1 else "/overview"
+    msg = "题目已创建" if len(created) == 1 else f"已创建 {len(created)} 道题目"
+    return redirect(target, msg)
 
 
 @app.get("/questions/{question_id}/edit")
