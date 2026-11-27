@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+
+{% macro cat_select() %}
+<label>关联分类
+  <select name="module_id">
+    <option value="0">不关联</option>
+    {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+  </select>
+</label>
+{% endmacro %}
+
+{% block title %}知识库 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>知识库</h1>
+    </div>
+    <p class="muted">{{ total }} 份知识{% if failed %} · <span class="k-err">{{ failed }} 份解析失败</span>{% endif %}</p>
+  </div>
+  <div class="head-actions">
+    <button type="button" class="btn primary" id="kadd-open">＋ 添加知识</button>
+  </div>
+</div>
+
+<div class="card kadd" id="kadd" hidden>
+  <div class="tabs ktabs">
+    <button type="button" class="tab active" data-pane="pdf">上传 PDF</button>
+    <button type="button" class="tab" data-pane="url">添加网页</button>
+    <button type="button" class="tab" data-pane="folder">添加文件夹</button>
+  </div>
+
+  <form class="kform" data-pane="pdf" method="post" action="/knowledge/pdf" enctype="multipart/form-data">
+    <label>选择 PDF 文件
+      <input type="file" name="file" accept=".pdf,application/pdf" required>
+    </label>
+    {{ cat_select() }}
+    <div class="kform-foot">
+      <span class="muted">原文件保存在本地，解析出的文本供预览和后续 AI 问答引用。</span>
+      <button class="btn primary" type="submit">上传</button>
+    </div>
+  </form>
+
+  <form class="kform" data-pane="url" method="post" action="/knowledge/url" hidden>
+    <label>网页地址
+      <input type="text" name="url" placeholder="https://example.com/article" required
+             pattern="https?://.*" title="以 http:// 或 https:// 开头">
+    </label>
+    {{ cat_select() }}
+    <div class="kform-foot">
+      <span class="muted">添加时抓取一次网页正文；抓取失败也不影响保存，可稍后重新解析。</span>
+      <button class="btn primary" type="submit">添加</button>
+    </div>
+  </form>
+
+  <form class="kform" data-pane="folder" method="post" action="/knowledge/folder" hidden>
+    <label>本地文件夹路径
+      <input type="text" name="path" placeholder="D:\docs\my-project" required>
+    </label>
+    {{ cat_select() }}
+    <div class="kform-foot">
+      <span class="muted">扫描文件夹内的代码和文档文件（跳过 node_modules、.git 等），按引用记录路径，不复制文件。</span>
+      <button class="btn primary" type="submit">添加</button>
+    </div>
+  </form>
+</div>
+
+<form class="filters" method="get" action="/knowledge">
+  <div class="tabs">
+    <a class="tab {% if not stype %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
+    {% for key, label in type_labels.items() %}
+    <a class="tab {% if stype == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
+    {% endfor %}
+  </div>
+  <div class="search">
+    <select name="category">
+      <option value="0">全部分类</option>
+      {% for c in categories %}<option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+    </select>
+    <input type="search" name="q" value="{{ q }}" placeholder="搜索名称或链接">
+    <button class="btn" type="submit">筛选</button>
+  </div>
+</form>
+
+<ul class="qlist">
+  {% for item in sources %}
+  <li class="qitem">
+    <a class="qitem-title" href="/knowledge/{{ item.id }}">{{ item.name }}</a>
+    <div class="qitem-meta">
+      <span class="badge">{{ type_labels[item.source_type] }}</span>
+      {% if item.category_name %}<span class="muted">{{ item.category_name }}</span>{% endif %}
+      {% if item.source_type == 'pdf' %}
+      <span class="muted">{{ item.file_size|filesize }}{% if (item.meta|fromjson).pages %} · {{ (item.meta|fromjson).pages }} 页{% endif %}</span>
+      {% elif item.source_type == 'folder' %}
+      <span class="muted k-path" title="{{ item.uri }}">{{ item.uri }}</span>
+      <span class="muted">{{ (item.meta|fromjson).file_count or 0 }} 个文本文件</span>
+      {% endif %}
+      {% if item.content %}<span class="muted">已解析 {{ item.content|length }} 字</span>{% endif %}
+      <span class="muted">添加 {{ item.created_at[:16] }}</span>
+      {% if item.status == 'failed' %}<span class="k-err" title="{{ item.error }}">{{ item.error }}</span>{% endif %}
+      <div class="qitem-actions">
+        {% if item.source_type == 'url' %}
+        <a class="btn small" href="{{ item.uri }}" target="_blank" rel="noopener">打开网页</a>
+        {% elif item.source_type == 'pdf' %}
+        <a class="btn small" href="/knowledge/{{ item.id }}/file" target="_blank">查看原文件</a>
+        {% endif %}
+        <form method="post" action="/knowledge/{{ item.id }}/refresh">
+          <button class="btn small" type="submit">重新解析</button>
+        </form>
+        <form method="post" action="/knowledge/{{ item.id }}/delete"
+              onsubmit="return confirm('确定删除「{{ item.name }}」？{% if item.source_type == 'pdf' %}上传的原文件会一并删除。{% endif %}')">
+          <button class="btn small danger" type="submit">删除</button>
+        </form>
+      </div>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>
+      {% if q or stype or category %}没有符合条件的知识
+      {% else %}还没有知识，点击右上角「添加知识」{% endif %}
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+
+<script>
+(function () {
+  var openBtn = document.getElementById('kadd-open');
+  var panel = document.getElementById('kadd');
+
+  openBtn.addEventListener('click', function () {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+
+  // 三个入口共用一个面板，tab 负责切换对应的表单
+  var tabs = panel.querySelectorAll('.tab[data-pane]');
+  var forms = panel.querySelectorAll('.kform');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
+      forms.forEach(function (f) { f.hidden = f.dataset.pane !== tab.dataset.pane; });
+    });
+  });
+})();
+</script>
+{% endblock %}

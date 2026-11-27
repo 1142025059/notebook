@@ -252,6 +252,44 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .md h2 { font-size: 17px; }
 .md h3 { font-size: 15px; }
 
+/* ---------- 知识库 ---------- */
+.k-err { color: var(--bad); }
+.head-actions form { display: contents; }
+
+.kadd { display: flex; flex-direction: column; gap: 14px; }
+.ktabs button.tab { font: inherit; background: transparent; border: none; cursor: pointer; }
+.kform { display: flex; flex-direction: column; gap: 12px; }
+.kform input[type="file"] { margin-top: 5px; }
+.kform-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.kform-foot .muted { font-size: 12px; }
+
+.k-path { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.k-failnote {
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  font-size: 13px;
+  color: var(--bad);
+  background: var(--bad-soft);
+  border-radius: var(--radius);
+}
+
+.kmeta { padding: 12px 16px; }
+.kmeta div { display: flex; gap: 12px; padding: 2px 0; font-size: 13px; }
+.kmeta-k { flex: none; width: 44px; color: var(--muted); }
+
+.k-content {
+  max-height: 560px;
+  overflow: auto;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--bg);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 13px/1.7 "Cascadia Code", Consolas, Menlo, monospace;
+}
+
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
   .sidebar {

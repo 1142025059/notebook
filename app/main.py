@@ -1,11 +1,13 @@
+import json
 import os
+import shutil
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -13,7 +15,15 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from .ai.reviewer import AIError, review_answer
-from .db import backup_to, db, init_db, now
+from .db import backup_to, db, init_db, now, ROOT
+from .knowledge import (
+    KnowledgeError,
+    MAX_FILE_BYTES,
+    extract_pdf,
+    fetch_url,
+    scan_folder,
+    source_dir,
+)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -21,7 +31,27 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["md"] = render_md
 templates.env.filters["first_line"] = first_line
 
+
+def _filesize(n: int) -> str:
+    if n >= 1024 * 1024:
+        return f"{n / 1024 / 1024:.1f} MB"
+    if n >= 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n} B"
+
+
+def _fromjson(raw: str) -> dict:
+    try:
+        return json.loads(raw) if raw else {}
+    except (ValueError, TypeError):
+        return {}
+
+
+templates.env.filters["filesize"] = _filesize
+templates.env.filters["fromjson"] = _fromjson
+
 STATUS_LABELS = {"normal": "正常", "mastered": "已掌握", "wrong": "错题"}
+TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
 # 评审评分档位，提示词里的完整标准见 app/prompts/reviewer.md
 SCORE_LABELS = {
@@ -96,6 +126,7 @@ def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> st
 def page(request: Request, template: str, **ctx):
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("score_labels", SCORE_LABELS)
+    ctx.setdefault("type_labels", TYPE_LABELS)
     return templates.TemplateResponse(request, template, ctx)
 
 
@@ -230,7 +261,8 @@ def delete_category(category_id: int):
         if category is None:
             return redirect("/")
         used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
-        if used:
+        kcount = conn.execute("SELECT COUNT(*) AS c FROM knowledge_sources WHERE module_id = ?", (category_id,)).fetchone()["c"]
+        if used or kcount:
             return redirect(f"/categories/{category_id}")
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
     return redirect("/")
@@ -475,3 +507,223 @@ def answer_review(answer_id: int):
         _upsert_review(conn, answer_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
     return redirect(f"/questions/{question_id}")
+
+
+# ---------- 知识库 ----------
+
+def k_url(stype: str = "", q: str = "", category: int = 0) -> str:
+    params = {}
+    if stype:
+        params["stype"] = stype
+    if category:
+        params["category"] = category
+    if q:
+        params["q"] = q
+    return "/knowledge" + (f"?{urlencode(params)}" if params else "")
+
+
+def _run_extraction(conn, source_id: int) -> None:
+    """执行内容解析并写回该行。失败只记录 status/error，保留已有内容。"""
+    row = conn.execute("SELECT * FROM knowledge_sources WHERE id = ?", (source_id,)).fetchone()
+    if row is None:
+        return
+    ts = now()
+    try:
+        if row["source_type"] == "pdf":
+            content, meta = extract_pdf(ROOT / row["file_path"])
+        elif row["source_type"] == "url":
+            content, meta = fetch_url(row["uri"])
+        else:
+            content, meta = scan_folder(Path(row["uri"]))
+    except KnowledgeError as exc:
+        conn.execute(
+            "UPDATE knowledge_sources SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+            (str(exc), ts, source_id),
+        )
+        return
+    except Exception as exc:  # 未预期异常也收敛为解析失败，不让录入接口 500
+        conn.execute(
+            "UPDATE knowledge_sources SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+            (f"{type(exc).__name__}: {exc}"[:200], ts, source_id),
+        )
+        return
+    # 网页解析成功后，若名称还是录入时的占位（URL 本身），改用网页标题
+    rename = meta.get("title") if (row["source_type"] == "url" and row["name"] == row["uri"]) else None
+    if rename:
+        conn.execute(
+            "UPDATE knowledge_sources SET status = 'ready', error = '', content = ?, meta = ?, name = ?, updated_at = ? WHERE id = ?",
+            (content, json.dumps(meta, ensure_ascii=False), rename, ts, source_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE knowledge_sources SET status = 'ready', error = '', content = ?, meta = ?, updated_at = ? WHERE id = ?",
+            (content, json.dumps(meta, ensure_ascii=False), ts, source_id),
+        )
+
+
+def _valid_module(conn, module_id: int):
+    """module_id 落在现有分类里才关联，否则不关联（NULL）。"""
+    if module_id and get_category(conn, module_id) is not None:
+        return module_id
+    return None
+
+
+def get_knowledge(conn, source_id: int):
+    return conn.execute("SELECT * FROM knowledge_sources WHERE id = ?", (source_id,)).fetchone()
+
+
+@app.get("/knowledge")
+def knowledge_page(request: Request, stype: str = "", q: str = "", category: int = 0):
+    q = q.strip()
+    sql = """
+        SELECT k.*, m.name AS category_name
+        FROM knowledge_sources k LEFT JOIN modules m ON m.id = k.module_id
+        WHERE 1 = 1
+    """
+    args: list = []
+    if stype not in TYPE_LABELS:
+        stype = ""
+    if stype:
+        sql += " AND k.source_type = ?"
+        args.append(stype)
+    if category:
+        sql += " AND k.module_id = ?"
+        args.append(category)
+    if q:
+        sql += " AND (k.name LIKE ? OR k.uri LIKE ?)"
+        args += [f"%{q}%", f"%{q}%"]
+    sql += " ORDER BY k.updated_at DESC, k.id DESC"
+
+    with db() as conn:
+        sources = conn.execute(sql, args).fetchall()
+        categories = load_categories(conn)
+        counts = {r[0]: r[1] for r in conn.execute(
+            "SELECT source_type, COUNT(*) FROM knowledge_sources GROUP BY source_type")}
+        failed = conn.execute(
+            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'failed'").fetchone()["c"]
+
+    tab_urls = {key: k_url(key, q, category) for key in TYPE_LABELS}
+    tab_urls[""] = k_url("", q, category)
+    return page(request, "knowledge.html", sources=sources, categories=categories,
+                counts=counts, failed=failed, total=sum(counts.values()),
+                stype=stype, q=q, category=category, tab_urls=tab_urls)
+
+
+@app.post("/knowledge/pdf")
+async def knowledge_upload_pdf(file: UploadFile = File(None), module_id: int = Form(0)):
+    filename = Path(file.filename or "").name if file else ""
+    if not filename.lower().endswith(".pdf"):
+        return redirect("/knowledge")
+    with db() as conn:
+        # 先落库拿到 id，再落盘到 data/files/knowledge/<id>/source.pdf
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO knowledge_sources (module_id, name, source_type, created_at, updated_at) "
+            "VALUES (?, ?, 'pdf', ?, ?)",
+            (_valid_module(conn, module_id), filename, ts, ts),
+        )
+        source_id = cur.lastrowid
+        dest_dir = source_dir(source_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / "source.pdf"
+
+        size = 0
+        overflow = False
+        with dest.open("wb") as out:
+            while True:
+                chunk = await file.read(1 << 20)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    overflow = True
+                    break
+                out.write(chunk)
+        if overflow or size == 0:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            conn.execute("DELETE FROM knowledge_sources WHERE id = ?", (source_id,))
+            return redirect("/knowledge")
+        conn.execute(
+            "UPDATE knowledge_sources SET file_path = ?, file_size = ? WHERE id = ?",
+            (dest.relative_to(ROOT).as_posix(), size, source_id),
+        )
+        _run_extraction(conn, source_id)
+    return redirect("/knowledge")
+
+
+@app.post("/knowledge/url")
+def knowledge_add_url(url: str = Form(""), module_id: int = Form(0)):
+    url = url.strip()
+    if not url.startswith(("http://", "https://")):
+        return redirect("/knowledge")
+    with db() as conn:
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO knowledge_sources (module_id, name, source_type, uri, created_at, updated_at) "
+            "VALUES (?, ?, 'url', ?, ?, ?)",
+            (_valid_module(conn, module_id), url, url, ts, ts),
+        )
+        _run_extraction(conn, cur.lastrowid)
+    return redirect("/knowledge")
+
+
+@app.post("/knowledge/folder")
+def knowledge_add_folder(path: str = Form(""), module_id: int = Form(0)):
+    folder = Path(path.strip()).resolve()
+    if not folder.is_dir():
+        return redirect("/knowledge")
+    with db() as conn:
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO knowledge_sources (module_id, name, source_type, uri, created_at, updated_at) "
+            "VALUES (?, ?, 'folder', ?, ?, ?)",
+            (_valid_module(conn, module_id), folder.name or str(folder), str(folder), ts, ts),
+        )
+        _run_extraction(conn, cur.lastrowid)
+    return redirect("/knowledge")
+
+
+@app.get("/knowledge/{source_id}")
+def knowledge_detail(request: Request, source_id: int):
+    with db() as conn:
+        item = get_knowledge(conn, source_id)
+        if item is None:
+            return redirect("/knowledge")
+        category_name = None
+        if item["module_id"]:
+            category = get_category(conn, item["module_id"])
+            category_name = category["name"] if category else None
+    return page(request, "knowledge_detail.html", item=item, category_name=category_name)
+
+
+@app.get("/knowledge/{source_id}/file")
+def knowledge_file(source_id: int):
+    with db() as conn:
+        item = get_knowledge(conn, source_id)
+    if item is None or item["source_type"] != "pdf":
+        return redirect("/knowledge")
+    path = ROOT / item["file_path"]
+    if not path.is_file():
+        return redirect(f"/knowledge/{source_id}")
+    return FileResponse(path, media_type="application/pdf", filename=item["name"])
+
+
+@app.post("/knowledge/{source_id}/refresh")
+def knowledge_refresh(source_id: int):
+    with db() as conn:
+        if get_knowledge(conn, source_id) is None:
+            return redirect("/knowledge")
+        _run_extraction(conn, source_id)
+    return redirect(f"/knowledge/{source_id}")
+
+
+@app.post("/knowledge/{source_id}/delete")
+def knowledge_delete(source_id: int):
+    with db() as conn:
+        item = get_knowledge(conn, source_id)
+        if item is None:
+            return redirect("/knowledge")
+        conn.execute("DELETE FROM knowledge_sources WHERE id = ?", (source_id,))
+    if item["source_type"] == "pdf":
+        shutil.rmtree(source_dir(source_id), ignore_errors=True)
+    return redirect("/knowledge")

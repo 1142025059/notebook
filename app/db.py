@@ -51,6 +51,29 @@ CREATE TABLE IF NOT EXISTS reviews (
     model           TEXT NOT NULL DEFAULT '',
     created_at      TEXT NOT NULL
 );
+
+-- 知识库：领域知识的来源清单，module_id 可为空（不挂在某个分类下）。
+-- content 存解析出的纯文本，供预览和后续 AI 问答引用；meta 存 JSON
+-- （PDF 页数、网页标题、文件夹文件数等附属信息）。
+-- file_path 相对项目根（PDF 落盘在 data/files/knowledge/<id>/）；
+-- uri 存网页 URL（url 类型）或文件夹绝对路径（folder 类型），pdf 为空。
+-- status: ready(解析成功) / failed(解析失败，原始件仍保留，可重新解析)
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    module_id   INTEGER REFERENCES modules(id),
+    name        TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('pdf', 'url', 'folder')),
+    uri         TEXT NOT NULL DEFAULT '',
+    file_path   TEXT NOT NULL DEFAULT '',
+    file_size   INTEGER NOT NULL DEFAULT 0,
+    content     TEXT NOT NULL DEFAULT '',
+    meta        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'failed',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_module ON knowledge_sources(module_id);
 """
 
 

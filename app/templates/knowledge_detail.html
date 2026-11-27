@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}{{ item.name }} · 知识库{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/knowledge">知识库</a>
+  <span>/</span>
+  <span>{{ item.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ item.name }}</h1>
+    <p class="muted">
+      {{ type_labels[item.source_type] }}
+      {% if item.category_name %} · {{ item.category_name }}{% endif %}
+      · 添加 {{ item.created_at[:16] }}
+      {% if item.status == 'failed' %} · <span class="k-err">解析失败</span>{% endif %}
+    </p>
+  </div>
+  <div class="head-actions">
+    {% if item.source_type == 'url' %}
+    <a class="btn" href="{{ item.uri }}" target="_blank" rel="noopener">打开网页</a>
+    {% elif item.source_type == 'pdf' %}
+    <a class="btn" href="/knowledge/{{ item.id }}/file" target="_blank">查看原文件</a>
+    {% endif %}
+    <form method="post" action="/knowledge/{{ item.id }}/refresh">
+      <button class="btn" type="submit">重新解析</button>
+    </form>
+    <form method="post" action="/knowledge/{{ item.id }}/delete"
+          onsubmit="return confirm('确定删除「{{ item.name }}」？{% if item.source_type == 'pdf' %}上传的原文件会一并删除。{% endif %}')">
+      <button class="btn danger" type="submit">删除</button>
+    </form>
+  </div>
+</div>
+
+{% if item.status == 'failed' %}
+<div class="k-failnote">解析失败：{{ item.error }}（原始内容仍保留，可点击「重新解析」重试）</div>
+{% endif %}
+
+<div class="card kmeta">
+  {% if item.source_type == 'url' %}
+  <div><span class="kmeta-k">链接</span><a href="{{ item.uri }}" target="_blank" rel="noopener">{{ item.uri }}</a></div>
+  {% elif item.source_type == 'folder' %}
+  <div><span class="kmeta-k">路径</span><span>{{ item.uri }}</span></div>
+  {% else %}
+  <div><span class="kmeta-k">文件</span><span>{{ item.file_size|filesize }}{% if (item.meta|fromjson).pages %} · {{ (item.meta|fromjson).pages }} 页{% endif %}</span></div>
+  {% endif %}
+  <div><span class="kmeta-k">更新</span><span>{{ item.updated_at[:16] }}</span></div>
+</div>
+
+<div class="card">
+  <h2>解析内容</h2>
+  {% if item.content %}
+  <pre class="k-content">{{ item.content }}</pre>
+  {% else %}
+  <p class="muted">暂无解析内容。</p>
+  {% endif %}
+</div>
+{% endblock %}
