@@ -22,18 +22,13 @@
     <textarea name="title" rows="5" required placeholder="例如：Redis 的持久化机制有哪些？RDB 和 AOF 有什么区别？">{{ question.title if question else '' }}</textarea>
   </label>
 
-  <div class="grid-2">
-    <label>来源（可选）
-      <input type="text" name="source" value="{{ question.source if question else '' }}" placeholder="手动录入 / 某份面经">
-    </label>
-    <label>状态
-      <select name="status">
-        <option value="normal" {% if not question or question.status == 'normal' %}selected{% endif %}>正常</option>
-        <option value="mastered" {% if question and question.status == 'mastered' %}selected{% endif %}>已掌握</option>
-        <option value="wrong" {% if question and question.status == 'wrong' %}selected{% endif %}>错题</option>
-      </select>
-    </label>
-  </div>
+  <label>状态
+    <select name="status">
+      <option value="normal" {% if not question or question.status == 'normal' %}selected{% endif %}>正常</option>
+      <option value="mastered" {% if question and question.status == 'mastered' %}selected{% endif %}>已掌握</option>
+      <option value="wrong" {% if question and question.status == 'wrong' %}selected{% endif %}>错题</option>
+    </select>
+  </label>
 
   <div class="form-actions">
     <button class="btn primary" type="submit" {% if not categories %}disabled{% endif %}>{{ '保存' if question else '创建' }}</button>

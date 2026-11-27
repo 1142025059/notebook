@@ -26,7 +26,7 @@
     {% endfor %}
   </div>
   <div class="search">
-    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干 / 来源">
+    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干">
     <button class="btn" type="submit">搜索</button>
   </div>
 </form>
@@ -39,7 +39,6 @@
       {% if not current %}<a class="muted" href="/categories/{{ item.module_id }}">{{ item.category_name }}</a>{% endif %}
       <span class="muted">创建 {{ item.created_at[:16] }}</span>
       <span class="muted">更新 {{ item.updated_at[:16] }}</span>
-      {% if item.source %}<span class="muted">来源：{{ item.source }}</span>{% endif %}
       <div class="qitem-actions">
         {% for key, label in status_labels.items() %}
         <form method="post" action="/questions/{{ item.id }}/status"

@@ -16,7 +16,6 @@
     {{ ui.badge(question.status, status_labels) }}
     <span class="muted">创建 {{ question.created_at[:16] }}</span>
     <span class="muted">更新 {{ question.updated_at[:16] }}</span>
-    {% if question.source %}<span class="muted">来源：{{ question.source }}</span>{% endif %}
   </div>
   <div class="md question-title">{{ question.title|md }}</div>
 </article>

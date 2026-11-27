@@ -131,8 +131,8 @@ def render_question_list(request: Request, category_id: int = 0,
             sql += " AND q.status = ?"
             args.append(status)
         if q:
-            sql += " AND (q.title LIKE ? OR q.source LIKE ?)"
-            args += [f"%{q}%"] * 2
+            sql += " AND q.title LIKE ?"
+            args.append(f"%{q}%")
         sql += " ORDER BY q.updated_at DESC, q.id DESC"
 
         counts = {r[0]: r[1] for r in conn.execute(
@@ -269,8 +269,8 @@ async def question_create(request: Request):
     with db() as conn:
         for row in rows:
             cur = conn.execute(
-                "INSERT INTO questions (module_id, title, status, source, created_at, updated_at) "
-                "VALUES (?, ?, 'normal', '', ?, ?)",
+                "INSERT INTO questions (module_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)",
                 (row["category_id"], row["title"].strip(), ts, ts),
             )
             created.append((cur.lastrowid, row["category_id"]))
@@ -294,7 +294,7 @@ def question_edit(request: Request, question_id: int):
 
 @app.post("/questions/{question_id}/update")
 def question_update(question_id: int, category_id: int = Form(...), title: str = Form(...),
-                    source: str = Form(""), status: str = Form("normal")):
+                    status: str = Form("normal")):
     title = title.strip()
     if not title:
         return redirect(f"/questions/{question_id}/edit", "题干不能为空", "err")
@@ -304,8 +304,8 @@ def question_update(question_id: int, category_id: int = Form(...), title: str =
         if get_question(conn, question_id) is None:
             return redirect("/", "题目不存在", "err")
         conn.execute(
-            "UPDATE questions SET module_id = ?, title = ?, status = ?, source = ?, updated_at = ? WHERE id = ?",
-            (category_id, title, status, source.strip(), now(), question_id),
+            "UPDATE questions SET module_id = ?, title = ?, status = ?, updated_at = ? WHERE id = ?",
+            (category_id, title, status, now(), question_id),
         )
     return redirect(f"/questions/{question_id}", "题目已更新")
 
