@@ -9,11 +9,12 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from .ai.reviewer import AIError, review_answer
 from .db import backup_to, db, init_db, now
-from .render import first_line, render_md
+from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -204,7 +205,12 @@ def create_category(name: str = Form(...)):
         return redirect("/", "分类名不能为空", "err")
     try:
         with db() as conn:
-            conn.execute("INSERT INTO modules (name, created_at) VALUES (?, ?)", (name, now()))
+            # 新分类排到末尾，不打乱已拖拽过的顺序
+            conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) "
+                "VALUES (?, COALESCE((SELECT MAX(sort_order) FROM modules) + 1, 0), ?)",
+                (name, now()),
+            )
     except Exception:
         return redirect("/", f"分类「{name}」已存在", "err")
     return redirect("/", f"已创建分类「{name}」")
@@ -234,6 +240,19 @@ def delete_category(category_id: int):
             return redirect(f"/categories/{category_id}", f"该分类下还有 {used} 道题，请先删除或转移题目", "err")
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
     return redirect("/", f"已删除分类「{category['name']}」")
+
+
+class ReorderIn(BaseModel):
+    ids: list[int]
+
+
+@app.post("/modules/reorder")
+def reorder_categories(body: ReorderIn):
+    """首页拖拽换位后，前端把卡片新顺序整体提交到这里。"""
+    with db() as conn:
+        for pos, category_id in enumerate(body.ids):
+            conn.execute("UPDATE modules SET sort_order = ? WHERE id = ?", (pos, category_id))
+    return {"ok": True}
 
 
 @app.get("/modules/{category_id}")
@@ -276,11 +295,12 @@ async def question_create(request: Request):
             category_id = int(cat)
         except (TypeError, ValueError):
             category_id = 0
+        title = clean_empty_headings(title.strip())
         rows.append({
             "category_id": category_id if category_id in valid_ids else fallback,
             "title": title,
         })
-        if not title.strip():
+        if not title:
             errors.append(f"第 {i} 行题干不能为空")
         elif category_id not in valid_ids:
             errors.append(f"第 {i} 行的分类不存在")
@@ -320,7 +340,7 @@ def question_edit(request: Request, question_id: int):
 @app.post("/questions/{question_id}/update")
 def question_update(question_id: int, category_id: int = Form(...), title: str = Form(...),
                     status: str = Form("normal")):
-    title = title.strip()
+    title = clean_empty_headings(title.strip())
     if not title:
         return redirect(f"/questions/{question_id}/edit", "题干不能为空", "err")
     if status not in STATUS_LABELS:
@@ -375,7 +395,7 @@ def question_detail(request: Request, question_id: int):
 
 @app.post("/questions/{question_id}/answer")
 def answer_save(question_id: int, content: str = Form("")):
-    content = content.strip()
+    content = clean_empty_headings(content.strip())
     if not content:
         return redirect(f"/questions/{question_id}", "回答内容不能为空", "err")
     ts = now()
@@ -431,7 +451,8 @@ def review_save(answer_id: int, score: int = Form(...), comment: str = Form(""),
             return redirect("/", "回答不存在", "err")
         if score not in SCORE_LABELS:
             return redirect(f"/questions/{answer['question_id']}", "评分无效，请选择 0-5 的分数", "err")
-        _upsert_review(conn, answer_id, score, comment.strip(), standard_answer.strip(),
+        _upsert_review(conn, answer_id, score, clean_empty_headings(comment.strip()),
+                       clean_empty_headings(standard_answer.strip()),
                        answer["updated_at"])
     return redirect(f"/questions/{answer['question_id']}", "评审已保存")
 

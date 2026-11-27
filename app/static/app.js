@@ -11,13 +11,17 @@
     'undo', 'redo', '|', 'fullscreen', 'edit-mode'
   ];
 
+  // 清理「只有井号的空标题行」：删光标题文字后的残留，没有意义还会污染保存内容
+  function cleanMarkdown(text) {
+    return text.replace(/^#{1,6}[ \t]*(?:\n|$)/gm, '');
+  }
+
   document.querySelectorAll('textarea[data-md]').forEach(function (ta) {
     var mount = document.createElement('div');
     mount.className = 'vditor-mount';
     ta.insertAdjacentElement('afterend', mount);
     ta.hidden = true;
 
-    var rows = parseInt(ta.getAttribute('rows'), 10) || 5;
     var editor = new Vditor(mount, {
       cdn: '/static/vditor',
       lang: 'zh_CN',
@@ -25,10 +29,23 @@
       value: ta.value,
       cache: false,
       placeholder: ta.getAttribute('placeholder') || '',
-      height: Math.max(140, rows * 22 + 28),
+      // 不设固定高度，编辑器随内容自动长高；minHeight 只是空态时的高度
+      minHeight: 140,
       toolbar: TOOLBAR,
       input: function (value) { ta.value = value; },
       after: function () { ta.value = editor.getValue(); }
+    });
+
+    // input 回调在部分编辑路径不会触发，提交和失焦时强制同步，防止保存丢内容
+    function syncToTextarea() {
+      ta.value = cleanMarkdown(editor.getValue());
+    }
+    var form = ta.closest('form');
+    if (form) form.addEventListener('submit', syncToTextarea, true);
+    mount.addEventListener('focusout', function () {
+      setTimeout(function () {
+        if (!mount.contains(document.activeElement)) syncToTextarea();
+      }, 0);
     });
   });
 })();

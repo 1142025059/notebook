@@ -1,3 +1,5 @@
+import re
+
 import markdown
 from markupsafe import Markup
 
@@ -5,6 +7,25 @@ _engine = markdown.Markdown(
     extensions=["fenced_code", "tables", "codehilite", "sane_lists"],
     extension_configs={"codehilite": {"css_class": "codehilite", "guess_lang": False}},
 )
+
+# 「只有井号的空标题行」：编辑器里删光标题文字后的残留
+_EMPTY_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]*$")
+_FENCE_RE = re.compile(r"^\s*(```+|~~~+)")
+
+
+def clean_empty_headings(text: str | None) -> str:
+    """去掉内容里的空标题行（代码块内的除外），并合并多余空行。"""
+    if not text:
+        return ""
+    kept: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+        elif not in_fence and _EMPTY_HEADING_RE.match(line):
+            continue
+        kept.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
 
 
 def render_md(text: str | None) -> Markup:
