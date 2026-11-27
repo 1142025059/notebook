@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}{{ current.name if current else '总览' }} · Notebook{% endblock %}
+{% block content %}
+{% if current %}
+<div class="breadcrumb">
+  <a href="/">知识问答</a>
+  <span>/</span>
+  <span>{{ current.name }}</span>
+</div>
+{% endif %}
+<div class="page-head">
+  <div>
+    <h1>{{ current.name if current else '总览' }}</h1>
+    <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
+  </div>
+  <a class="btn primary" href="/questions/new{% if current %}?category={{ current.id }}{% endif %}">新建题目</a>
+</div>
+
+<form class="filters" method="get" action="{{ base }}">
+  <input type="hidden" name="status" value="{{ status }}">
+  <div class="tabs">
+    <a class="tab {% if not status %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
+    {% for key, label in status_labels.items() %}
+    <a class="tab {% if status == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
+    {% endfor %}
+  </div>
+  <div class="search">
+    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干 / 来源">
+    <button class="btn" type="submit">搜索</button>
+  </div>
+</form>
+
+<ul class="qlist">
+  {% for item in questions %}
+  <li class="qitem">
+    <a class="qitem-title" href="/questions/{{ item.id }}">{{ item.title|first_line }}</a>
+    <div class="qitem-meta">
+      {{ ui.badge(item.status, status_labels) }}
+      {% if not current %}<a class="muted" href="/categories/{{ item.module_id }}">{{ item.category_name }}</a>{% endif %}
+      <span class="muted">创建 {{ item.created_at[:16] }}</span>
+      <span class="muted">更新 {{ item.updated_at[:16] }}</span>
+      {% if item.source %}<span class="muted push-right">来源：{{ item.source }}</span>{% endif %}
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>
+      {% if q or status %}没有符合条件的题目
+      {% else %}还没有题目，点击右上角「新建题目」{% endif %}
+    </p>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

@@ -1,66 +1,38 @@
 {% extends "base.html" %}
-{% import "_macros.html" as ui %}
 
 {% block title %}知识问答 · Notebook{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>知识问答</h1>
-  <a class="btn primary" href="/questions/new{% if category %}?category={{ category }}{% endif %}">新建题目</a>
+  <div>
+    <h1>知识问答</h1>
+    <p class="muted">{{ stats.total }} 道题 · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/overview">总览</a>
+    <a class="btn primary" href="/questions/new">新建题目</a>
+  </div>
 </div>
 
-<section class="stats">
-  <div class="stat">
-    <div class="stat-num">{{ stats.total }}</div>
-    <div class="stat-label">全部题目</div>
-  </div>
-  <div class="stat">
-    <div class="stat-num t-mastered">{{ stats.mastered or 0 }}</div>
-    <div class="stat-label">已掌握</div>
-  </div>
-  <div class="stat">
-    <div class="stat-num t-wrong">{{ stats.wrong or 0 }}</div>
-    <div class="stat-label">错题</div>
-  </div>
-</section>
-
-<form class="filters" method="get" action="/">
-  <input type="hidden" name="status" value="{{ status }}">
-  <div class="tabs">
-    <a class="tab {% if not status %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ counts.values()|sum }}</b></a>
-    {% for key, label in status_labels.items() %}
-    <a class="tab {% if status == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
-    {% endfor %}
-  </div>
-  <div class="search">
-    <select name="category" onchange="this.form.submit()">
-      <option value="">全部分类</option>
-      {% for c in categories %}
-      <option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}（{{ c.total }}）</option>
-      {% endfor %}
-    </select>
-    <input type="search" name="q" value="{{ q }}" placeholder="搜索题干 / 来源">
-    <button class="btn" type="submit">搜索</button>
-  </div>
-</form>
-
-<ul class="qlist">
-  {% for item in questions %}
-  <li class="qitem">
-    <a class="qitem-title" href="/questions/{{ item.id }}">{{ item.title|first_line }}</a>
-    <div class="qitem-meta">
-      {{ ui.badge(item.status, status_labels) }}
-      <span class="muted">{{ item.category_name }}</span>
-      <span class="muted">创建 {{ item.created_at[:16] }}</span>
-      <span class="muted">更新 {{ item.updated_at[:16] }}</span>
-      {% if item.source %}<span class="muted push-right">来源：{{ item.source }}</span>{% endif %}
+{% if categories %}
+<div class="cat-grid">
+  {% for c in categories %}
+  <a class="cat-card" href="/categories/{{ c.id }}">
+    <div class="cat-name">{{ c.name }}</div>
+    <div class="cat-bottom">
+      <div class="cat-count">{{ c.total }} 题</div>
+      <div class="cat-flags">
+        <span>已掌握 {{ c.mastered or 0 }}</span>
+        <span>错题 {{ c.wrong or 0 }}</span>
+      </div>
     </div>
-  </li>
-  {% else %}
-  <li class="empty">
-    <p>{% if q or status or category %}没有符合条件的题目{% elif categories %}还没有题目，点击右上角「新建题目」{% else %}先在下方「分类管理」里建一个分类，再新建题目{% endif %}</p>
-  </li>
+  </a>
   {% endfor %}
-</ul>
+</div>
+{% else %}
+<div class="empty-state">
+  <p class="muted">还没有分类，先在下面建一个，比如 Redis、MySQL、操作系统。</p>
+</div>
+{% endif %}
 
 <details class="manage">
   <summary>分类管理</summary>

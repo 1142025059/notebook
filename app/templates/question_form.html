@@ -15,7 +15,7 @@
       {% endfor %}
     </select>
   </label>
-  {% if not categories %}<p class="hint">还没有分类，请先回列表页在「分类管理」里新建一个。</p>{% endif %}
+  {% if not categories %}<p class="hint">还没有分类，请先回首页在「分类管理」里新建一个。</p>{% endif %}
 
   <label>题干（支持 Markdown）
     <textarea name="title" rows="5" required placeholder="例如：Redis 的持久化机制有哪些？RDB 和 AOF 有什么区别？">{{ question.title if question else '' }}</textarea>

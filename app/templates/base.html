@@ -8,16 +8,19 @@
   <link rel="stylesheet" href="/static/pygments.css">
 </head>
 <body>
-<header class="topbar">
-  <a class="brand" href="/">Notebook</a>
-  <nav class="topnav">
-    <a class="nav-link active" href="/">知识问答</a>
-  </nav>
-</header>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/">Notebook</a>
+    <nav class="sidenav">
+      <a class="nav-link {% if nav == 'qa' %}active{% endif %}" href="/">知识问答</a>
+      <a class="nav-link sub {% if nav == 'overview' %}active{% endif %}" href="/overview">总览</a>
+    </nav>
+  </aside>
 
-<main class="content">
-  {% if msg %}<div class="flash {{ type }}">{{ msg }}</div>{% endif %}
-  {% block content %}{% endblock %}
-</main>
+  <main class="content">
+    {% if msg %}<div class="flash {{ type }}">{{ msg }}</div>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+</div>
 </body>
 </html>

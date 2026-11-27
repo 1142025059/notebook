@@ -61,7 +61,8 @@ def get_question(conn, question_id: int):
     return conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
 
 
-def list_url(category: int = 0, status: str = "", q: str = "") -> str:
+def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> str:
+    """在 base 路径上拼筛选参数；category 仅总览页使用。"""
     params = {}
     if category:
         params["category"] = category
@@ -69,7 +70,7 @@ def list_url(category: int = 0, status: str = "", q: str = "") -> str:
         params["status"] = status
     if q:
         params["q"] = q
-    return "/" + (f"?{urlencode(params)}" if params else "")
+    return base + (f"?{urlencode(params)}" if params else "")
 
 
 def page(request: Request, template: str, **ctx):
@@ -77,66 +78,90 @@ def page(request: Request, template: str, **ctx):
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("msg", params.get("msg", ""))
     ctx.setdefault("type", params.get("type", "ok"))
+    ctx.setdefault("nav", "qa")
     return templates.TemplateResponse(request, template, ctx)
 
 
-# ---------- 知识问答（首页即全部题目） ----------
+# ---------- 知识问答：分类网格首页 ----------
 
 @app.get("/")
-def home(request: Request, category: int = 0, status: str = "", q: str = ""):
+def home(request: Request):
+    with db() as conn:
+        categories = load_categories(conn)
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(status = 'mastered'), 0) AS mastered, "
+            "COALESCE(SUM(status = 'wrong'), 0) AS wrong FROM questions"
+        ).fetchone()
+    return page(request, "home.html", categories=categories, stats=stats, nav="qa")
+
+
+# ---------- 题目列表：总览 / 单个分类 ----------
+
+def render_question_list(request: Request, category_id: int = 0,
+                         status: str = "", q: str = ""):
     if status not in STATUS_LABELS:
         status = ""
     q = q.strip()
-    if category and get_category_unchecked(category) is None:
-        category = 0
-
-    sql = """
-        SELECT q.*, m.name AS category_name
-        FROM questions q JOIN modules m ON m.id = q.module_id
-        WHERE 1 = 1
-    """
-    args: list = []
-    if category:
-        sql += " AND q.module_id = ?"
-        args.append(category)
-    if status:
-        sql += " AND q.status = ?"
-        args.append(status)
-    if q:
-        sql += " AND (q.title LIKE ? OR q.source LIKE ?)"
-        args += [f"%{q}%"] * 2
-    sql += " ORDER BY q.updated_at DESC, q.id DESC"
 
     with db() as conn:
-        categories = load_categories(conn)
-        current = get_category(conn, category) if category else None
+        current = None
+        if category_id:
+            current = get_category(conn, category_id)
+            if current is None:
+                return redirect("/", "分类不存在", "err")
+
+        sql = """
+            SELECT q.*, m.name AS category_name
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            WHERE 1 = 1
+        """
+        args: list = []
+        if current is not None:
+            sql += " AND q.module_id = ?"
+            args.append(current["id"])
+        if status:
+            sql += " AND q.status = ?"
+            args.append(status)
+        if q:
+            sql += " AND (q.title LIKE ? OR q.source LIKE ?)"
+            args += [f"%{q}%"] * 2
+        sql += " ORDER BY q.updated_at DESC, q.id DESC"
+
         counts = {r[0]: r[1] for r in conn.execute(
             "SELECT status, COUNT(*) FROM questions"
-            + (" WHERE module_id = ?" if category else "")
+            + (" WHERE module_id = ?" if current is not None else "")
             + " GROUP BY status",
-            ((category,) if category else ()),
+            ((current["id"],) if current is not None else ()),
         )}
-        stats = conn.execute(
-            "SELECT COUNT(*) AS total, SUM(status = 'mastered') AS mastered, SUM(status = 'wrong') AS wrong "
-            "FROM questions"
-            + (" WHERE module_id = ?" if category else ""),
-            ((category,) if category else ()),
-        ).fetchone()
         questions = conn.execute(sql, args).fetchall()
 
-    tab_urls = {key: list_url(category, key, q) for key in STATUS_LABELS}
-    tab_urls[""] = list_url(category, "", q)
+    base = f"/categories/{current['id']}" if current is not None else "/overview"
+    tab_urls = {key: build_url(base, key, q) for key in STATUS_LABELS}
+    tab_urls[""] = build_url(base, "", q)
+
     return page(
-        request, "home.html",
-        questions=questions, categories=categories, current=current,
-        stats=stats, counts=counts, category=category, status=status, q=q,
-        tab_urls=tab_urls,
+        request, "question_list.html",
+        questions=questions, current=current, counts=counts,
+        total=sum(counts.values()), status=status, q=q,
+        tab_urls=tab_urls, base=base,
+        nav="qa" if current is not None else "overview",
     )
 
 
-def get_category_unchecked(category_id: int):
-    with db() as conn:
-        return get_category(conn, category_id)
+@app.get("/overview")
+def overview(request: Request, category: int = 0, status: str = "", q: str = ""):
+    # 总览页的 category 只是筛选条件，不改变页面结构
+    if category:
+        return RedirectResponse(
+            build_url(f"/categories/{category}", status, q.strip()), status_code=307
+        )
+    return render_question_list(request, 0, status, q)
+
+
+@app.get("/categories/{category_id}")
+def category_page(request: Request, category_id: int, status: str = "", q: str = ""):
+    return render_question_list(request, category_id, status, q)
 
 
 # ---------- 分类 ----------
@@ -175,14 +200,14 @@ def delete_category(category_id: int):
             return redirect("/", "分类不存在", "err")
         used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
         if used:
-            return redirect(list_url(category_id), f"该分类下还有 {used} 道题，请先删除或转移题目", "err")
+            return redirect(f"/categories/{category_id}", f"该分类下还有 {used} 道题，请先删除或转移题目", "err")
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
     return redirect("/", f"已删除分类「{category['name']}」")
 
 
 @app.get("/modules/{category_id}")
 def legacy_category_url(category_id: int):
-    return RedirectResponse(list_url(category_id), status_code=307)
+    return RedirectResponse(f"/categories/{category_id}", status_code=307)
 
 
 # ---------- 题目：新建 / 编辑 ----------
@@ -261,7 +286,7 @@ def question_delete(question_id: int):
             return redirect("/", "题目不存在", "err")
         category_id = question["module_id"]
         conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-    return redirect(list_url(category_id), "题目已删除")
+    return redirect(f"/categories/{category_id}", "题目已删除")
 
 
 # ---------- 题目详情 / 回答 ----------
