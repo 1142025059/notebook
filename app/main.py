@@ -18,6 +18,16 @@ templates.env.filters["first_line"] = first_line
 
 STATUS_LABELS = {"normal": "正常", "mastered": "已掌握", "wrong": "错题"}
 
+# 评审评分档位，提示词里的完整标准见 app/prompts/reviewer.md
+SCORE_LABELS = {
+    0: "0 · 完全错误",
+    1: "1 · 明显错误，但部分正确",
+    2: "2 · 无明显错误，但明显不完整",
+    3: "3 · 覆盖大部分要点，少量遗漏",
+    4: "4 · 基本正确，表达有所欠缺",
+    5: "5 · 完全正确且表达良好",
+}
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -84,6 +94,7 @@ def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> st
 def page(request: Request, template: str, **ctx):
     params = request.query_params
     ctx.setdefault("status_labels", STATUS_LABELS)
+    ctx.setdefault("score_labels", SCORE_LABELS)
     ctx.setdefault("msg", params.get("msg", ""))
     ctx.setdefault("type", params.get("type", "ok"))
     return templates.TemplateResponse(request, template, ctx)
@@ -374,10 +385,45 @@ def answer_save(question_id: int, content: str = Form("")):
     return redirect(f"/questions/{question_id}", msg)
 
 
-# ---------- AI 评审（唯一入口，仅由用户点击触发） ----------
+# ---------- 评审：AI 只负责填入，人工可随时修改 ----------
+
+def _upsert_review(conn, answer_id: int, score: int, comment: str, standard_answer: str,
+                   provider: str = "", model: str = "") -> None:
+    conn.execute(
+        """
+        INSERT INTO reviews (answer_id, score, comment, standard_answer, provider, model, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(answer_id) DO UPDATE SET
+            score = excluded.score, comment = excluded.comment,
+            standard_answer = excluded.standard_answer, provider = excluded.provider,
+            model = excluded.model, created_at = excluded.created_at
+        """,
+        (answer_id, score, comment, standard_answer, provider, model, now()),
+    )
+
+
+def _answer_question_id(conn, answer_id: int) -> int | None:
+    row = conn.execute("SELECT question_id FROM answers WHERE id = ?", (answer_id,)).fetchone()
+    return row["question_id"] if row else None
+
+
+@app.post("/answers/{answer_id}/review/save")
+def review_save(answer_id: int, score: int = Form(...), comment: str = Form(""),
+                standard_answer: str = Form("")):
+    """人工保存评审：评分、评价、标准回答都可以手动填写和修改。"""
+    with db() as conn:
+        question_id = _answer_question_id(conn, answer_id)
+        if question_id is None:
+            return redirect("/", "回答不存在", "err")
+        if score not in SCORE_LABELS:
+            return redirect(f"/questions/{question_id}", "评分无效，请选择 0-5 的分数", "err")
+        _upsert_review(conn, answer_id, score, comment.strip(), standard_answer.strip())
+    return redirect(f"/questions/{question_id}", "评审已保存")
+
 
 @app.post("/answers/{answer_id}/review")
 def answer_review(answer_id: int):
+    """AI 填入：调用评审智能体生成三项内容写入库，用户之后仍可手动修改。"""
     with db() as conn:
         row = conn.execute(
             """
@@ -397,16 +443,6 @@ def answer_review(answer_id: int):
         return redirect(f"/questions/{question_id}", str(exc), "err")
 
     with db() as conn:
-        conn.execute(
-            """
-            INSERT INTO reviews (answer_id, score, comment, gaps, standard_answer, provider, model, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(answer_id) DO UPDATE SET
-                score = excluded.score, comment = excluded.comment, gaps = excluded.gaps,
-                standard_answer = excluded.standard_answer, provider = excluded.provider,
-                model = excluded.model, created_at = excluded.created_at
-            """,
-            (answer_id, result.score, result.comment, result.gaps, result.standard_answer,
-             result.provider, result.model, now()),
-        )
-    return redirect(f"/questions/{question_id}", f"AI 评审完成，得分 {result.score}/10")
+        _upsert_review(conn, answer_id, result.score, result.comment, result.standard_answer,
+                       result.provider, result.model)
+    return redirect(f"/questions/{question_id}", f"AI 已填入评审，得分 {result.score}/5，可手动修改后保存")

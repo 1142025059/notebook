@@ -36,13 +36,12 @@ CREATE TABLE IF NOT EXISTS answers (
     created_at  TEXT NOT NULL
 );
 
--- 一份回答至多一次 AI 评审；回答改动后旧评审会被清掉
+-- 一份回答至多一份评审（AI 填入或人工填写，均可再编辑）；回答改动后旧评审会被清掉
 CREATE TABLE IF NOT EXISTS reviews (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
-    score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 10),
+    score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
     comment         TEXT NOT NULL,
-    gaps            TEXT NOT NULL,
     standard_answer TEXT NOT NULL,
     provider        TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
@@ -95,3 +94,32 @@ def _migrate(conn: sqlite3.Connection) -> None:
             ")"
         )
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_answers_question_unique ON answers(question_id)")
+    _migrate_reviews(conn)
+
+
+def _migrate_reviews(conn: sqlite3.Connection) -> None:
+    """旧评审是 AI 专有（0-10 分 + gaps 字段），收敛为 0-5 分三字段的人工可编辑结构。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
+    if "gaps" not in cols:
+        return
+    conn.execute("""
+        CREATE TABLE reviews_new (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
+            score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
+            comment         TEXT NOT NULL,
+            standard_answer TEXT NOT NULL,
+            provider        TEXT NOT NULL DEFAULT '',
+            model           TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        INSERT INTO reviews_new (id, answer_id, score, comment, standard_answer, provider, model, created_at)
+        SELECT id, answer_id, min(score, 5),
+               comment || CASE WHEN gaps != '' THEN char(10) || char(10) || '缺失：' || gaps ELSE '' END,
+               standard_answer, provider, model, created_at
+        FROM reviews
+    """)
+    conn.execute("DROP TABLE reviews")
+    conn.execute("ALTER TABLE reviews_new RENAME TO reviews")

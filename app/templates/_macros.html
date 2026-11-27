@@ -3,6 +3,6 @@
 {%- endmacro %}
 
 {% macro score(value) -%}
-{%- set cls = 'good' if value >= 8 else ('mid' if value >= 5 else 'bad') -%}
-<span class="score score-{{ cls }}">{{ value }}<small>/10</small></span>
+{%- set cls = 'good' if value >= 4 else ('mid' if value >= 3 else 'bad') -%}
+<span class="score score-{{ cls }}">{{ value }}<small>/5</small></span>
 {%- endmacro %}

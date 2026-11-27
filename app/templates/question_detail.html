@@ -34,32 +34,35 @@
 </section>
 
 <section class="card review-block">
-  <h2 class="section-title">AI 评审</h2>
-  {% if review %}
-  <div class="review">
-    <div class="review-head">
-      {{ ui.score(review.score) }}
-      <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
+  <h2 class="section-title">评审</h2>
+  {% if answer %}
+  <form class="stack" method="post" action="/answers/{{ answer.id }}/review/save">
+    <label>评分（0-5）
+      <select name="score" required>
+        <option value="" disabled {% if not review %}selected{% endif %}>选择分数</option>
+        {% for val, label in score_labels.items() %}
+        <option value="{{ val }}" {% if review and review.score == val %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>评价（回答得怎么样，有哪些关键错误、表达不当或缺漏）
+      <textarea name="comment" rows="6" placeholder="支持 Markdown">{{ review.comment if review else '' }}</textarea>
+    </label>
+    <label>标准回答（面试参考答案，答到要点即可，不过分扩展）
+      <textarea name="standard_answer" rows="8" placeholder="支持 Markdown">{{ review.standard_answer if review else '' }}</textarea>
+    </label>
+    <div class="form-actions">
+      {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
+      <button class="btn primary" type="submit">保存评审</button>
     </div>
-    <h4>评价</h4>
-    <div class="md">{{ review.comment|md }}</div>
-    <h4>补充</h4>
-    <div class="md">{{ review.gaps|md }}</div>
-    <h4>标准答案</h4>
-    <div class="md">{{ review.standard_answer|md }}</div>
-  </div>
-  <form class="review-trigger" method="post" action="/answers/{{ answer.id }}/review"
-        onsubmit="return confirm('重新评审会再次调用 AI 模型并产生费用，继续吗？')">
-    <button class="btn ai" type="submit">重新评审</button>
   </form>
-  {% elif answer %}
   <form class="review-trigger" method="post" action="/answers/{{ answer.id }}/review"
-        onsubmit="return confirm('将调用 AI 模型评审这份回答，会产生模型费用。继续吗？')">
-    <button class="btn ai" type="submit">调用 AI 评审</button>
-    <span class="muted">尚未接入模型，点击后会提示未配置</span>
+        onsubmit="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">
+    <button class="btn ai" type="submit">{{ 'AI 重新填入' if review else 'AI 填入' }}</button>
+    <span class="muted">AI 只负责填入数据，填入后可手动修改再保存</span>
   </form>
   {% else %}
-  <p class="muted">先写下回答，再调用 AI 评审。</p>
+  <p class="muted">先写下回答，再手动填写评审或让 AI 填入。</p>
   {% endif %}
 </section>
 {% endblock %}
