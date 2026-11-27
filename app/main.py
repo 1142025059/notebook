@@ -78,7 +78,6 @@ def page(request: Request, template: str, **ctx):
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("msg", params.get("msg", ""))
     ctx.setdefault("type", params.get("type", "ok"))
-    ctx.setdefault("nav", "qa")
     return templates.TemplateResponse(request, template, ctx)
 
 
@@ -93,7 +92,7 @@ def home(request: Request):
             "COALESCE(SUM(status = 'mastered'), 0) AS mastered, "
             "COALESCE(SUM(status = 'wrong'), 0) AS wrong FROM questions"
         ).fetchone()
-    return page(request, "home.html", categories=categories, stats=stats, nav="qa")
+    return page(request, "home.html", categories=categories, stats=stats)
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
@@ -145,7 +144,6 @@ def render_question_list(request: Request, category_id: int = 0,
         questions=questions, current=current, counts=counts,
         total=sum(counts.values()), status=status, q=q,
         tab_urls=tab_urls, base=base,
-        nav="qa" if current is not None else "overview",
     )
 
 

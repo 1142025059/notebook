@@ -49,7 +49,6 @@ a:hover { text-decoration: underline; }
 .brand:hover { text-decoration: none; }
 .sidenav { display: flex; flex-direction: column; gap: 2px; }
 .nav-link { padding: 7px 10px; border-radius: 8px; color: var(--muted); font-size: 14px; }
-.nav-link.sub { padding-left: 22px; font-size: 13px; }
 .nav-link:hover { background: var(--bg); color: var(--text); text-decoration: none; }
 .nav-link.active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
 .nav-link.active:hover { background: var(--primary-soft); color: var(--primary); }
@@ -86,6 +85,8 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
   color: var(--text);
 }
 .cat-card:hover { border-color: var(--primary); text-decoration: none; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
+.cat-card.total { background: transparent; border-style: dashed; }
+.cat-card.total .cat-name { font-weight: 500; color: var(--muted); }
 .cat-name { font-size: 16px; font-weight: 600; line-height: 1.4; word-break: break-word; }
 .cat-count { font-size: 13px; color: var(--muted); }
 .cat-flags { display: flex; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
@@ -228,7 +229,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
     border-bottom: 1px solid var(--border);
   }
   .sidenav { flex-direction: row; }
-  .nav-link.sub { padding-left: 10px; font-size: 14px; }
   .content { padding: 16px 12px 40px; }
   .cat-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
   .grid-2 { grid-template-columns: 1fr; }
