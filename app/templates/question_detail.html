@@ -4,7 +4,9 @@
 {% block title %}{{ question.title|first_line }} · Notebook{% endblock %}
 {% block content %}
 <div class="breadcrumb">
-  <a href="/modules/{{ module.id }}">{{ module.name }}</a>
+  <a href="/">知识问答</a>
+  <span>/</span>
+  <a href="/?category={{ category.id }}">{{ category.name }}</a>
   <span>/</span>
   <span>题目 #{{ question.id }}</span>
 </div>

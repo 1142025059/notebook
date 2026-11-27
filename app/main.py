@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import RedirectResponse
@@ -38,7 +38,8 @@ def redirect(url: str, msg: str = "", kind: str = "ok") -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
 
-def load_modules(conn) -> list:
+def load_categories(conn) -> list:
+    """分类（Redis、MySQL、操作系统…）及其题目数量。"""
     return conn.execute(
         """
         SELECT m.*, COUNT(q.id) AS total,
@@ -52,103 +53,52 @@ def load_modules(conn) -> list:
     ).fetchall()
 
 
-def get_module(conn, module_id: int):
-    return conn.execute("SELECT * FROM modules WHERE id = ?", (module_id,)).fetchone()
+def get_category(conn, category_id: int):
+    return conn.execute("SELECT * FROM modules WHERE id = ?", (category_id,)).fetchone()
 
 
 def get_question(conn, question_id: int):
     return conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
 
 
-def page(request: Request, template: str, modules, **ctx):
+def list_url(category: int = 0, status: str = "", q: str = "") -> str:
+    params = {}
+    if category:
+        params["category"] = category
+    if status:
+        params["status"] = status
+    if q:
+        params["q"] = q
+    return "/" + (f"?{urlencode(params)}" if params else "")
+
+
+def page(request: Request, template: str, **ctx):
     params = request.query_params
-    ctx.setdefault("modules", modules)
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("msg", params.get("msg", ""))
     ctx.setdefault("type", params.get("type", "ok"))
     return templates.TemplateResponse(request, template, ctx)
 
 
-# ---------- 首页 ----------
+# ---------- 知识问答（首页即全部题目） ----------
 
 @app.get("/")
-def home(request: Request):
-    with db() as conn:
-        modules = load_modules(conn)
-        stats = conn.execute(
-            """
-            SELECT COUNT(*) AS total,
-                   SUM(status = 'mastered') AS mastered,
-                   SUM(status = 'wrong') AS wrong
-            FROM questions
-            """
-        ).fetchone()
-        recent = conn.execute(
-            """
-            SELECT q.id, q.title, q.status, q.updated_at, m.name AS module_name
-            FROM questions q JOIN modules m ON m.id = q.module_id
-            ORDER BY q.updated_at DESC, q.id DESC LIMIT 10
-            """
-        ).fetchall()
-    return page(request, "home.html", modules, stats=stats, recent=recent, active_module=None)
-
-
-# ---------- 模块 ----------
-
-@app.post("/modules")
-def create_module(name: str = Form(...), description: str = Form("")):
-    name = name.strip()
-    if not name:
-        return redirect("/", "模块名不能为空", "err")
-    try:
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO modules (name, description, created_at) VALUES (?, ?, ?)",
-                (name, description.strip(), now()),
-            )
-    except Exception:
-        return redirect("/", f"模块「{name}」已存在", "err")
-    return redirect("/", f"已创建模块「{name}」")
-
-
-@app.post("/modules/{module_id}/update")
-def update_module(module_id: int, name: str = Form(...), description: str = Form("")):
-    name = name.strip()
-    if not name:
-        return redirect(f"/modules/{module_id}", "模块名不能为空", "err")
-    try:
-        with db() as conn:
-            conn.execute(
-                "UPDATE modules SET name = ?, description = ? WHERE id = ?",
-                (name, description.strip(), module_id),
-            )
-    except Exception:
-        return redirect(f"/modules/{module_id}", f"模块「{name}」已存在", "err")
-    return redirect(f"/modules/{module_id}", "模块已更新")
-
-
-@app.post("/modules/{module_id}/delete")
-def delete_module(module_id: int):
-    with db() as conn:
-        module = get_module(conn, module_id)
-        if module is None:
-            return redirect("/", "模块不存在", "err")
-        used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (module_id,)).fetchone()["c"]
-        if used:
-            return redirect(f"/modules/{module_id}", f"该模块下还有 {used} 道题，请先删除或转移题目", "err")
-        conn.execute("DELETE FROM modules WHERE id = ?", (module_id,))
-    return redirect("/", f"已删除模块「{module['name']}」")
-
-
-# ---------- 题目列表 ----------
-
-@app.get("/modules/{module_id}")
-def question_list(request: Request, module_id: int, status: str = "", q: str = ""):
+def home(request: Request, category: int = 0, status: str = "", q: str = ""):
     if status not in STATUS_LABELS:
         status = ""
     q = q.strip()
-    sql = "SELECT q.* FROM questions q WHERE q.module_id = ?"
-    args: list = [module_id]
+    if category and get_category_unchecked(category) is None:
+        category = 0
+
+    sql = """
+        SELECT q.*, m.name AS category_name
+        FROM questions q JOIN modules m ON m.id = q.module_id
+        WHERE 1 = 1
+    """
+    args: list = []
+    if category:
+        sql += " AND q.module_id = ?"
+        args.append(category)
     if status:
         sql += " AND q.status = ?"
         args.append(status)
@@ -156,33 +106,97 @@ def question_list(request: Request, module_id: int, status: str = "", q: str = "
         sql += " AND (q.title LIKE ? OR q.source LIKE ?)"
         args += [f"%{q}%"] * 2
     sql += " ORDER BY q.updated_at DESC, q.id DESC"
+
     with db() as conn:
-        modules = load_modules(conn)
-        module = get_module(conn, module_id)
-        if module is None:
-            return redirect("/", "模块不存在", "err")
+        categories = load_categories(conn)
+        current = get_category(conn, category) if category else None
         counts = {r[0]: r[1] for r in conn.execute(
-            "SELECT status, COUNT(*) FROM questions WHERE module_id = ? GROUP BY status", (module_id,))}
+            "SELECT status, COUNT(*) FROM questions"
+            + (" WHERE module_id = ?" if category else "")
+            + " GROUP BY status",
+            ((category,) if category else ()),
+        )}
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total, SUM(status = 'mastered') AS mastered, SUM(status = 'wrong') AS wrong "
+            "FROM questions"
+            + (" WHERE module_id = ?" if category else ""),
+            ((category,) if category else ()),
+        ).fetchone()
         questions = conn.execute(sql, args).fetchall()
+
+    tab_urls = {key: list_url(category, key, q) for key in STATUS_LABELS}
+    tab_urls[""] = list_url(category, "", q)
     return page(
-        request, "question_list.html", modules,
-        active_module=module, module=module, questions=questions,
-        counts=counts, status=status, q=q,
+        request, "home.html",
+        questions=questions, categories=categories, current=current,
+        stats=stats, counts=counts, category=category, status=status, q=q,
+        tab_urls=tab_urls,
     )
+
+
+def get_category_unchecked(category_id: int):
+    with db() as conn:
+        return get_category(conn, category_id)
+
+
+# ---------- 分类 ----------
+
+@app.post("/modules")
+def create_category(name: str = Form(...)):
+    name = name.strip()
+    if not name:
+        return redirect("/", "分类名不能为空", "err")
+    try:
+        with db() as conn:
+            conn.execute("INSERT INTO modules (name, created_at) VALUES (?, ?)", (name, now()))
+    except Exception:
+        return redirect("/", f"分类「{name}」已存在", "err")
+    return redirect("/", f"已创建分类「{name}」")
+
+
+@app.post("/modules/{category_id}/update")
+def update_category(category_id: int, name: str = Form(...)):
+    name = name.strip()
+    if not name:
+        return redirect("/", "分类名不能为空", "err")
+    try:
+        with db() as conn:
+            conn.execute("UPDATE modules SET name = ? WHERE id = ?", (name, category_id))
+    except Exception:
+        return redirect("/", f"分类「{name}」已存在", "err")
+    return redirect("/", "分类已更新")
+
+
+@app.post("/modules/{category_id}/delete")
+def delete_category(category_id: int):
+    with db() as conn:
+        category = get_category(conn, category_id)
+        if category is None:
+            return redirect("/", "分类不存在", "err")
+        used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
+        if used:
+            return redirect(list_url(category_id), f"该分类下还有 {used} 道题，请先删除或转移题目", "err")
+        conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
+    return redirect("/", f"已删除分类「{category['name']}」")
+
+
+@app.get("/modules/{category_id}")
+def legacy_category_url(category_id: int):
+    return RedirectResponse(list_url(category_id), status_code=307)
 
 
 # ---------- 题目：新建 / 编辑 ----------
 
 @app.get("/questions/new")
-def question_new(request: Request, module_id: int = 0):
+def question_new(request: Request, category: int = 0):
     with db() as conn:
-        modules = load_modules(conn)
-    return page(request, "question_form.html", modules, active_module=None, question=None,
-                module_id=module_id, action="/questions")
+        categories = load_categories(conn)
+    return page(request, "question_form.html", question=None, categories=categories,
+                category_id=category, action="/questions")
 
 
 @app.post("/questions")
-def question_create(module_id: int = Form(...), title: str = Form(...),
+def question_create(category_id: int = Form(...), title: str = Form(...),
                     source: str = Form(""), status: str = Form("normal")):
     title = title.strip()
     if not title:
@@ -191,11 +205,11 @@ def question_create(module_id: int = Form(...), title: str = Form(...),
         status = "normal"
     ts = now()
     with db() as conn:
-        if get_module(conn, module_id) is None:
-            return redirect("/questions/new", "请选择模块", "err")
+        if get_category(conn, category_id) is None:
+            return redirect("/questions/new", "请选择分类", "err")
         cur = conn.execute(
             "INSERT INTO questions (module_id, title, status, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (module_id, title, status, source.strip(), ts, ts),
+            (category_id, title, status, source.strip(), ts, ts),
         )
         question_id = cur.lastrowid
     return redirect(f"/questions/{question_id}", "题目已创建")
@@ -204,17 +218,16 @@ def question_create(module_id: int = Form(...), title: str = Form(...),
 @app.get("/questions/{question_id}/edit")
 def question_edit(request: Request, question_id: int):
     with db() as conn:
-        modules = load_modules(conn)
+        categories = load_categories(conn)
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/", "题目不存在", "err")
-        module = get_module(conn, question["module_id"])
-    return page(request, "question_form.html", modules, active_module=module, question=question,
-                module_id=question["module_id"], action=f"/questions/{question_id}/update")
+    return page(request, "question_form.html", question=question, categories=categories,
+                category_id=question["module_id"], action=f"/questions/{question_id}/update")
 
 
 @app.post("/questions/{question_id}/update")
-def question_update(question_id: int, module_id: int = Form(...), title: str = Form(...),
+def question_update(question_id: int, category_id: int = Form(...), title: str = Form(...),
                     source: str = Form(""), status: str = Form("normal")):
     title = title.strip()
     if not title:
@@ -226,7 +239,7 @@ def question_update(question_id: int, module_id: int = Form(...), title: str = F
             return redirect("/", "题目不存在", "err")
         conn.execute(
             "UPDATE questions SET module_id = ?, title = ?, status = ?, source = ?, updated_at = ? WHERE id = ?",
-            (module_id, title, status, source.strip(), now(), question_id),
+            (category_id, title, status, source.strip(), now(), question_id),
         )
     return redirect(f"/questions/{question_id}", "题目已更新")
 
@@ -246,9 +259,9 @@ def question_delete(question_id: int):
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/", "题目不存在", "err")
+        category_id = question["module_id"]
         conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-        module_id = question["module_id"]
-    return redirect(f"/modules/{module_id}", "题目已删除")
+    return redirect(list_url(category_id), "题目已删除")
 
 
 # ---------- 题目详情 / 回答 ----------
@@ -256,17 +269,16 @@ def question_delete(question_id: int):
 @app.get("/questions/{question_id}")
 def question_detail(request: Request, question_id: int):
     with db() as conn:
-        modules = load_modules(conn)
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/", "题目不存在", "err")
-        module = get_module(conn, question["module_id"])
+        category = get_category(conn, question["module_id"])
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = None
         if answer is not None:
             review = conn.execute("SELECT * FROM reviews WHERE answer_id = ?", (answer["id"],)).fetchone()
-    return page(request, "question_detail.html", modules, active_module=module, module=module,
-                question=question, answer=answer, review=review)
+    return page(request, "question_detail.html", question=question, category=category,
+                answer=answer, review=review)
 
 
 @app.post("/questions/{question_id}/answer")
@@ -302,7 +314,7 @@ def answer_review(answer_id: int):
     with db() as conn:
         row = conn.execute(
             """
-            SELECT a.id, a.content, a.question_id, q.title, m.name AS module_name
+            SELECT a.id, a.content, a.question_id, q.title, m.name AS category_name
             FROM answers a JOIN questions q ON q.id = a.question_id JOIN modules m ON m.id = q.module_id
             WHERE a.id = ?
             """,
@@ -313,7 +325,7 @@ def answer_review(answer_id: int):
         question_id = row["question_id"]
 
     try:
-        result = review_answer(row["title"], row["content"], row["module_name"])
+        result = review_answer(row["title"], row["content"], row["category_name"])
     except AIError as exc:
         return redirect(f"/questions/{question_id}", str(exc), "err")
 

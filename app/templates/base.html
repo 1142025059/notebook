@@ -10,33 +10,14 @@
 <body>
 <header class="topbar">
   <a class="brand" href="/">Notebook</a>
-  <span class="brand-sub">面试知识点管理</span>
+  <nav class="topnav">
+    <a class="nav-link active" href="/">知识问答</a>
+  </nav>
 </header>
 
-<div class="layout">
-  <aside class="sidebar">
-    <div class="side-heading">模块</div>
-    <nav class="module-nav">
-      <a href="/" class="module-link {% if active_module is none %}active{% endif %}">
-        <span class="module-name">总览</span>
-      </a>
-      {% for m in modules %}
-      <a href="/modules/{{ m.id }}" class="module-link {% if active_module and active_module.id == m.id %}active{% endif %}">
-        <span class="module-name">{{ m.name }}</span>
-        <span class="module-count">{{ m.total }}</span>
-      </a>
-      {% endfor %}
-    </nav>
-    <form class="module-new" method="post" action="/modules">
-      <input type="text" name="name" placeholder="新模块名称" maxlength="40" required>
-      <button type="submit">新建</button>
-    </form>
-  </aside>
-
-  <main class="content">
-    {% if msg %}<div class="flash {{ type }}">{{ msg }}</div>{% endif %}
-    {% block content %}{% endblock %}
-  </main>
-</div>
+<main class="content">
+  {% if msg %}<div class="flash {{ type }}">{{ msg }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
 </body>
 </html>
