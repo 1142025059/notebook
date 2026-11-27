@@ -4,7 +4,10 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>知识问答</h1>
+    <div class="head-main">
+      <h1>知识问答</h1>
+      <a class="btn small" href="/overview">总览</a>
+    </div>
     <p class="muted">{{ stats.total }} 道题 · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
   </div>
   <div class="head-actions">
@@ -26,16 +29,6 @@
     </div>
   </a>
   {% endfor %}
-  <a class="cat-card total" href="/overview">
-    <div class="cat-name">总览</div>
-    <div class="cat-bottom">
-      <div class="cat-count">全部 {{ stats.total }} 题</div>
-      <div class="cat-flags">
-        <span>已掌握 {{ stats.mastered }}</span>
-        <span>错题 {{ stats.wrong }}</span>
-      </div>
-    </div>
-  </a>
 </div>
 {% else %}
 <div class="empty-state">

@@ -67,6 +67,8 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
 .page-head p { margin: 0; font-size: 13px; }
+.head-main { display: flex; align-items: center; gap: 10px; }
+.head-main h1 { margin-bottom: 0; }
 .head-actions { display: flex; gap: 8px; }
 
 .flash { padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--good-soft); color: var(--good); }
@@ -85,8 +87,6 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
   color: var(--text);
 }
 .cat-card:hover { border-color: var(--primary); text-decoration: none; box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
-.cat-card.total { background: transparent; border-style: dashed; }
-.cat-card.total .cat-name { font-weight: 500; color: var(--muted); }
 .cat-name { font-size: 16px; font-weight: 600; line-height: 1.4; word-break: break-word; }
 .cat-count { font-size: 13px; color: var(--muted); }
 .cat-flags { display: flex; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
