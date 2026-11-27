@@ -3,7 +3,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, RedirectResponse
@@ -46,10 +46,7 @@ app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="stat
 
 # ---------- 通用辅助 ----------
 
-def redirect(url: str, msg: str = "", kind: str = "ok") -> RedirectResponse:
-    if msg:
-        sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}msg={quote(msg)}&type={kind}"
+def redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
 
@@ -97,11 +94,8 @@ def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> st
 
 
 def page(request: Request, template: str, **ctx):
-    params = request.query_params
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("score_labels", SCORE_LABELS)
-    ctx.setdefault("msg", params.get("msg", ""))
-    ctx.setdefault("type", params.get("type", "ok"))
     return templates.TemplateResponse(request, template, ctx)
 
 
@@ -142,7 +136,7 @@ def render_question_list(request: Request, category_id: int = 0,
         if category_id:
             current = get_category(conn, category_id)
             if current is None:
-                return redirect("/", "分类不存在", "err")
+                return redirect("/")
 
         sql = """
             SELECT q.*, m.name AS category_name
@@ -202,7 +196,7 @@ def category_page(request: Request, category_id: int, status: str = "", q: str =
 def create_category(name: str = Form(...)):
     name = name.strip()
     if not name:
-        return redirect("/", "分类名不能为空", "err")
+        return redirect("/")
     try:
         with db() as conn:
             # 新分类排到末尾，不打乱已拖拽过的顺序
@@ -212,21 +206,21 @@ def create_category(name: str = Form(...)):
                 (name, now()),
             )
     except Exception:
-        return redirect("/", f"分类「{name}」已存在", "err")
-    return redirect("/", f"已创建分类「{name}」")
+        return redirect("/")
+    return redirect("/")
 
 
 @app.post("/modules/{category_id}/update")
 def update_category(category_id: int, name: str = Form(...)):
     name = name.strip()
     if not name:
-        return redirect("/", "分类名不能为空", "err")
+        return redirect("/")
     try:
         with db() as conn:
             conn.execute("UPDATE modules SET name = ? WHERE id = ?", (name, category_id))
     except Exception:
-        return redirect("/", f"分类「{name}」已存在", "err")
-    return redirect("/", "分类已更新")
+        return redirect("/")
+    return redirect("/")
 
 
 @app.post("/modules/{category_id}/delete")
@@ -234,12 +228,12 @@ def delete_category(category_id: int):
     with db() as conn:
         category = get_category(conn, category_id)
         if category is None:
-            return redirect("/", "分类不存在", "err")
+            return redirect("/")
         used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
         if used:
-            return redirect(f"/categories/{category_id}", f"该分类下还有 {used} 道题，请先删除或转移题目", "err")
+            return redirect(f"/categories/{category_id}")
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
-    return redirect("/", f"已删除分类「{category['name']}」")
+    return redirect("/")
 
 
 class ReorderIn(BaseModel):
@@ -322,8 +316,7 @@ async def question_create(request: Request):
 
     category_ids = {cid for _, cid in created}
     target = f"/categories/{category_ids.pop()}" if len(category_ids) == 1 else "/overview"
-    msg = "题目已创建" if len(created) == 1 else f"已创建 {len(created)} 道题目"
-    return redirect(target, msg)
+    return redirect(target)
 
 
 @app.get("/questions/{question_id}/edit")
@@ -332,7 +325,7 @@ def question_edit(request: Request, question_id: int):
         categories = load_categories(conn)
         question = get_question(conn, question_id)
         if question is None:
-            return redirect("/", "题目不存在", "err")
+            return redirect("/")
     return page(request, "question_form.html", question=question, categories=categories,
                 category_id=question["module_id"], action=f"/questions/{question_id}/update")
 
@@ -342,27 +335,27 @@ def question_update(question_id: int, category_id: int = Form(...), title: str =
                     status: str = Form("normal")):
     title = clean_empty_headings(title.strip())
     if not title:
-        return redirect(f"/questions/{question_id}/edit", "题干不能为空", "err")
+        return redirect(f"/questions/{question_id}/edit")
     if status not in STATUS_LABELS:
         status = "normal"
     with db() as conn:
         if get_question(conn, question_id) is None:
-            return redirect("/", "题目不存在", "err")
+            return redirect("/")
         conn.execute(
             "UPDATE questions SET module_id = ?, title = ?, status = ?, updated_at = ? WHERE id = ?",
             (category_id, title, status, now(), question_id),
         )
-    return redirect(f"/questions/{question_id}", "题目已更新")
+    return redirect(f"/questions/{question_id}")
 
 
 @app.post("/questions/{question_id}/status")
 def question_status(question_id: int, status: str = Form(...), back: str = Form("")):
     target = safe_back(back, f"/questions/{question_id}")
     if status not in STATUS_LABELS:
-        return redirect(target, "无效的状态", "err")
+        return redirect(target)
     with db() as conn:
         conn.execute("UPDATE questions SET status = ?, updated_at = ? WHERE id = ?", (status, now(), question_id))
-    return redirect(target, f"已标记为「{STATUS_LABELS[status]}」")
+    return redirect(target)
 
 
 @app.post("/questions/{question_id}/delete")
@@ -370,10 +363,10 @@ def question_delete(question_id: int, back: str = Form("")):
     with db() as conn:
         question = get_question(conn, question_id)
         if question is None:
-            return redirect("/", "题目不存在", "err")
+            return redirect("/")
         category_id = question["module_id"]
         conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-    return redirect(safe_back(back, f"/categories/{category_id}"), "题目已删除")
+    return redirect(safe_back(back, f"/categories/{category_id}"))
 
 
 # ---------- 题目详情 / 回答 ----------
@@ -383,7 +376,7 @@ def question_detail(request: Request, question_id: int):
     with db() as conn:
         question = get_question(conn, question_id)
         if question is None:
-            return redirect("/", "题目不存在", "err")
+            return redirect("/")
         category = get_category(conn, question["module_id"])
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = None
@@ -397,24 +390,24 @@ def question_detail(request: Request, question_id: int):
 def answer_save(question_id: int, content: str = Form("")):
     content = clean_empty_headings(content.strip())
     if not content:
-        return redirect(f"/questions/{question_id}", "回答内容不能为空", "err")
+        return redirect(f"/questions/{question_id}")
     ts = now()
     with db() as conn:
         if get_question(conn, question_id) is None:
-            return redirect("/", "题目不存在", "err")
+            return redirect("/")
         existing = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         if existing is None:
             conn.execute("INSERT INTO answers (question_id, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
                          (question_id, content, ts, ts))
         elif existing["content"] == content:
-            return redirect(f"/questions/{question_id}", "回答没有变化")
+            return redirect(f"/questions/{question_id}")
         else:
             # 回答与评审相互独立：改回答不清掉评审，
             # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
             conn.execute("UPDATE answers SET content = ?, updated_at = ? WHERE id = ?",
                          (content, ts, existing["id"]))
         conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
-    return redirect(f"/questions/{question_id}", "回答已保存")
+    return redirect(f"/questions/{question_id}")
 
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
@@ -448,13 +441,13 @@ def review_save(answer_id: int, score: int = Form(...), comment: str = Form(""),
     with db() as conn:
         answer = _get_answer(conn, answer_id)
         if answer is None:
-            return redirect("/", "回答不存在", "err")
+            return redirect("/")
         if score not in SCORE_LABELS:
-            return redirect(f"/questions/{answer['question_id']}", "评分无效，请选择 0-5 的分数", "err")
+            return redirect(f"/questions/{answer['question_id']}")
         _upsert_review(conn, answer_id, score, clean_empty_headings(comment.strip()),
                        clean_empty_headings(standard_answer.strip()),
                        answer["updated_at"])
-    return redirect(f"/questions/{answer['question_id']}", "评审已保存")
+    return redirect(f"/questions/{answer['question_id']}")
 
 
 @app.post("/answers/{answer_id}/review")
@@ -470,15 +463,15 @@ def answer_review(answer_id: int):
             (answer_id,),
         ).fetchone()
         if row is None:
-            return redirect("/", "回答不存在", "err")
+            return redirect("/")
         question_id = row["question_id"]
 
     try:
         result = review_answer(row["title"], row["content"], row["category_name"])
     except AIError as exc:
-        return redirect(f"/questions/{question_id}", str(exc), "err")
+        return redirect(f"/questions/{question_id}")
 
     with db() as conn:
         _upsert_review(conn, answer_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
-    return redirect(f"/questions/{question_id}", f"AI 已填入评审，得分 {result.score}/5，可手动修改后保存")
+    return redirect(f"/questions/{question_id}")
