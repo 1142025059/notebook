@@ -169,8 +169,7 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .btn-group { display: flex; align-items: center; gap: 10px; }
-.md-toolbar { display: flex; justify-content: flex-end; margin-top: 5px; }
-.md-preview { margin-top: 8px; padding: 10px 14px; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); overflow-x: auto; }
+.vditor-mount { margin-top: 5px; }
 .hint { margin: 0; color: var(--bad); font-size: 13px; }
 
 .batch-rows { display: flex; flex-direction: column; gap: 10px; }

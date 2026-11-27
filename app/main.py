@@ -9,7 +9,6 @@ from fastapi import FastAPI, Form, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from .ai.reviewer import AIError, review_answer
@@ -103,16 +102,6 @@ def page(request: Request, template: str, **ctx):
     ctx.setdefault("msg", params.get("msg", ""))
     ctx.setdefault("type", params.get("type", "ok"))
     return templates.TemplateResponse(request, template, ctx)
-
-
-class PreviewBody(BaseModel):
-    text: str = ""
-
-
-@app.post("/api/preview")
-def markdown_preview(body: PreviewBody):
-    """编辑时的 Markdown 预览，渲染逻辑与最终展示完全一致。"""
-    return {"html": str(render_md(body.text))}
 
 
 # ---------- 知识问答：分类网格首页 ----------

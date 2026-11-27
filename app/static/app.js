@@ -1,43 +1,34 @@
-// Markdown 编辑框：给带 data-md 的 textarea 插入「预览」切换按钮，
-// 预览由服务端 /api/preview 渲染，和最终展示效果完全一致。
+// 给带 data-md 的 textarea 挂载语雀式「即时渲染」Markdown 编辑器（Vditor IR 模式）：
+// 输入 Markdown 语法即时变成排版效果；原 textarea 隐藏保留，表单提交逻辑不变。
 (function () {
+  if (typeof Vditor === 'undefined') return;
+
+  // 只保留本地可用的工具：不依赖后端的上传 / 录音 / 导出
+  var TOOLBAR = [
+    'headings', 'bold', 'italic', 'strike', '|',
+    'list', 'ordered-list', 'check', '|',
+    'quote', 'code', 'inline-code', 'table', '|',
+    'undo', 'redo', '|', 'fullscreen', 'edit-mode'
+  ];
+
   document.querySelectorAll('textarea[data-md]').forEach(function (ta) {
-    var toolbar = document.createElement('div');
-    toolbar.className = 'md-toolbar';
-    var btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn small md-toggle';
-    btn.textContent = '预览';
-    toolbar.appendChild(btn);
+    var mount = document.createElement('div');
+    mount.className = 'vditor-mount';
+    ta.insertAdjacentElement('afterend', mount);
+    ta.hidden = true;
 
-    var panel = document.createElement('div');
-    panel.className = 'md md-preview';
-    panel.hidden = true;
-
-    ta.insertAdjacentElement('beforebegin', toolbar);
-    ta.insertAdjacentElement('afterend', panel);
-
-    var timer = null;
-    function render() {
-      fetch('/api/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: ta.value })
-      })
-        .then(function (r) { return r.json(); })
-        .then(function (d) { panel.innerHTML = d.html; });
-    }
-
-    btn.addEventListener('click', function () {
-      panel.hidden = !panel.hidden;
-      btn.textContent = panel.hidden ? '预览' : '收起预览';
-      if (!panel.hidden) render();
-    });
-
-    ta.addEventListener('input', function () {
-      if (panel.hidden) return;
-      clearTimeout(timer);
-      timer = setTimeout(render, 250);
+    var rows = parseInt(ta.getAttribute('rows'), 10) || 5;
+    var editor = new Vditor(mount, {
+      cdn: '/static/vditor',
+      lang: 'zh_CN',
+      mode: 'ir',
+      value: ta.value,
+      cache: false,
+      placeholder: ta.getAttribute('placeholder') || '',
+      height: Math.max(140, rows * 22 + 28),
+      toolbar: TOOLBAR,
+      input: function (value) { ta.value = value; },
+      after: function () { ta.value = editor.getValue(); }
     });
   });
 })();
