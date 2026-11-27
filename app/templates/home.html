@@ -18,8 +18,8 @@
 
 <div class="cat-grid">
   {% for c in categories %}
-  <div class="cat-card">
-    <a class="cat-open" href="/categories/{{ c.id }}">
+  <div class="cat-card" draggable="true" data-id="{{ c.id }}">
+    <a class="cat-open" draggable="false" href="/categories/{{ c.id }}">
       <div class="cat-name">{{ c.name }}</div>
       <div class="cat-bottom">
         <div class="cat-count">{{ c.total }} 题</div>
@@ -93,6 +93,79 @@
 
     var cancel = e.target.closest('.cat-cancel');
     if (cancel) close(cancel.closest('.cat-card'));
+  });
+
+  // 拖拽换位：按鼠标最近的卡片实时插入，松手后顺序有变化才提交
+  var grid = document.querySelector('.cat-grid');
+  var dragged = null;
+  var before = '';
+  var lastX = 0, lastY = 0, dir = 1;  // dir: 1=往下/右拖，-1=往回拖
+
+  function cardIds() {
+    return Array.prototype.map.call(grid.querySelectorAll('.cat-card[data-id]'),
+      function (c) { return c.dataset.id; });
+  }
+
+  function saveOrder() {
+    fetch('/modules/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: cardIds().map(Number) })
+    }).then(function (res) {
+      if (!res.ok) location.reload();  // 保存失败时刷新回服务器上的顺序
+    }).catch(function () { location.reload(); });
+  }
+
+  grid.addEventListener('dragstart', function (e) {
+    var card = e.target.closest('.cat-card');
+    if (!card || !card.dataset.id || card.classList.contains('editing')) {
+      e.preventDefault();
+      return;
+    }
+    dragged = card;
+    before = cardIds().join(',');
+    lastX = e.clientX;
+    lastY = e.clientY;
+    dir = 1;
+    card.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', card.dataset.id); } catch (_) {}
+  });
+
+  grid.addEventListener('dragover', function (e) {
+    if (!dragged) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    var ddx = e.clientX - lastX, ddy = e.clientY - lastY;
+    if (ddx || ddy) dir = ddy ? (ddy > 0 ? 1 : -1) : (ddx > 0 ? 1 : -1);
+    lastX = e.clientX;
+    lastY = e.clientY;
+    // 找到离鼠标中心最近的其他卡片作为落点
+    var best = null, bestDist = Infinity;
+    var cards = grid.querySelectorAll('.cat-card[data-id]:not(.dragging)');
+    for (var i = 0; i < cards.length; i++) {
+      var r = cards[i].getBoundingClientRect();
+      var dx = e.clientX - (r.left + r.width / 2);
+      var dy = e.clientY - (r.top + r.height / 2);
+      var d = dx * dx + dy * dy;
+      if (d < bestDist) { bestDist = d; best = cards[i]; }
+    }
+    if (!best) return;
+    // 往下/右拖 → 插到目标后面（占据它的槽位）；往回拖 → 插到它前面；
+    // 「新建分类」卡片不可拖也不参与落点，始终垫底
+    if (dir > 0) grid.insertBefore(dragged, best.nextSibling);
+    else grid.insertBefore(dragged, best);
+  });
+
+  grid.addEventListener('drop', function (e) {
+    if (dragged) e.preventDefault();
+  });
+
+  grid.addEventListener('dragend', function () {
+    if (!dragged) return;
+    dragged.classList.remove('dragging');
+    dragged = null;
+    if (cardIds().join(',') !== before) saveOrder();
   });
 })();
 </script>
