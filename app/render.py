@@ -5,7 +5,9 @@ import markdown
 from markupsafe import Markup
 
 _engine = markdown.Markdown(
-    extensions=["fenced_code", "tables", "codehilite", "sane_lists"],
+    # nl2br：单个换行就换行，和 notebox（markdown-it breaks:true）一致，
+    # 记事本式书写不必写两个空格
+    extensions=["fenced_code", "tables", "codehilite", "sane_lists", "nl2br"],
     extension_configs={"codehilite": {"css_class": "codehilite", "guess_lang": False}},
 )
 # Markdown 引擎有内部状态（reset/convert），预览接口会并发调用，加锁串行化
