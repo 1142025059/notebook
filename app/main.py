@@ -675,7 +675,9 @@ def question_detail(request: Request, question_id: int):
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
                 answer=answer, review=review,
-                edit_answer=edit == "answer", edit_review=edit == "review")
+                edit_answer=edit == "answer", edit_review=edit == "review",
+                ai_error=request.query_params.get("ai_error", ""),
+                ai_done=request.query_params.get("ai_done", ""))
 
 
 @app.post("/questions/{question_id}/answer")
@@ -743,6 +745,14 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
     return redirect(f"/questions/{question_id}")
 
 
+def _review_back(back: str, question_id: int, **params) -> str:
+    """评审操作后跳回原页面；params 作为查询参数带回，供页面顶部显示结果提示。"""
+    url = safe_back(back, f"/questions/{question_id}")
+    if params:
+        url += ("&" if "?" in url else "?") + urlencode(params)
+    return url
+
+
 @app.post("/answers/{answer_id}/review")
 def answer_review(answer_id: int, back: str = Form("")):
     """AI 填入：调用评审智能体生成三项内容写入库，用户之后仍可手动修改。"""
@@ -762,12 +772,13 @@ def answer_review(answer_id: int, back: str = Form("")):
     try:
         result = review_answer(row["title"], row["content"], row["category_name"])
     except AIError as exc:
-        return redirect(safe_back(back, f"/questions/{question_id}"))
+        # 失败原因带回页面顶部提示（未配置 AI、调用失败、返回不符合约定等），不再静默
+        return redirect(_review_back(back, question_id, ai_error=str(exc)))
 
     with db() as conn:
         _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
-    return redirect(safe_back(back, f"/questions/{question_id}"))
+    return redirect(_review_back(back, question_id, ai_done="1"))
 
 
 # ---------- 简历问答：导入简历 → AI 出题草稿 → 编辑后加入题库 ----------

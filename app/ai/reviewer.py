@@ -9,14 +9,11 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .llm import AIError  # noqa: F401 —— 统一从 llm 导出，main.py 兼容旧导入
+from .llm import AIError, chat, extract_json_object, resolve_config
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "reviewer.md"
-
-
-class AINotConfiguredError(AIError):
-    """尚未配置模型（base_url / api_key / model）。"""
 
 
 @dataclass
@@ -36,9 +33,28 @@ def load_prompt() -> str:
 def review_answer(question_title: str, answer_content: str, module_name: str = "") -> ReviewResult:
     """对一次作答进行评审。
 
-    接入模型时：以 load_prompt() 的内容作为 system prompt，把题目、分类和
-    用户的回答发给模型，按提示词约定的 JSON 解析出三个字段填入 ReviewResult，
-    调用方 app.main 中的 /answers/{id}/review 保持不变。
+    以 load_prompt() 的内容作为 system prompt，把分类、题目和用户的回答发给
+    「AI 评审填入」能力配置的模型，按提示词约定的 JSON 解析出三个字段填入
+    ReviewResult；能力未配置或调用失败抛 AIError，由调用方带回页面提示。
     """
-    load_prompt()
-    raise AINotConfiguredError("尚未接入 AI 模型，接入后在此函数内实现评审逻辑。")
+    base, api_key, model = resolve_config("reviewer")
+    system = load_prompt()
+    user = (
+        "题目分类：" + (module_name or "未分类")
+        + "\n\n题目：" + question_title
+        + "\n\n用户的回答：\n" + answer_content
+    )
+    data = extract_json_object(chat(system, user, cfg=(base, api_key, model)))
+
+    try:
+        score = int(round(float(data.get("score"))))
+    except (TypeError, ValueError):
+        raise AIError("模型没有返回 0-5 的整数评分，请重试")
+    if not 0 <= score <= 5:
+        raise AIError(f"模型返回的评分 {score} 不在 0-5 范围内，请重试")
+    comment = str(data.get("comment", "")).strip()
+    standard_answer = str(data.get("standard_answer", "")).strip()
+    if not comment and not standard_answer:
+        raise AIError("模型没有返回评价和标准回答，请重试")
+    return ReviewResult(score=score, comment=comment, standard_answer=standard_answer,
+                        provider=urlsplit(base).hostname or "", model=model)

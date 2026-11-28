@@ -20,7 +20,7 @@ CAPABILITIES = [
         "key": "reviewer",
         "name": "AI 评审填入",
         "kind": "LLM 调用",
-        "desc": "对回答评分并给出标准回答；功能尚未接入模型。",
+        "desc": "对用户的回答评分，给出评价和标准回答，一键填入并保存评审。",
     },
     {
         "key": "resume_quiz",

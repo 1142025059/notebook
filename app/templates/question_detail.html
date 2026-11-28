@@ -3,6 +3,10 @@
 
 {% block title %}{{ question.title|first_line }} · Notebook{% endblock %}
 {% block content %}
+{# AI 填入评审的结果提示：失败原因 / 成功回执，由 POST 重定向查询参数带回 #}
+{% if ai_error %}<div class="flash err">{{ ai_error }}</div>{% endif %}
+{% if ai_done %}<div class="flash">AI 评审已填入并保存，可继续手动修改。</div>{% endif %}
+
 <div class="breadcrumb">
   <a href="/">知识问答</a>
   <span>/</span>
