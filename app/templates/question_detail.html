@@ -22,6 +22,17 @@
     <span class="muted">更新 {{ question.updated_at[:16] }}</span>
   </div>
   <div class="md question-title">{{ question.title|md }}</div>
+  {# 状态切换按钮：紧跟题干，改完跳回详情页 #}
+  <div class="qstatus">
+    {% for key, label in status_labels.items() %}
+    <form method="post" action="/questions/{{ question.id }}/status"
+          {% if question.status != key %}onsubmit="return confirm('把状态改为「{{ label }}」？')"{% endif %}>
+      <input type="hidden" name="status" value="{{ key }}">
+      <input type="hidden" name="back" value="/questions/{{ question.id }}">
+      <button class="btn small {% if key == 'mastered' %}t-mastered-border{% elif key == 'wrong' %}t-wrong-border{% endif %} {% if question.status == key %}on{% endif %}" type="submit">{{ label }}</button>
+    </form>
+    {% endfor %}
+  </div>
 </article>
 
 {# 评审是否针对当前回答的提示：评审先于回答 / 回答在评审后有修改 #}

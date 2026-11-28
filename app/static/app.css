@@ -300,6 +300,13 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 
 .question-card .qhead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
 .question-card .question-title { font-size: 15px; }
+/* 题干下方的状态切换按钮（从列表行移到详情页） */
+.qstatus { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
+.qstatus form { display: contents; }
+.qstatus .btn.small { padding: 3px 9px; font-size: 12px; color: var(--muted); }
+.qstatus .btn.small.on { padding: 3px 9px; border-width: 1px; background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.qstatus .btn.small.t-mastered-border.on { background: var(--good-soft); border-color: var(--good); color: var(--good); }
+.qstatus .btn.small.t-wrong-border.on { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 
 .review { padding: 14px 16px; border-left: 3px solid var(--ai); background: var(--ai-soft); border-radius: 0 var(--radius) var(--radius) 0; }
 .review-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }

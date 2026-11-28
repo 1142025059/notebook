@@ -42,14 +42,6 @@
       <span class="muted">创建 {{ item.created_at[:16] }}</span>
       <span class="muted">更新 {{ item.updated_at[:16] }}</span>
       <div class="qitem-actions">
-        {% for key, label in status_labels.items() %}
-        <form method="post" action="/questions/{{ item.id }}/status"
-              {% if item.status != key %}onsubmit="return confirm('把状态改为「{{ label }}」？')"{% endif %}>
-          <input type="hidden" name="status" value="{{ key }}">
-          <input type="hidden" name="back" value="{{ back }}">
-          <button class="btn small {% if key == 'mastered' %}t-mastered-border{% elif key == 'wrong' %}t-wrong-border{% endif %} {% if item.status == key %}on{% endif %}" type="submit">{{ label }}</button>
-        </form>
-        {% endfor %}
         <a class="btn small" href="/questions/{{ item.id }}/edit">编辑</a>
         <form method="post" action="/questions/{{ item.id }}/delete"
               onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
