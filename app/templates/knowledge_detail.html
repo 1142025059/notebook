@@ -4,6 +4,10 @@
 {% block content %}
 <div class="breadcrumb">
   <a href="/knowledge">知识库</a>
+  {% if category_name %}
+  <span>/</span>
+  <a href="/knowledge/categories/{{ item.module_id }}">{{ category_name }}</a>
+  {% endif %}
   <span>/</span>
   <span>{{ item.name }}</span>
 </div>

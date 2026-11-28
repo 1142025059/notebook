@@ -625,13 +625,14 @@ def render_knowledge_list(request: Request, category_id: int = 0,
         sql += " ORDER BY k.updated_at DESC, k.id DESC"
 
         cond = " WHERE module_id = ?" if current is not None else ""
+        and_cond = " AND module_id = ?" if current is not None else ""
         cat_args = (current["id"],) if current is not None else ()
         counts = {r[0]: r[1] for r in conn.execute(
             "SELECT source_type, COUNT(*) FROM knowledge_sources" + cond + " GROUP BY source_type",
             cat_args,
         )}
         failed = conn.execute(
-            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'failed'" + cond,
+            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'failed'" + and_cond,
             cat_args,
         ).fetchone()["c"]
         sources = conn.execute(sql, args).fetchall()
