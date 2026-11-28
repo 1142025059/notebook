@@ -25,7 +25,7 @@ from .ai.llm import (
     resolve_config,
 )
 from .ai.resume_quiz import GREETING, MAX_USER_CHARS, build_messages, stream_turn
-from .ai.reviewer import review_answer
+from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
     KnowledgeError,
@@ -162,6 +162,7 @@ def home(request: Request):
         categories = load_categories(conn)
         stats = conn.execute(
             "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(status = 'normal'), 0) AS normal, "
             "COALESCE(SUM(status = 'mastered'), 0) AS mastered, "
             "COALESCE(SUM(status = 'wrong'), 0) AS wrong FROM questions"
         ).fetchone()
@@ -779,6 +780,50 @@ def answer_review(answer_id: int, back: str = Form("")):
         _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
     return redirect(_review_back(back, question_id, ai_done="1"))
+
+
+@app.post("/answers/{answer_id}/review/stream")
+def answer_review_stream(answer_id: int, back: str = Form("")):
+    """AI 填入流式版：delta 外发模型增量文本，前端弹层实时展示生成过程。
+
+    收完后用与同步版相同的口径解析、落库，done 事件带跳转地址；中途失败
+    或客户端断开都不落库，已有评审保持不动。
+    """
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT a.id, a.content, a.updated_at, a.question_id, q.title, m.name AS category_name
+            FROM answers a JOIN questions q ON q.id = a.question_id JOIN modules m ON m.id = q.module_id
+            WHERE a.id = ?
+            """,
+            (answer_id,),
+        ).fetchone()
+    if row is None:
+        return {"ok": False, "error": "回答不存在"}
+    question_id = row["question_id"]
+
+    def sse():
+        try:
+            cfg = resolve_config("reviewer")
+            text = ""
+            for delta in stream_review(row["title"], row["content"], row["category_name"], cfg):
+                text += delta
+                yield _sse_event("delta", {"t": delta})
+            base, _, model = cfg
+            result = parse_review(text, provider=provider_of(base), model=model)
+        except AIError as exc:
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        with db() as conn:
+            _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
+                           row["updated_at"], result.provider, result.model)
+        yield _sse_event("done", {"redirect": _review_back(back, question_id, ai_done="1")})
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------- 简历问答：导入简历 → AI 出题草稿 → 编辑后加入题库 ----------

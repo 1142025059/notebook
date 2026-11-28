@@ -63,7 +63,7 @@
   {% endif %}
 
   {% if edit_review %}
-  <form class="stack" method="post" action="/questions/{{ question.id }}/review/save">
+  <form class="stack" method="post" action="/questions/{{ question.id }}/review/save" data-ai-form>
     <label>评分（0-5）
       <select name="score" required>
         <option value="" disabled {% if not review %}selected{% endif %}>选择分数</option>
@@ -82,6 +82,7 @@
       {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
       <div class="btn-group">
         {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
+                data-ai-review="{{ answer.id }}"
                 onclick="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
         <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
@@ -106,9 +107,9 @@
     <span class="muted">评分 0-5，标准见提示词文件</span>
     <div class="btn-group">
       {% if answer %}
-      <form method="post" action="/answers/{{ answer.id }}/review"
+      <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
             onsubmit="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">
-        <button class="btn ai" type="submit">AI 填入</button>
+        <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}">AI 填入</button>
       </form>
       {% endif %}
       <a class="btn small" href="/questions/{{ question.id }}?edit=review">{{ '编辑评审' if review else '填写评审' }}</a>
@@ -116,4 +117,172 @@
   </div>
   {% endif %}
 </section>
+
+{# AI 评审填入：SSE 流式弹层，实时展示生成过程；无 JS 时表单仍走同步提交 #}
+<script>
+(function () {
+  var streaming = false;
+
+  // JSON 字符串的增量抽取：字段还没闭合也能取到已生成部分，逐段显示
+  function jsonUnescape(s) {
+    return s.replace(/\\(u[0-9a-fA-F]{4}|.)/g, function (_, g) {
+      if (g[0] === 'u') return String.fromCharCode(parseInt(g.slice(1), 16));
+      switch (g) {
+        case 'n': return '\n';
+        case 't': return '\t';
+        case 'r': return '\r';
+        case '"': return '"';
+        case '\\': return '\\';
+        default: return g;
+      }
+    });
+  }
+  function fieldOf(raw, name) {
+    var m = raw.match(new RegExp('"' + name + '"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)'));
+    return m ? jsonUnescape(m[1]) : '';
+  }
+  function hasField(raw, name) {
+    return new RegExp('"' + name + '"\\s*:').test(raw);
+  }
+
+  function openPanel(abort) {
+    var mask = document.createElement('div');
+    mask.className = 'stream-mask';
+    mask.innerHTML =
+      '<div class="stream-panel card">' +
+      '<div class="stream-head"><span class="stream-title">正在连接模型…</span><span class="stream-stat"></span></div>' +
+      '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
+      '<div class="stream-sec" data-sec="comment" hidden><h4>评价</h4><pre class="stream-text"></pre></div>' +
+      '<div class="stream-sec" data-sec="answer" hidden><h4>标准回答</h4><pre class="stream-text"></pre></div>' +
+      '<div class="stream-err" hidden></div>' +
+      '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
+      '</div>';
+    document.body.appendChild(mask);
+
+    var panel = mask.querySelector('.stream-panel');
+    var title = mask.querySelector('.stream-title');
+    var stat = mask.querySelector('.stream-stat');
+    var err = mask.querySelector('.stream-err');
+    var raw = '', live = false, done = false;
+    var started = Date.now();
+    var timer = setInterval(function () {
+      var secs = Math.floor((Date.now() - started) / 1000);
+      stat.textContent = live ? ('已接收 ' + raw.length + ' 字 · ' + secs + ' 秒') : ('已等待 ' + secs + ' 秒');
+    }, 500);
+
+    function sec(name) { return mask.querySelector('[data-sec="' + name + '"]'); }
+    mask.querySelector('.stream-close').addEventListener('click', function () {
+      done = true;
+      clearInterval(timer);
+      abort.abort();
+      mask.remove();
+    });
+
+    return {
+      live: function () { live = true; title.textContent = 'AI 评审生成中…'; },
+      update: function (text) {
+        raw = text;
+        var m = raw.match(/"score"\s*:\s*(\d+)/);
+        if (m) { sec('score').hidden = false; sec('score').querySelector('.stream-score').textContent = m[1] + ' / 5'; }
+        ['comment', 'answer'].forEach(function (name, i) {
+          var key = i === 0 ? 'comment' : 'standard_answer';
+          if (!hasField(raw, key)) return;
+          var box = sec(name);
+          box.hidden = false;
+          box.querySelector('.stream-text').textContent = fieldOf(raw, key);
+        });
+        panel.scrollTop = panel.scrollHeight;
+      },
+      fail: function (msg) {
+        if (done) return;
+        done = true;
+        clearInterval(timer);
+        title.textContent = 'AI 评审失败';
+        err.textContent = msg;
+        err.hidden = false;
+      },
+      finish: function () {
+        done = true;
+        clearInterval(timer);
+        title.textContent = '评审已保存，正在跳转…';
+        stat.textContent = '';
+      }
+    };
+  }
+
+  function startReviewStream(btn) {
+    if (streaming) return;
+    streaming = true;
+    var form = btn.closest('form');
+    var body = new FormData();
+    var backInput = form ? form.querySelector('input[name="back"]') : null;
+    if (backInput) body.append('back', backInput.value);
+
+    var abort = new AbortController();
+    var panel = openPanel(abort);
+    var raw = '', first = true;
+
+    fetch('/answers/' + btn.getAttribute('data-ai-review') + '/review/stream',
+      { method: 'POST', body: body, signal: abort.signal })
+      .then(function (res) {
+        // 表单校验类错误直接回 JSON，不是流
+        if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+          return res.json().then(function (data) {
+            throw new Error(data.error || '调用失败，请重试');
+          });
+        }
+        var reader = res.body.getReader();
+        var decoder = new TextDecoder();
+        var buf = '';
+
+        function handleFrame(frame) {
+          var ev = 'message', dataStr = '';
+          frame.split('\n').forEach(function (line) {
+            if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+            else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+          });
+          if (!dataStr) return;
+          var data;
+          try { data = JSON.parse(dataStr); } catch (_) { return; }
+          if (ev === 'delta') {
+            if (first) { panel.live(); first = false; }
+            raw += data.t;
+            panel.update(raw);
+          } else if (ev === 'done') {
+            panel.finish();
+            setTimeout(function () { location.href = data.redirect; }, 400);
+          } else if (ev === 'error') {
+            throw new Error(data.error || '调用失败，请重试');
+          }
+        }
+
+        function pump(chunk) {
+          if (chunk.done) return;
+          buf += decoder.decode(chunk.value, { stream: true });
+          var idx;
+          while ((idx = buf.indexOf('\n\n')) !== -1) {
+            handleFrame(buf.slice(0, idx));
+            buf = buf.slice(idx + 2);
+          }
+          return reader.read().then(pump);
+        }
+        return reader.read().then(pump);
+      })
+      .catch(function (err) {
+        panel.fail(err && err.name === 'AbortError' ? '已取消' : (err && err.message || '网络异常，请重试'));
+      })
+      .finally(function () { streaming = false; });
+  }
+
+  // 拦截带 AI 填入按钮的表单：点的是 AI 按钮才走流式，保存评审等照常提交
+  document.querySelectorAll('form[data-ai-form]').forEach(function (form) {
+    form.addEventListener('submit', function (e) {
+      var btn = e.submitter;
+      if (e.defaultPrevented || !btn || !btn.hasAttribute('data-ai-review')) return;
+      e.preventDefault();
+      startReviewStream(btn);
+    });
+  });
+})();
+</script>
 {% endblock %}
