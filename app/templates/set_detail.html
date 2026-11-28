@@ -11,7 +11,7 @@
 <div class="page-head">
   <div>
     <h1>{{ current.name }}</h1>
-    <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
+    <p class="muted">{{ total }} 道题 · 待解决 {{ counts.get('normal', 0) }} · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
   </div>
   <div class="head-actions">
     <form class="set-del" method="post" action="/lists/{{ current.id }}/delete"
@@ -22,6 +22,16 @@
       <button class="btn danger" type="submit">删除清单</button>
     </form>
     <a class="btn" href="/lists">返回</a>
+  </div>
+</div>
+
+{# 状态筛选：tab 上的计数始终是整个清单的口径，默认「全部」 #}
+<div class="filters">
+  <div class="tabs">
+    <a class="tab {% if not status %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
+    {% for key, label in status_labels.items() %}
+    <a class="tab {% if status == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
+    {% endfor %}
   </div>
 </div>
 
@@ -45,7 +55,7 @@
   </li>
   {% else %}
   <li class="empty">
-    <p>清单下没有题目（题目可能已被删除）。</p>
+    <p>{% if status %}清单下没有这个状态的题目。{% else %}清单下没有题目（题目可能已被删除）。{% endif %}</p>
   </li>
   {% endfor %}
 </ul>

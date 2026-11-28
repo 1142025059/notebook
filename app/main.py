@@ -386,28 +386,36 @@ def set_list_page(request: Request):
 
 
 @app.get("/lists/{set_id}")
-def set_detail_page(request: Request, set_id: int):
-    """单个清单：展示清单下的所有题目（可跨分类），按导入顺序排列。"""
+def set_detail_page(request: Request, set_id: int, status: str = ""):
+    """单个清单：展示清单下的所有题目（可跨分类），按导入顺序排列；可按状态筛选。"""
+    if status and status not in STATUS_LABELS:
+        status = ""
     with db() as conn:
         current = conn.execute("SELECT * FROM question_sets WHERE id = ?", (set_id,)).fetchone()
         if current is None:
             return redirect("/lists")
-        questions = conn.execute(
-            """
+        sql = """
             SELECT q.*, m.name AS category_name
             FROM questions q JOIN modules m ON m.id = q.module_id
             WHERE q.set_id = ?
-            ORDER BY q.id
-            """,
-            (set_id,),
-        ).fetchall()
+        """
+        args: list = [set_id]
+        if status:
+            sql += " AND q.status = ?"
+            args.append(status)
+        sql += " ORDER BY q.id"
+        questions = conn.execute(sql, args).fetchall()
+        # 计数始终是整个清单的口径，筛选后 tab 上仍能看到各状态的真实数量
         counts = {r[0]: r[1] for r in conn.execute(
             "SELECT status, COUNT(*) FROM questions WHERE set_id = ? GROUP BY status",
             (set_id,),
         )}
     back = f"/lists/{set_id}"
+    base = f"/lists/{set_id}"
+    tab_urls = {"": base, **{key: build_url(base, key) for key in STATUS_LABELS}}
     return page(request, "set_detail.html", current=current, questions=questions,
-                counts=counts, total=sum(counts.values()), back=back)
+                counts=counts, total=sum(counts.values()), status=status,
+                tab_urls=tab_urls, back=back)
 
 
 @app.post("/lists/{set_id}/delete")
