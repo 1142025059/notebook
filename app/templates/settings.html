@@ -12,7 +12,7 @@
 
 {% if saved %}<div class="flash">设置已保存，AI 功能已切换到新配置。</div>{% endif %}
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
-<p class="muted">{{ models_note }}</p>
+<p class="muted" id="models-note">{{ models_note }}</p>
 
 <form class="stack narrow" method="post" action="/settings">
   <label>接口地址（Base URL）
@@ -27,9 +27,7 @@
   </label>
   <label>模型
     <input type="text" name="model" value="{{ values.model }}" list="model-list" required placeholder="如 qwen-flash">
-    <datalist id="model-list">
-      {% for m in models %}<option value="{{ m }}"></option>{% endfor %}
-    </datalist>
+    <datalist id="model-list"></datalist>
   </label>
   <p class="muted">模型可在输入框下拉选择（来自接口 /models），也可以直接手输。日常拆题用 qwen-flash、qwen3.8-flash 这类 flash 档位就够了，plus / max 档贵很多。</p>
   <div class="form-actions">
@@ -47,6 +45,22 @@
     key.type = show ? 'text' : 'password';
     toggle.textContent = show ? '隐藏' : '显示';
   });
+
+  // 模型列表异步加载：页面秒开，外呼在后台进行，取到后填充下拉
+  fetch('/settings/models')
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      document.getElementById('models-note').textContent = data.note;
+      var dl = document.getElementById('model-list');
+      data.models.forEach(function (m) {
+        var option = document.createElement('option');
+        option.value = m;
+        dl.appendChild(option);
+      });
+    })
+    .catch(function () {
+      document.getElementById('models-note').textContent = '模型列表加载失败，可直接手动输入模型名';
+    });
 })();
 </script>
 {% endblock %}

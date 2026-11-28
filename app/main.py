@@ -182,18 +182,20 @@ def markdown_preview(body: PreviewIn):
 
 @app.get("/settings")
 def settings_page(request: Request):
-    values = current_settings()
-    models, note = [], ""
-    if values["base_url"] and values["api_key"]:
-        try:
-            models = list_models()
-            note = f"已从接口获取 {len(models)} 个可用模型，可在下方输入框下拉选择"
-        except AIError as exc:
-            note = f"模型列表获取失败，可手动输入模型名：{exc}"
-    else:
-        note = "尚未配置接口地址或 API Key，可先手动输入模型名"
-    return page(request, "settings.html", values=values, models=models,
-                models_note=note, error="", saved=False)
+    """秒开：模型列表由前端异步加载（/settings/models），页面不等外呼。"""
+    return page(request, "settings.html", values=current_settings(),
+                models_note="模型列表加载中…", error="", saved=False)
+
+
+@app.get("/settings/models")
+def settings_models():
+    """模型列表（GET /models 的服务端转发），供设置页异步填充下拉。"""
+    try:
+        models = list_models()
+        return {"ok": True, "models": models,
+                "note": f"已从接口获取 {len(models)} 个可用模型，可在下方输入框下拉选择"}
+    except AIError as exc:
+        return {"ok": False, "models": [], "note": str(exc)}
 
 
 @app.post("/settings")
@@ -204,17 +206,13 @@ async def settings_save(request: Request):
     model = (form.get("model") or "").strip()
     values = {"base_url": base, "api_key": key, "model": model}
     if not (base and key and model):
-        return page(request, "settings.html", values=values, models=[],
-                    models_note="三项都需要填写才能调用 AI", error="接口地址、API Key、模型三项都要填写",
-                    saved=False)
+        return page(request, "settings.html", values=values,
+                    models_note="三项都需要填写才能调用 AI",
+                    error="接口地址、API Key、模型三项都要填写", saved=False)
     save_config(base, key, model)
-    try:
-        models = list_models()
-        note = f"已保存并生效，当前模型 {model}；接口共有 {len(models)} 个可用模型"
-    except AIError as exc:
-        note = f"已保存并生效，但模型列表获取失败（接口可能不支持 /models，可手动输模型名）：{exc}"
-    return page(request, "settings.html", values=current_settings(), models=models,
-                models_note=note, error="", saved=True)
+    return page(request, "settings.html", values=current_settings(),
+                models_note=f"已保存并生效，当前模型 {model}；模型列表加载中…",
+                error="", saved=True)
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
