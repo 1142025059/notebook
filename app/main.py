@@ -224,10 +224,10 @@ def category_page(request: Request, category_id: int, status: str = "", q: str =
 # ---------- 分类 ----------
 
 @app.post("/modules")
-def create_category(name: str = Form(...)):
+def create_category(name: str = Form(...), back: str = Form("")):
     name = name.strip()
     if not name:
-        return redirect("/")
+        return redirect(safe_back(back, "/"))
     try:
         with db() as conn:
             # 新分类排到末尾，不打乱已拖拽过的顺序
@@ -237,35 +237,35 @@ def create_category(name: str = Form(...)):
                 (name, now()),
             )
     except Exception:
-        return redirect("/")
-    return redirect("/")
+        return redirect(safe_back(back, "/"))
+    return redirect(safe_back(back, "/"))
 
 
 @app.post("/modules/{category_id}/update")
-def update_category(category_id: int, name: str = Form(...)):
+def update_category(category_id: int, name: str = Form(...), back: str = Form("")):
     name = name.strip()
     if not name:
-        return redirect("/")
+        return redirect(safe_back(back, "/"))
     try:
         with db() as conn:
             conn.execute("UPDATE modules SET name = ? WHERE id = ?", (name, category_id))
     except Exception:
-        return redirect("/")
-    return redirect("/")
+        return redirect(safe_back(back, "/"))
+    return redirect(safe_back(back, "/"))
 
 
 @app.post("/modules/{category_id}/delete")
-def delete_category(category_id: int):
+def delete_category(category_id: int, back: str = Form("")):
     with db() as conn:
         category = get_category(conn, category_id)
         if category is None:
-            return redirect("/")
+            return redirect(safe_back(back, "/"))
         used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
         kcount = conn.execute("SELECT COUNT(*) AS c FROM knowledge_sources WHERE module_id = ?", (category_id,)).fetchone()["c"]
         if used or kcount:
-            return redirect(f"/categories/{category_id}")
+            return redirect(safe_back(back, f"/categories/{category_id}"))
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
-    return redirect("/")
+    return redirect(safe_back(back, "/"))
 
 
 class ReorderIn(BaseModel):
@@ -511,15 +511,13 @@ def answer_review(answer_id: int):
 
 # ---------- 知识库 ----------
 
-def k_url(stype: str = "", q: str = "", category: int = 0) -> str:
+def k_url(base: str, stype: str = "", q: str = "") -> str:
     params = {}
     if stype:
         params["stype"] = stype
-    if category:
-        params["category"] = category
     if q:
         params["q"] = q
-    return "/knowledge" + (f"?{urlencode(params)}" if params else "")
+    return base + (f"?{urlencode(params)}" if params else "")
 
 
 def _run_extraction(conn, source_id: int) -> None:
@@ -573,40 +571,91 @@ def get_knowledge(conn, source_id: int):
 
 
 @app.get("/knowledge")
-def knowledge_page(request: Request, stype: str = "", q: str = "", category: int = 0):
-    q = q.strip()
-    sql = """
-        SELECT k.*, m.name AS category_name
-        FROM knowledge_sources k LEFT JOIN modules m ON m.id = k.module_id
-        WHERE 1 = 1
-    """
-    args: list = []
+def knowledge_home(request: Request):
+    """知识库首页：与知识问答共用的分类网格，展示各分类的知识份数。"""
+    with db() as conn:
+        categories = conn.execute(
+            """
+            SELECT m.*, COUNT(k.id) AS ktotal,
+                   SUM(CASE WHEN k.status = 'ready' THEN 1 ELSE 0 END) AS ready,
+                   SUM(CASE WHEN k.status = 'failed' THEN 1 ELSE 0 END) AS failed
+            FROM modules m
+            LEFT JOIN knowledge_sources k ON k.module_id = m.id
+            GROUP BY m.id
+            ORDER BY m.sort_order, m.id
+            """
+        ).fetchall()
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total, "
+            "COALESCE(SUM(status = 'failed'), 0) AS failed FROM knowledge_sources"
+        ).fetchone()
+    return page(request, "knowledge_home.html", categories=categories, stats=stats)
+
+
+def render_knowledge_list(request: Request, category_id: int = 0,
+                          stype: str = "", q: str = ""):
+    """知识列表：总览（跨分类）或单个分类，结构同题目列表。"""
     if stype not in TYPE_LABELS:
         stype = ""
-    if stype:
-        sql += " AND k.source_type = ?"
-        args.append(stype)
-    if category:
-        sql += " AND k.module_id = ?"
-        args.append(category)
-    if q:
-        sql += " AND (k.name LIKE ? OR k.uri LIKE ?)"
-        args += [f"%{q}%", f"%{q}%"]
-    sql += " ORDER BY k.updated_at DESC, k.id DESC"
+    q = q.strip()
 
     with db() as conn:
-        sources = conn.execute(sql, args).fetchall()
+        current = None
+        if category_id:
+            current = get_category(conn, category_id)
+            if current is None:
+                return redirect("/knowledge")
         categories = load_categories(conn)
-        counts = {r[0]: r[1] for r in conn.execute(
-            "SELECT source_type, COUNT(*) FROM knowledge_sources GROUP BY source_type")}
-        failed = conn.execute(
-            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'failed'").fetchone()["c"]
 
-    tab_urls = {key: k_url(key, q, category) for key in TYPE_LABELS}
-    tab_urls[""] = k_url("", q, category)
-    return page(request, "knowledge.html", sources=sources, categories=categories,
-                counts=counts, failed=failed, total=sum(counts.values()),
-                stype=stype, q=q, category=category, tab_urls=tab_urls)
+        sql = """
+            SELECT k.*, m.name AS category_name
+            FROM knowledge_sources k LEFT JOIN modules m ON m.id = k.module_id
+            WHERE 1 = 1
+        """
+        args: list = []
+        if current is not None:
+            sql += " AND k.module_id = ?"
+            args.append(current["id"])
+        if stype:
+            sql += " AND k.source_type = ?"
+            args.append(stype)
+        if q:
+            sql += " AND (k.name LIKE ? OR k.uri LIKE ?)"
+            args += [f"%{q}%", f"%{q}%"]
+        sql += " ORDER BY k.updated_at DESC, k.id DESC"
+
+        cond = " WHERE module_id = ?" if current is not None else ""
+        cat_args = (current["id"],) if current is not None else ()
+        counts = {r[0]: r[1] for r in conn.execute(
+            "SELECT source_type, COUNT(*) FROM knowledge_sources" + cond + " GROUP BY source_type",
+            cat_args,
+        )}
+        failed = conn.execute(
+            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'failed'" + cond,
+            cat_args,
+        ).fetchone()["c"]
+        sources = conn.execute(sql, args).fetchall()
+
+    base = f"/knowledge/categories/{current['id']}" if current is not None else "/knowledge/overview"
+    tab_urls = {key: k_url(base, key, q) for key in TYPE_LABELS}
+    tab_urls[""] = k_url(base, "", q)
+
+    return page(
+        request, "knowledge_list.html",
+        sources=sources, current=current, categories=categories,
+        counts=counts, total=sum(counts.values()), failed=failed,
+        stype=stype, q=q, tab_urls=tab_urls, base=base,
+    )
+
+
+@app.get("/knowledge/overview")
+def knowledge_overview(request: Request, stype: str = "", q: str = ""):
+    return render_knowledge_list(request, 0, stype, q)
+
+
+@app.get("/knowledge/categories/{category_id}")
+def knowledge_category_page(request: Request, category_id: int, stype: str = "", q: str = ""):
+    return render_knowledge_list(request, category_id, stype, q)
 
 
 @app.post("/knowledge/pdf")

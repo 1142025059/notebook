@@ -1,21 +1,26 @@
 {% extends "base.html" %}
 
-{% macro cat_select() %}
+{% macro cat_select(current_id=0) %}
 <label>关联分类
   <select name="module_id">
     <option value="0">不关联</option>
-    {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+    {% for c in categories %}<option value="{{ c.id }}" {% if current_id == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
   </select>
 </label>
 {% endmacro %}
 
-{% block title %}知识库 · Notebook{% endblock %}
+{% block title %}{{ current.name if current else '总览' }} · 知识库{% endblock %}
 {% block content %}
+{% if current %}
+<div class="breadcrumb">
+  <a href="/knowledge">知识库</a>
+  <span>/</span>
+  <span>{{ current.name }}</span>
+</div>
+{% endif %}
 <div class="page-head">
   <div>
-    <div class="head-main">
-      <h1>知识库</h1>
-    </div>
+    <h1>{{ current.name if current else '总览' }}</h1>
     <p class="muted">{{ total }} 份知识{% if failed %} · <span class="k-err">{{ failed }} 份解析失败</span>{% endif %}</p>
   </div>
   <div class="head-actions">
@@ -34,7 +39,7 @@
     <label>选择 PDF 文件
       <input type="file" name="file" accept=".pdf,application/pdf" required>
     </label>
-    {{ cat_select() }}
+    {{ cat_select(current.id if current else 0) }}
     <div class="kform-foot">
       <span class="muted">原文件保存在本地，解析出的文本供预览和后续 AI 问答引用。</span>
       <button class="btn primary" type="submit">上传</button>
@@ -46,7 +51,7 @@
       <input type="text" name="url" placeholder="https://example.com/article" required
              pattern="https?://.*" title="以 http:// 或 https:// 开头">
     </label>
-    {{ cat_select() }}
+    {{ cat_select(current.id if current else 0) }}
     <div class="kform-foot">
       <span class="muted">添加时抓取一次网页正文；抓取失败也不影响保存，可稍后重新解析。</span>
       <button class="btn primary" type="submit">添加</button>
@@ -57,7 +62,7 @@
     <label>本地文件夹路径
       <input type="text" name="path" placeholder="D:\docs\my-project" required>
     </label>
-    {{ cat_select() }}
+    {{ cat_select(current.id if current else 0) }}
     <div class="kform-foot">
       <span class="muted">扫描文件夹内的代码和文档文件（跳过 node_modules、.git 等），按引用记录路径，不复制文件。</span>
       <button class="btn primary" type="submit">添加</button>
@@ -65,7 +70,7 @@
   </form>
 </div>
 
-<form class="filters" method="get" action="/knowledge">
+<form class="filters" method="get" action="{{ base }}">
   <div class="tabs">
     <a class="tab {% if not stype %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
     {% for key, label in type_labels.items() %}
@@ -73,10 +78,6 @@
     {% endfor %}
   </div>
   <div class="search">
-    <select name="category">
-      <option value="0">全部分类</option>
-      {% for c in categories %}<option value="{{ c.id }}" {% if category == c.id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
-    </select>
     <input type="search" name="q" value="{{ q }}" placeholder="搜索名称或链接">
     <button class="btn" type="submit">筛选</button>
   </div>
@@ -88,7 +89,7 @@
     <a class="qitem-title" href="/knowledge/{{ item.id }}">{{ item.name }}</a>
     <div class="qitem-meta">
       <span class="badge">{{ type_labels[item.source_type] }}</span>
-      {% if item.category_name %}<span class="muted">{{ item.category_name }}</span>{% endif %}
+      {% if not current and item.category_name %}<a class="muted" href="/knowledge/categories/{{ item.module_id }}">{{ item.category_name }}</a>{% endif %}
       {% if item.source_type == 'pdf' %}
       <span class="muted">{{ item.file_size|filesize }}{% if (item.meta|fromjson).pages %} · {{ (item.meta|fromjson).pages }} 页{% endif %}</span>
       {% elif item.source_type == 'folder' %}
@@ -117,7 +118,7 @@
   {% else %}
   <li class="empty">
     <p>
-      {% if q or stype or category %}没有符合条件的知识
+      {% if q or stype %}没有符合条件的知识
       {% else %}还没有知识，点击右上角「添加知识」{% endif %}
     </p>
   </li>
