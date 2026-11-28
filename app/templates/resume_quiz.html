@@ -40,7 +40,7 @@
     <button class="btn primary" type="submit" id="chat-send">发送</button>
   </form>
 </div>
-<p class="muted chat-footnote">每轮回复都会带上简历全文和全部历史消息作为上下文；模型配置在 <a href="/ai-config/resume_quiz">AI 配置</a> 页调整。</p>
+<p class="muted chat-footnote">回复流式输出；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/resume_quiz">AI 配置</a> 页调整。</p>
 
 <script>
 (function () {
@@ -57,6 +57,7 @@
     div.textContent = text;
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
+    return div;
   }
 
   function hint(text) {
@@ -65,6 +66,7 @@
     div.textContent = text;
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
+    return div;
   }
 
   function errorTip(text) {
@@ -73,6 +75,7 @@
     div.textContent = text;
     log.appendChild(div);
     log.scrollTop = log.scrollHeight;
+    return div;
   }
 
   form.addEventListener('submit', function (e) {
@@ -81,34 +84,72 @@
     if (!content || sendBtn.disabled) return;
     sendBtn.disabled = true;
     input.value = '';
+    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
+    var asstDiv = null;
+    var typing = hint('面试官正在输入…');
+
     fetch('/resumes/{{ current.id }}/quiz/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ content: content })
-    })
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (!data.ok) {
-          errorTip(data.error || '调用失败，请重试');
-          input.value = content;  // 输入还回输入框，可直接重发（服务端已回滚这次消息）
-          return;
+    }).then(function (res) {
+      // 表单校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'delta') {
+          if (typing) { typing.remove(); typing = null; }
+          if (!asstDiv) asstDiv = bubble('assistant', '');
+          asstDiv.textContent += data.t;
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'done') {
+          if (typing) { typing.remove(); typing = null; }
+          if (asstDiv) asstDiv.textContent = data.reply;
+          if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
+          if (data.done) endHint.hidden = false;
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
         }
-        bubble('user', content);
-        bubble('assistant', data.reply);
-        if (data.question_saved) {
-          hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
+      }
+
+      function pump(readerResult) {
+        if (readerResult.done) return;
+        buf += decoder.decode(readerResult.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
         }
-        if (data.done) endHint.hidden = false;
-      })
-      .catch(function () {
-        errorTip('网络异常，请重试');
-        input.value = content;
-      })
-      .finally(function () {
-        sendBtn.disabled = false;
-        input.focus();
-        log.scrollTop = log.scrollHeight;
-      });
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      // 失败时服务端已回滚本轮消息，移除乐观上屏的气泡，输入还回输入框
+      if (userDiv) userDiv.remove();
+      if (asstDiv) asstDiv.remove();
+      if (typing) typing.remove();
+      errorTip(err.message || '网络异常，请重试');
+      input.value = content;
+    }).finally(function () {
+      sendBtn.disabled = false;
+      input.focus();
+      log.scrollTop = log.scrollHeight;
+    });
   });
 })();
 </script>

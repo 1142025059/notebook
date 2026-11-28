@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -18,13 +18,14 @@ from .ai.capabilities import CAPABILITIES, get_capability
 from .ai.importer import parse_questions
 from .ai.llm import (
     AIError,
+    chat_messages_stream,
     fingerprint,
     get_stored_config,
     is_configured,
     list_models,
     resolve_config,
 )
-from .ai.resume_quiz import GREETING, MAX_USER_CHARS, next_turn
+from .ai.resume_quiz import GREETING, MAX_USER_CHARS, SayExtractor, build_messages, parse_reply
 from .ai.reviewer import review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -967,12 +968,18 @@ class QuizSendIn(BaseModel):
     content: str = ""
 
 
+def _sse_event(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
 @app.post("/resumes/{resume_id}/quiz/send")
 def resume_quiz_send(resume_id: int, body: QuizSendIn):
-    """候选人发一条消息：落库后带全量上下文调用模型，回复与题目落库返回。
+    """候选人发一条消息：用户消息先落库，面试官回复以 SSE 流式返回。
 
-    模型调用失败时回滚刚落库的用户消息（对话停在上一轮），前端可凭
-    输入框里保留的内容直接重发。
+    delta 事件外发 say 的增量文本；模型回完后解析完整 JSON，回复与题目
+    草稿落库，done 事件带上最终气泡内容（say 没带问题时补上题干，保证
+    聊天里看得到题）。中途失败回滚用户消息并发 error 事件；客户端断开
+    同样回滚，保持对话一致。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -993,36 +1000,69 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             (resume_id, content, now()),
         )
         user_msg_id = cur.lastrowid
-    try:
-        cfg = resolve_config("resume_quiz")
-        reply = next_turn(resume["content"], history + [{"role": "user", "content": content}], cfg)
-    except AIError as exc:
-        with db() as conn:
-            conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-        return {"ok": False, "error": str(exc)}
 
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
-            "VALUES (?, 'assistant', ?, ?)",
-            (resume_id, reply["say"], now()),
-        )
-        # 题干与已有草稿完全相同时不重复落库
-        question_saved = False
-        if reply["question"] and conn.execute(
-            "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
-            (resume_id, reply["question"]),
-        ).fetchone() is None:
-            ts = now()
-            conn.execute(
-                "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?)",
-                (resume_id, reply["question"], ts, ts),
-            )
-            question_saved = True
-        conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
-    return {"ok": True, "reply": reply["say"], "question_saved": question_saved,
-            "done": reply["done"]}
+    def sse():
+        extractor = SayExtractor()
+        chunks: list[str] = []
+        try:
+            try:
+                cfg = resolve_config("resume_quiz")
+                messages = build_messages(
+                    resume["content"],
+                    history + [{"role": "user", "content": content}],
+                )
+                for delta in chat_messages_stream(messages, cfg):
+                    chunks.append(delta)
+                    text = extractor.feed(delta)
+                    if text:
+                        yield _sse_event("delta", {"t": text})
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+            try:
+                reply = parse_reply("".join(chunks))
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            stored = reply["say"]
+            if reply["question"] and reply["question"] not in reply["say"]:
+                stored = reply["say"] + "\n\n" + reply["question"]
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
+                    "VALUES (?, 'assistant', ?, ?)",
+                    (resume_id, stored, now()),
+                )
+                question_saved = False
+                if reply["question"] and conn.execute(
+                    "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+                    (resume_id, reply["question"]),
+                ).fetchone() is None:
+                    ts = now()
+                    conn.execute(
+                        "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (resume_id, reply["question"], ts, ts),
+                    )
+                    question_saved = True
+                conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
+            yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
+                                      "done": reply["done"]})
+        except GeneratorExit:
+            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+            with db() as conn:
+                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+            raise
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/resumes/{resume_id}/quiz/reset")

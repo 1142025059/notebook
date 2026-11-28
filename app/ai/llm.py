@@ -101,6 +101,18 @@ def chat_messages(messages: list[dict], cfg: tuple[str, str, str] | None,
                   timeout: int = 120, temperature: float = 0.2) -> str:
     """多轮对话：messages 为完整 OpenAI 格式消息数组（含 system），
     返回 assistant 回复文本。上下文由调用方负责组装。"""
+    chunks = list(chat_messages_stream(messages, cfg, timeout=timeout,
+                                       temperature=temperature))
+    return "".join(chunks)
+
+
+def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
+                         timeout: int = 120, temperature: float = 0.2):
+    """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
+
+    建连沿用先代理后直连的重试约定；连上后中途读断不再重试（重试会导致
+    增量重复）。调用方自行累积增量得到完整文本。
+    """
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
     base, key, model = cfg
@@ -108,15 +120,51 @@ def chat_messages(messages: list[dict], cfg: tuple[str, str, str] | None,
         "model": model,
         "messages": messages,
         "temperature": temperature,
+        "stream": True,
     }).encode("utf-8")
+    headers = {
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+    }
+
+    resp = None
+    last_err: BaseException | None = None
+    for use_proxy in (True, False):
+        try:
+            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
+            opener = urllib.request.build_opener(*handlers)
+            req = urllib.request.Request(base + "/chat/completions", data=payload,
+                                         headers=headers)
+            resp = opener.open(req, timeout=timeout)
+            break
+        except Exception as exc:
+            last_err = exc
+    if resp is None:
+        raise AIError(f"接口调用失败：{_brief(last_err)}")
+
     try:
-        body = _request(base, key, "/chat/completions", payload, timeout)
+        with resp:
+            for raw in resp:
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[len("data:"):].strip()
+                if not data:
+                    continue
+                if data == "[DONE]":
+                    break
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+                if isinstance(delta, str) and delta:
+                    yield delta
     except AIError:
         raise
-    content = body.get("choices", [{}])[0].get("message", {}).get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise AIError("模型返回了空内容")
-    return content
+    except Exception as exc:
+        raise AIError(f"流式读取中断：{_brief(exc)}")
 
 
 def list_models(base: str, key: str, timeout: int = 10) -> list[str]:

@@ -2,9 +2,9 @@
 
 交互：进入对话页先落库一条固定招呼语（GREETING，写死、不过模型）；
 候选人每发一条消息，服务端把「面试官提示词 + 简历全文 + 全部历史消息」
-整体发给模型，按约定的 JSON 解析出本轮要说的话（say）和提出的题目
-（question）；题目存为该简历下的草稿，沿用简历页的编辑 / 删除 / 加入
-题库流。
+整体发给模型，以 SSE 流式回传：say 字段的内容经 SayExtractor 增量解出
+逐段下发，流结束后按约定 JSON 解析出题目（question）存为该简历下的
+草稿，沿用简历页的编辑 / 删除 / 加入题库流。
 
 上下文策略：对话 API 无状态，每轮用 system(提示词+简历全文) + 数据库里
 的全部历史消息重建完整上下文——简历是稳定的锚，本地单用户一场对话几十
@@ -62,21 +62,102 @@ def build_messages(resume_text: str, history: list[dict]) -> list[dict]:
     return [{"role": "system", "content": system}] + kept
 
 
-def next_turn(resume_text: str, history: list[dict],
-              cfg: tuple[str, str, str]) -> dict:
-    """进行一轮面试对话，返回 {"say", "question", "done"}。
+def parse_reply(raw: str) -> dict:
+    """把模型的本轮完整回复解析成 {"say", "question", "done"}。
 
-    history 是含招呼语在内的全部历史消息，最后一条应是候选人刚发的消息；
-    模型不按协议返回时抛 AIError。
+    不按协议返回时抛 AIError。say 为空时用题干顶替，保证气泡不空。
     """
-    # 对话场景把 temperature 稍微调高，口吻更自然；协议约束靠提示词保证
-    raw = chat_messages(build_messages(resume_text, history), cfg, temperature=0.4)
     data = extract_json_object(raw)
     say = str(data.get("say", "")).strip()
     question = str(data.get("question", "")).strip()
-    done = bool(data.get("done", False))
+    done_raw = data.get("done", False)
+    done = done_raw is True or str(done_raw).strip().lower() in ("true", "1", "yes")
     if not say and not question:
         raise AIError("模型这轮没有返回有效内容，请重试一次")
     if not say:
         say = question  # 只有题干没有 say 时，题干就是本轮要说的话
     return {"say": say[:2000], "question": question[:2000], "done": done}
+
+
+_JSON_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
+                 '"': '"', "\\": "\\", "/": "/"}
+
+
+def _decode_json_string_body(body: str) -> str:
+    """解码 JSON 字符串引号内的内容（不含外围引号）。
+
+    用于流式展示：转义序列被截断在半路（如 \\u 只到了两位）时，先把已
+    解出的部分返回，剩余部分等下一段数据补齐后自然接上。
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\":
+            out.append(c)
+            i += 1
+            continue
+        if i + 1 >= len(body):
+            break  # 反斜杠悬在末尾，等下一段
+        n = body[i + 1]
+        if n == "u":
+            if i + 6 > len(body):
+                break  # \\uXXXX 不完整，等下一段
+            try:
+                out.append(chr(int(body[i + 2:i + 6], 16)))
+            except ValueError:
+                out.append(body[i:i + 6])
+            i += 6
+            continue
+        out.append(_JSON_ESCAPES.get(n, n))
+        i += 2
+    return "".join(out)
+
+
+class SayExtractor:
+    """从流式返回的协议 JSON 里增量抽取 say 字段的解码文本。
+
+    每喂一段新到的原始文本就整体重扫一遍缓冲，返回相较上次新解出的
+    say 增量（天然无重复、无乱序）；say 闭合后不再产出。完整回复的
+    权威解析仍由 parse_reply 负责，这里只为流式展示服务。
+    """
+
+    _KEY = '"say"'
+
+    def __init__(self) -> None:
+        self.raw = ""
+        self.emitted = 0
+        self.closed = False
+
+    def feed(self, chunk: str) -> str:
+        if self.closed:
+            return ""
+        self.raw += chunk
+        key = self.raw.find(self._KEY)
+        if key == -1:
+            return ""
+        i = key + len(self._KEY)
+        while i < len(self.raw) and self.raw[i] in " \t\r\n:":
+            i += 1
+        if i >= len(self.raw):
+            return ""
+        if self.raw[i] != '"':
+            self.closed = True  # say 的值不是字符串，协议跑偏，放弃流式展示
+            return ""
+        i += 1  # 越过开引号
+        j = i
+        closed = False
+        while j < len(self.raw):
+            c = self.raw[j]
+            if c == "\\":
+                j += 2  # 转义对整体跳过（悬在末尾时越界切片由下一步兜住）
+                continue
+            if c == '"':
+                closed = True
+                break
+            j += 1
+        text = _decode_json_string_body(self.raw[i:j])
+        self.closed = closed
+        delta = text[self.emitted:]
+        self.emitted = len(text)
+        return delta
