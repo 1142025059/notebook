@@ -32,6 +32,18 @@ templates.env.filters["md"] = render_md
 templates.env.filters["first_line"] = first_line
 
 
+def static_version(name: str) -> str:
+    """静态资源版本号（取文件修改时间），文件一变 URL 就变，浏览器缓存自动失效。"""
+    path = BASE_DIR / "static" / name
+    try:
+        return str(int(path.stat().st_mtime))
+    except OSError:
+        return "0"
+
+
+templates.env.globals["static_v"] = static_version
+
+
 def _filesize(n: int) -> str:
     if n >= 1024 * 1024:
         return f"{n / 1024 / 1024:.1f} MB"
@@ -421,11 +433,11 @@ def question_detail(request: Request, question_id: int):
             return redirect("/")
         category = get_category(conn, question["module_id"])
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
-        review = None
-        if answer is not None:
-            review = conn.execute("SELECT * FROM reviews WHERE answer_id = ?", (answer["id"],)).fetchone()
+        review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+    edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
-                answer=answer, review=review)
+                answer=answer, review=review,
+                edit_answer=edit == "answer", edit_review=edit == "review")
 
 
 @app.post("/questions/{question_id}/answer")
@@ -454,20 +466,20 @@ def answer_save(question_id: int, content: str = Form("")):
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
 
-def _upsert_review(conn, answer_id: int, score: int, comment: str, standard_answer: str,
+def _upsert_review(conn, question_id: int, score: int, comment: str, standard_answer: str,
                    reviewed_answer_updated_at: str, provider: str = "", model: str = "") -> None:
     conn.execute(
         """
-        INSERT INTO reviews (answer_id, score, comment, standard_answer,
+        INSERT INTO reviews (question_id, score, comment, standard_answer,
                              reviewed_answer_updated_at, provider, model, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(answer_id) DO UPDATE SET
+        ON CONFLICT(question_id) DO UPDATE SET
             score = excluded.score, comment = excluded.comment,
             standard_answer = excluded.standard_answer,
             reviewed_answer_updated_at = excluded.reviewed_answer_updated_at,
             provider = excluded.provider, model = excluded.model, created_at = excluded.created_at
         """,
-        (answer_id, score, comment, standard_answer, reviewed_answer_updated_at, provider, model, now()),
+        (question_id, score, comment, standard_answer, reviewed_answer_updated_at, provider, model, now()),
     )
 
 
@@ -476,24 +488,25 @@ def _get_answer(conn, answer_id: int):
                         (answer_id,)).fetchone()
 
 
-@app.post("/answers/{answer_id}/review/save")
-def review_save(answer_id: int, score: int = Form(...), comment: str = Form(""),
+@app.post("/questions/{question_id}/review/save")
+def review_save(question_id: int, score: int = Form(...), comment: str = Form(""),
                 standard_answer: str = Form("")):
-    """人工保存评审：评分、评价、标准回答都可以手动填写和修改。"""
+    """人工保存评审：评分、评价、标准回答都可以手动填写和修改，不依赖回答存在。"""
+    if score not in SCORE_LABELS:
+        return redirect(f"/questions/{question_id}")
     with db() as conn:
-        answer = _get_answer(conn, answer_id)
-        if answer is None:
+        if get_question(conn, question_id) is None:
             return redirect("/")
-        if score not in SCORE_LABELS:
-            return redirect(f"/questions/{answer['question_id']}")
-        _upsert_review(conn, answer_id, score, clean_empty_headings(comment.strip()),
+        answer = conn.execute("SELECT updated_at FROM answers WHERE question_id = ?",
+                              (question_id,)).fetchone()
+        _upsert_review(conn, question_id, score, clean_empty_headings(comment.strip()),
                        clean_empty_headings(standard_answer.strip()),
-                       answer["updated_at"])
-    return redirect(f"/questions/{answer['question_id']}")
+                       answer["updated_at"] if answer else "")
+    return redirect(f"/questions/{question_id}")
 
 
 @app.post("/answers/{answer_id}/review")
-def answer_review(answer_id: int):
+def answer_review(answer_id: int, back: str = Form("")):
     """AI 填入：调用评审智能体生成三项内容写入库，用户之后仍可手动修改。"""
     with db() as conn:
         row = conn.execute(
@@ -511,12 +524,12 @@ def answer_review(answer_id: int):
     try:
         result = review_answer(row["title"], row["content"], row["category_name"])
     except AIError as exc:
-        return redirect(f"/questions/{question_id}")
+        return redirect(safe_back(back, f"/questions/{question_id}"))
 
     with db() as conn:
-        _upsert_review(conn, answer_id, result.score, result.comment, result.standard_answer,
+        _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
-    return redirect(f"/questions/{question_id}")
+    return redirect(safe_back(back, f"/questions/{question_id}"))
 
 
 # ---------- 知识库 ----------

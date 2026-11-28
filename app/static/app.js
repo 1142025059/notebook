@@ -1,5 +1,5 @@
-// 给带 data-md 的 textarea 挂载语雀式「即时渲染」Markdown 编辑器（Vditor IR 模式）：
-// 输入 Markdown 语法即时变成排版效果；原 textarea 隐藏保留，表单提交逻辑不变。
+// 给带 data-md 的 textarea 挂载语雀式「所见即所得」Markdown 编辑器（Vditor WYSIWYG 模式）：
+// 输入 Markdown 语法立即变成排版效果；原 textarea 隐藏保留，表单提交逻辑不变。
 (function () {
   if (typeof Vditor === 'undefined') return;
 
@@ -32,8 +32,40 @@
       // 不设固定高度，编辑器随内容自动长高；minHeight 只是空态时的高度
       minHeight: 140,
       toolbar: TOOLBAR,
-      input: function (value) { ta.value = value; },
       after: function () { ta.value = editor.getValue(); }
+    });
+
+    // Vditor 把 "- " 等转换成列表/标题后，光标会落到新块下方的空段落里，
+    // 导致后续输入的内容跑出列表/标题（空块悬空残留）。这里检测到该场景时
+    // 把光标放回新块内，让输入紧跟着继续。
+    function isPlaceholderText(text) {
+      return text === '' || text === '\u200B';
+    }
+    // 监听器挂在 mount 上（Vditor 3.x 的可编辑区 DOM 是异步建立的，构造后立刻查不到），
+    // 编辑区的 input 事件会冒泡到这里
+    mount.addEventListener('input', function () {
+      setTimeout(function () {
+        var sel = window.getSelection();
+        if (!sel.rangeCount) return;
+        var node = sel.getRangeAt(0).startContainer;
+        var block = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+        if (!block || block.tagName !== 'P' || !isPlaceholderText(block.textContent)) return;
+        var prev = block.previousElementSibling;
+        if (!prev) return;
+        var target = null;
+        if ((prev.tagName === 'UL' || prev.tagName === 'OL') &&
+            prev.children.length === 1 && isPlaceholderText(prev.firstElementChild.textContent)) {
+          target = prev.firstElementChild;
+        } else if (/^H[1-6]$/.test(prev.tagName) && isPlaceholderText(prev.textContent)) {
+          target = prev;
+        }
+        if (!target) return;
+        var range = document.createRange();
+        range.selectNodeContents(target);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }, 40);
     });
 
     // input 回调在部分编辑路径不会触发，提交和失焦时强制同步，防止保存丢内容

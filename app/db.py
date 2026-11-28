@@ -37,12 +37,12 @@ CREATE TABLE IF NOT EXISTS answers (
     updated_at  TEXT NOT NULL
 );
 
--- 一份回答至多一份评审（AI 填入或人工填写，均可再编辑）。
--- reviewed_answer_updated_at 记录评审针对的回答版本（answers.updated_at），
--- 两者不一致说明回答在评审后有修改，评审可能过时，是否更新由人工决定。
+-- 一题至多一份评审（AI 填入或人工填写，均可再编辑），不依赖回答存在，可以先填标准回答。
+-- reviewed_answer_updated_at 记录评审针对的回答版本（answers.updated_at）：
+-- 与回答 updated_at 不一致说明回答在评审后有修改，评审可能过时；为空表示评审未针对任何回答。
 CREATE TABLE IF NOT EXISTS reviews (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    answer_id       INTEGER NOT NULL UNIQUE REFERENCES answers(id) ON DELETE CASCADE,
+    question_id     INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
     score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
     comment         TEXT NOT NULL,
     standard_answer TEXT NOT NULL,
@@ -136,6 +136,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_answers_question_unique ON answers(question_id)")
     _migrate_answers_updated_at(conn)
     _migrate_reviews(conn)
+    _migrate_reviews_to_question(conn)
 
 
 def _migrate_answers_updated_at(conn: sqlite3.Connection) -> None:
@@ -184,3 +185,32 @@ def _migrate_reviews(conn: sqlite3.Connection) -> None:
                 (SELECT a.updated_at FROM answers a WHERE a.id = reviews.answer_id), '')
             WHERE reviewed_answer_updated_at = ''
         """)
+
+
+def _migrate_reviews_to_question(conn: sqlite3.Connection) -> None:
+    """评审从「挂在回答上」改为「挂在题目上」：没有回答也能先填标准回答。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
+    if "answer_id" not in cols:
+        return
+    conn.execute("""
+        CREATE TABLE reviews_new (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            question_id     INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
+            score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
+            comment         TEXT NOT NULL,
+            standard_answer TEXT NOT NULL,
+            reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
+            provider        TEXT NOT NULL DEFAULT '',
+            model           TEXT NOT NULL DEFAULT '',
+            created_at      TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        INSERT INTO reviews_new (id, question_id, score, comment, standard_answer,
+                                 reviewed_answer_updated_at, provider, model, created_at)
+        SELECT r.id, a.question_id, r.score, r.comment, r.standard_answer,
+               r.reviewed_answer_updated_at, r.provider, r.model, r.created_at
+        FROM reviews r JOIN answers a ON a.id = r.answer_id
+    """)
+    conn.execute("DROP TABLE reviews")
+    conn.execute("ALTER TABLE reviews_new RENAME TO reviews")

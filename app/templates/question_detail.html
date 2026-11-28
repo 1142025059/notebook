@@ -20,26 +20,46 @@
   <div class="md question-title">{{ question.title|md }}</div>
 </article>
 
+{# 评审是否针对当前回答的提示：评审先于回答 / 回答在评审后有修改 #}
+{% set review_target_stale = review and answer and review.reviewed_answer_updated_at != answer.updated_at %}
+{% set review_no_target = review and not answer %}
+
 <section class="card">
   <h2 class="section-title">我的回答</h2>
+  {% if edit_answer %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
         {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
     <textarea name="content" rows="10" data-md required
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
       <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }} · {% endif %}保存不会调用 AI</span>
-      <button class="btn primary" type="submit">保存回答</button>
+      <div class="btn-group">
+        <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
+        <button class="btn primary" type="submit">保存回答</button>
+      </div>
     </div>
   </form>
+  {% else %}
+  <div class="md answer-view">
+    {% if answer %}{{ answer.content|md }}{% else %}<p class="muted">尚未填写回答。</p>{% endif %}
+  </div>
+  <div class="form-actions">
+    <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
+    <a class="btn small" href="/questions/{{ question.id }}?edit=answer">{{ '编辑回答' if answer else '写回答' }}</a>
+  </div>
+  {% endif %}
 </section>
 
 <section class="card review-block">
   <h2 class="section-title">评审</h2>
-  {% if answer %}
-  {% if review and review.reviewed_answer_updated_at != answer.updated_at %}
+  {% if review_no_target %}
+  <p class="stale-note">评审先于回答填写，评分和评价未针对任何回答，仅供参考。</p>
+  {% elif review_target_stale %}
   <p class="stale-note">回答在评审之后有修改，评审对应的是旧版本回答，可能已过时——可人工微调，或让 AI 重新填入。</p>
   {% endif %}
-  <form class="stack" method="post" action="/answers/{{ answer.id }}/review/save">
+
+  {% if edit_review %}
+  <form class="stack" method="post" action="/questions/{{ question.id }}/review/save">
     <label>评分（0-5）
       <select name="score" required>
         <option value="" disabled {% if not review %}selected{% endif %}>选择分数</option>
@@ -57,14 +77,39 @@
     <div class="form-actions">
       {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
       <div class="btn-group">
-        <button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
-                onclick="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>
+        {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
+                onclick="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
+        <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
     </div>
+    {% if answer %}<input type="hidden" name="back" value="/questions/{{ question.id }}?edit=review">{% endif %}
   </form>
   {% else %}
-  <p class="muted">先写下回答，再手动填写评审或让 AI 填入。</p>
+  <div class="review">
+    {% if review %}
+    <div class="review-head">
+      {{ ui.score(review.score) }}
+      <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
+    </div>
+    {% if review.comment %}<h4>评价</h4><div class="md">{{ review.comment|md }}</div>{% endif %}
+    {% if review.standard_answer %}<h4>标准回答</h4><div class="md">{{ review.standard_answer|md }}</div>{% endif %}
+    {% else %}
+    <p class="muted">暂无评审。可以先填写标准回答{% if answer %}，或写完回答后让 AI 填入{% endif %}。</p>
+    {% endif %}
+  </div>
+  <div class="form-actions">
+    <span class="muted">评分 0-5，标准见提示词文件</span>
+    <div class="btn-group">
+      {% if answer %}
+      <form method="post" action="/answers/{{ answer.id }}/review"
+            onsubmit="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">
+        <button class="btn ai" type="submit">AI 填入</button>
+      </form>
+      {% endif %}
+      <a class="btn small" href="/questions/{{ question.id }}?edit=review">{{ '编辑评审' if review else '填写评审' }}</a>
+    </div>
+  </div>
   {% endif %}
 </section>
 {% endblock %}
