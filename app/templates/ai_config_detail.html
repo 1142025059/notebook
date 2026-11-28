@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+
+{% block title %}{{ cap.name }} · AI 配置{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/ai-config">AI 配置</a>
+  <span>/</span>
+  <span>{{ cap.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ cap.name }}</h1>
+    <p class="muted">{{ cap.desc }}</p>
+  </div>
+  <a class="btn" href="/ai-config">返回</a>
+</div>
+
+{% if saved_note %}<div class="flash">{{ saved_note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="card aicap">
+  <p class="aicap-status">
+    {% if configured %}已配置完整，当前模型：<b>{{ form.model }}</b>
+    {% else %}未配置完整：接口地址 / API Key / 模型都要填写并保存，该能力才能使用{% endif %}
+  </p>
+
+  <form method="post" action="/ai-config/{{ cap.key }}" data-capability="{{ cap.key }}">
+    <label>接口地址（Base URL）
+      <input type="text" name="base_url" value="{{ form.base_url }}"
+             placeholder="https://maas.qianwenaiapi.com/compatible-mode/v1">
+    </label>
+    <label>API Key
+      <div class="kinput-row">
+        <input type="password" class="ai-key-input" name="api_key" value="{{ form.api_key }}" autocomplete="off"
+               placeholder="sk-…">
+        <button type="button" class="btn ai-key-toggle">显示</button>
+      </div>
+    </label>
+    <label>模型
+      <div class="kinput-row">
+        <input type="text" class="ai-model-input" name="model" value="{{ form.model }}" list="model-list"
+               placeholder="如 qwen3.8-flash">
+        <button type="button" class="btn ai-model-pick">选择模型</button>
+        <button type="button" class="btn ai-model-refresh"
+                title="无视浏览器缓存，重新从接口拉取模型列表">强制刷新</button>
+      </div>
+    </label>
+    <div class="aicap-actions">
+      {% if configured %}
+      <button type="submit" class="btn small danger" formaction="/ai-config/{{ cap.key }}/clear" formnovalidate
+              onclick="return confirm('清除「{{ cap.name }}」的配置？清除后该能力不可用，直到重新配置。')">清除配置</button>
+      {% endif %}
+      <button class="btn primary small" type="submit">保存配置</button>
+    </div>
+  </form>
+
+  <p class="muted" id="models-note">模型列表加载中…</p>
+</div>
+
+<datalist id="model-list"></datalist>
+
+<div class="mpick" id="mpick" hidden>
+  <div class="mpick-panel">
+    <div class="mpick-head">
+      <div class="mpick-title-row">
+        <strong>选择模型</strong>
+        <button type="button" class="icon-btn" id="mpick-close" title="关闭">✕</button>
+      </div>
+      <input type="text" id="mpick-search" placeholder="输入关键字筛选，如 qwen / flash / glm" autocomplete="off">
+    </div>
+    <ul class="mpick-list" id="mpick-list"></ul>
+    <div class="mpick-foot"><span id="mpick-count" class="muted"></span></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // 单个能力的配置详情页：模型列表浏览器缓存 24 小时，指纹绑定 Base URL + Key
+  //（换了自动失效），「强制刷新」无视缓存重新拉取。
+  var CACHE_KEY = 'kb_models_cache';
+  var TTL = 24 * 60 * 60 * 1000;
+  var noteEl = document.getElementById('models-note');
+  var currentModels = [];
+  var form = document.querySelector('form[data-capability="{{ cap.key }}"]');
+
+  function fillDatalist(models) {
+    var dl = document.getElementById('model-list');
+    dl.innerHTML = '';
+    models.forEach(function (m) {
+      var option = document.createElement('option');
+      option.value = m;
+      dl.appendChild(option);
+    });
+  }
+
+  function readCache(fp) {
+    try {
+      var data = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (!data || data.fp !== fp || !Array.isArray(data.models)) return null;
+      if (Date.now() - data.ts > TTL) return null;
+      return data;
+    } catch (e) { return null; }
+  }
+
+  function saveCache(fp, models) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ fp: fp, ts: Date.now(), models: models }));
+    } catch (e) { /* 隐私模式等存不了就算了 */ }
+  }
+
+  function ageText(ts) {
+    var mins = Math.round((Date.now() - ts) / 60000);
+    if (mins < 60) return mins + ' 分钟前';
+    if (mins < 24 * 60) return Math.round(mins / 60) + ' 小时前';
+    return Math.round(mins / 1440) + ' 天前';
+  }
+
+  function fetchModels(onDone) {
+    fetch('/ai-config/models?capability={{ cap.key }}')
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          noteEl.textContent = data.note + '（也可以直接手动输入模型名）';
+          return;
+        }
+        saveCache(data.fp, data.models);
+        fillDatalist(data.models);
+        onDone(data.models);
+      });
+  }
+
+  // 页面加载：该能力配置完整时后台拉一次列表（浏览器缓存 24h 内直接用缓存）
+  (function preloadModels() {
+    var base = form.querySelector('input[name=base_url]').value.trim();
+    var key = form.querySelector('.ai-key-input').value.trim();
+    if (!base || !key) {
+      noteEl.textContent = '先填好接口地址和 API Key 并保存，保存后才能按这份配置拉取模型列表；也可以直接手动输入模型名';
+      return;
+    }
+    var cached = readCache('{{ fp }}');
+    if (cached) {
+      fillDatalist(cached.models);
+      noteEl.textContent = '已用本地缓存：' + cached.models.length + ' 个可用模型（' +
+        ageText(cached.ts) + '更新，24 小时内有效；换了接口地址或 Key 会自动失效）';
+      return;
+    }
+    fetchModels(function (models) {
+      noteEl.textContent = '已获取 ' + models.length + ' 个可用模型（浏览器缓存 24 小时，「强制刷新」可更新）';
+    });
+  })();
+
+  // API Key 显示 / 隐藏
+  var toggle = form.querySelector('.ai-key-toggle');
+  toggle.addEventListener('click', function () {
+    var input = form.querySelector('.ai-key-input');
+    var show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    toggle.textContent = show ? '隐藏' : '显示';
+  });
+
+  // 强制刷新：无视缓存重新拉取
+  form.querySelector('.ai-model-refresh').addEventListener('click', function () {
+    var btn = this;
+    btn.disabled = true;
+    noteEl.textContent = '正在从接口获取模型列表…';
+    fetchModels(function (models) {
+      btn.disabled = false;
+      noteEl.textContent = '已从接口获取 ' + models.length + ' 个可用模型（刚刚刷新）';
+    });
+  });
+
+  // —— 选择模型弹窗：搜索 + 点选，回填模型输入框 ——
+  var modal = document.getElementById('mpick');
+  var searchInput = document.getElementById('mpick-search');
+  var listEl = document.getElementById('mpick-list');
+  var countEl = document.getElementById('mpick-count');
+  var targetInput = form.querySelector('.ai-model-input');
+
+  function renderPickList(filter) {
+    var keyword = (filter || '').trim().toLowerCase();
+    var matched = currentModels.filter(function (m) {
+      return !keyword || m.toLowerCase().indexOf(keyword) !== -1;
+    });
+    listEl.innerHTML = '';
+    if (!matched.length) {
+      var empty = document.createElement('li');
+      empty.className = 'mpick-empty';
+      empty.textContent = currentModels.length
+        ? '（没有匹配「' + filter + '」的模型）'
+        : '（还没有模型列表，先「强制刷新」拉取，或直接手动输入）';
+      listEl.appendChild(empty);
+    }
+    matched.forEach(function (m) {
+      var li = document.createElement('li');
+      li.textContent = m;
+      if (m === targetInput.value) li.classList.add('active');
+      li.addEventListener('click', function () {
+        targetInput.value = m;
+        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+        modal.hidden = true;
+        targetInput.focus();
+      });
+      listEl.appendChild(li);
+    });
+    countEl.textContent = '共 ' + matched.length + ' 个模型' +
+      (keyword ? '（筛选自 ' + currentModels.length + ' 个）' : '');
+  }
+
+  form.querySelector('.ai-model-pick').addEventListener('click', function () {
+    searchInput.value = '';
+    currentModels = [];
+    renderPickList('');
+    modal.hidden = false;
+    searchInput.focus();
+    // 用该能力已保存的配置拉列表；浏览器缓存有效时接口层也很快
+    fetch('/ai-config/models?capability={{ cap.key }}')
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          countEl.textContent = data.note;
+          return;
+        }
+        saveCache(data.fp, data.models);
+        currentModels = data.models;
+        fillDatalist(data.models);
+        renderPickList(searchInput.value);
+      });
+  });
+
+  searchInput.addEventListener('input', function () {
+    renderPickList(searchInput.value);
+  });
+
+  document.getElementById('mpick-close').addEventListener('click', function () {
+    modal.hidden = true;
+  });
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) modal.hidden = true;  // 点遮罩关闭
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') modal.hidden = true;
+  });
+})();
+</script>
+{% endblock %}

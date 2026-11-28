@@ -1,43 +1,23 @@
-"""通用 LLM 调用封装 + AI 能力配置解析。
+"""通用 LLM 调用封装 + AI 能力配置读取。
 
-配置分三层，逐字段回落（能力行 → 全局默认行 → .env / 环境变量）：
-- ai_configs 表里每个 AI 能力一行独立配置；
-- capability='default' 是全局默认行；
-- .env / 环境变量作为初始兜底（.env.example）。
-
-页内叫「AI 配置」：每个 AI 能力在 capabilities.py 登记档案，
-独立配置调用地址 / API Key / 模型，配置不完整时按上述顺序继承。
+每个 AI 能力在 capabilities.py 登记档案，在 ai_configs 表里保存一份自己的
+调用配置（接口地址 / API Key / 模型）。能力之间互不继承，没有全局默认，
+也没有 .env 兜底：配置不完整的能力直接不可用，调用时报错提示到 AI 配置页补全。
 """
 
 import hashlib
 import json
-import os
 import re
 import urllib.request
-from pathlib import Path
 
 from ..db import db
+from .capabilities import get_capability
 
-ROOT = Path(__file__).resolve().parent.parent.parent  # app/ai/llm.py → 项目根
-ENV_PATH = ROOT / ".env"
-
-FIELDS = (("base_url", "LLM_BASE_URL"), ("api_key", "LLM_API_KEY"), ("model", "LLM_MODEL"))
+REQUIRED_FIELDS = ("base_url", "api_key", "model")
 
 
 class AIError(Exception):
     """AI 调用失败的基类（配置缺失、请求失败、返回不符合约定）。"""
-
-
-def load_env() -> dict:
-    env = {}
-    if ENV_PATH.exists():
-        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, _, value = line.partition("=")
-            env[key.strip()] = value.strip().strip('"').strip("'")
-    return env
 
 
 def get_stored_config(capability: str) -> dict | None:
@@ -52,40 +32,22 @@ def get_stored_config(capability: str) -> dict | None:
     return {"base_url": row["base_url"], "api_key": row["api_key"], "model": row["model"]}
 
 
-def resolve_parts(capability: str = "default") -> tuple[dict, dict]:
-    """返回 (各字段生效值, 各字段来源)。来源 ∈ {'cap','default','env',''}，空表示未配置。"""
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT capability, base_url, api_key, model FROM ai_configs WHERE capability IN (?, 'default')",
-            (capability,),
-        ).fetchall()
-    stored = {r["capability"]: r for r in rows}
-    env_vals = load_env()
-
-    values, sources = {}, {}
-    for field, env_key in FIELDS:
-        value, source = "", ""
-        for layer, src in (("cap", stored.get(capability)), ("default", stored.get("default"))):
-            if src is not None and (src[field] or "").strip():
-                value, source = src[field].strip(), layer
-                break
-        if not value:
-            value = (os.environ.get(env_key) or env_vals.get(env_key) or "").strip()
-            if value:
-                source = "env"
-        values[field], sources[field] = value, source
-    return values, sources
+def is_configured(config: dict | None) -> bool:
+    """三项字段都非空才算配置完整。"""
+    return bool(config) and all((config[field] or "").strip() for field in REQUIRED_FIELDS)
 
 
-def resolve_config(capability: str = "default") -> tuple[str, str, str]:
-    """解析某能力的生效配置 (base_url, api_key, model)，不完整抛 AIError。"""
-    values, _ = resolve_parts(capability)
-    base, key, model = values["base_url"], values["api_key"], values["model"]
-    if not (base and key and model):
+def resolve_config(capability: str) -> tuple[str, str, str]:
+    """读取某能力自己的配置 (base_url, api_key, model)，配置不完整抛 AIError。"""
+    cap = get_capability(capability)
+    name = cap["name"] if cap else capability
+    config = get_stored_config(capability)
+    if not is_configured(config):
         raise AIError(
-            f"AI 能力「{capability}」的配置不完整（接口地址 / API Key / 模型），请到「AI 配置」页补全"
+            f"AI 能力「{name}」尚未配置完整（接口地址 / API Key / 模型都要填写），"
+            "请到「AI 配置」页点进该能力完成配置"
         )
-    return base.rstrip("/"), key, model
+    return config["base_url"].rstrip("/"), config["api_key"], config["model"]
 
 
 def fingerprint(base_url: str, api_key: str) -> str:
@@ -117,12 +79,15 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
     raise AIError(f"接口调用失败：{_brief(last_err)}")
 
 
-def chat(system: str, user: str, cfg: tuple[str, str, str] | None = None, timeout: int = 90) -> str:
+def chat(system: str, user: str, cfg: tuple[str, str, str], timeout: int = 90) -> str:
     """发起一次对话，返回 assistant 回复文本。
 
-    cfg=(base_url, api_key, model) 为某 AI 能力解析出的配置；缺省解析全局默认。
+    cfg=(base_url, api_key, model) 为某 AI 能力经 resolve_config 解析出的
+    配置，由调用方传入；没有配置就发起调用直接报错。
     """
-    base, key, model = cfg if cfg else resolve_config("default")
+    if cfg is None:
+        raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
+    base, key, model = cfg
     payload = json.dumps({
         "model": model,
         "messages": [

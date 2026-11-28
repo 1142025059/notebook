@@ -85,9 +85,8 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_module ON knowledge_sources(module_id);
 
--- AI 能力配置：每个 AI 能力（拆题导入、评审…）独立保存一份接口配置；
--- capability='default' 是全局默认行。字段为空表示该项回落到下一层
--- （能力行 → 全局默认行 → .env / 环境变量）。
+-- AI 能力配置：每个 AI 能力（拆题导入、简历出题…）保存一份自己的调用配置。
+-- 能力之间互不继承、没有全局默认：配置不完整（三项字段任一为空）的能力不可用。
 CREATE TABLE IF NOT EXISTS ai_configs (
     capability TEXT PRIMARY KEY,
     base_url   TEXT NOT NULL DEFAULT '',
@@ -188,6 +187,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_reviews(conn)
     _migrate_reviews_to_question(conn)
     _migrate_question_sets(conn)
+    _migrate_drop_default_config(conn)
+
+
+def _migrate_drop_default_config(conn: sqlite3.Connection) -> None:
+    """全局默认配置已下线（能力不再互相继承），清掉遗留的 default 行。"""
+    conn.execute("DELETE FROM ai_configs WHERE capability = 'default'")
 
 
 def _migrate_question_sets(conn: sqlite3.Connection) -> None:
