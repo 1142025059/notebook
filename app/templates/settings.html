@@ -12,10 +12,7 @@
 
 {% if saved %}<div class="flash">设置已保存，AI 功能已切换到新配置。</div>{% endif %}
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
-<div class="models-bar">
-  <p class="muted" id="models-note">{{ models_note }}</p>
-  <button type="button" class="btn small" id="models-refresh">强制刷新</button>
-</div>
+<p class="muted" id="models-note">{{ models_note }}</p>
 
 <form class="stack narrow" method="post" action="/settings">
   <label>接口地址（Base URL）
@@ -29,7 +26,11 @@
     </div>
   </label>
   <label>模型
-    <input type="text" name="model" value="{{ values.model }}" list="model-list" required placeholder="如 qwen-flash">
+    <div class="kinput-row">
+      <input type="text" name="model" id="model-input" value="{{ values.model }}" list="model-list" required placeholder="如 qwen-flash">
+      <button type="button" class="btn" id="model-pick">选择模型</button>
+      <button type="button" class="btn" id="models-refresh" title="无视缓存，重新从接口拉取模型列表">强制刷新</button>
+    </div>
     <datalist id="model-list"></datalist>
   </label>
   <p class="muted">模型可在输入框下拉选择（来自接口 /models），也可以直接手输。日常拆题用 qwen-flash、qwen3.8-flash 这类 flash 档位就够了，plus / max 档贵很多。</p>
@@ -38,6 +39,20 @@
     <button class="btn primary" type="submit">保存设置</button>
   </div>
 </form>
+
+<div class="mpick" id="mpick" hidden>
+  <div class="mpick-panel">
+    <div class="mpick-head">
+      <div class="mpick-title-row">
+        <strong>选择模型</strong>
+        <button type="button" class="icon-btn" id="mpick-close" title="关闭">✕</button>
+      </div>
+      <input type="text" id="mpick-search" placeholder="输入关键字筛选，如 qwen / flash / glm" autocomplete="off">
+    </div>
+    <ul class="mpick-list" id="mpick-list"></ul>
+    <div class="mpick-foot"><span id="mpick-count" class="muted"></span></div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -56,8 +71,10 @@
   var TTL = 24 * 60 * 60 * 1000;
   var noteEl = document.getElementById('models-note');
   var refreshBtn = document.getElementById('models-refresh');
+  var currentModels = [];
 
   function fillList(models, note) {
+    currentModels = models;
     noteEl.textContent = note;
     var dl = document.getElementById('model-list');
     dl.innerHTML = '';
@@ -122,6 +139,64 @@
   refreshBtn.addEventListener('click', function () {
     refreshBtn.disabled = true;
     fetchFresh();
+  });
+
+  // —— 选择模型弹窗：从列表里搜索并点选，回填到模型输入框 ——
+  var modelInput = document.getElementById('model-input');
+  var modal = document.getElementById('mpick');
+  var searchInput = document.getElementById('mpick-search');
+  var listEl = document.getElementById('mpick-list');
+  var countEl = document.getElementById('mpick-count');
+
+  function renderPickList(filter) {
+    var keyword = (filter || '').trim().toLowerCase();
+    var matched = currentModels.filter(function (m) {
+      return !keyword || m.toLowerCase().indexOf(keyword) !== -1;
+    });
+    listEl.innerHTML = '';
+    if (!matched.length) {
+      var empty = document.createElement('li');
+      empty.className = 'mpick-empty';
+      empty.textContent = currentModels.length
+        ? '（没有匹配「' + filter + '」的模型）'
+        : '（还没有模型列表，先「强制刷新」拉取，或直接手动输入）';
+      listEl.appendChild(empty);
+    }
+    matched.forEach(function (m) {
+      var li = document.createElement('li');
+      li.textContent = m;
+      if (m === modelInput.value) li.classList.add('active');
+      li.addEventListener('click', function () {
+        modelInput.value = m;
+        modelInput.dispatchEvent(new Event('input', { bubbles: true }));
+        modal.hidden = true;
+        modelInput.focus();
+      });
+      listEl.appendChild(li);
+    });
+    countEl.textContent = '共 ' + matched.length + ' 个模型' +
+      (keyword ? '（筛选自 ' + currentModels.length + ' 个）' : '');
+  }
+
+  document.getElementById('model-pick').addEventListener('click', function () {
+    searchInput.value = '';
+    renderPickList('');
+    modal.hidden = false;
+    searchInput.focus();
+  });
+
+  searchInput.addEventListener('input', function () {
+    renderPickList(searchInput.value);
+  });
+
+  document.getElementById('mpick-close').addEventListener('click', function () {
+    modal.hidden = true;
+  });
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) modal.hidden = true;  // 点遮罩关闭
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') modal.hidden = true;
   });
 })();
 </script>

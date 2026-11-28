@@ -308,6 +308,67 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
   margin-bottom: 14px;
 }
 .models-bar p { margin: 0; }
+
+/* 设置页：模型选择弹窗 */
+.mpick {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.35);
+}
+.mpick[hidden] { display: none; }
+.mpick-panel {
+  width: 560px;
+  max-width: calc(100vw - 32px);
+  height: 480px;
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 40px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+}
+.mpick-head {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.mpick-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.mpick-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+}
+.mpick-list li {
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  word-break: break-all;
+  font: 12.5px/1.5 "Cascadia Code", Consolas, Menlo, monospace;
+}
+.mpick-list li:hover { background: var(--primary-soft); }
+.mpick-list li.active { background: var(--primary-soft); color: var(--primary); }
+.mpick-list li.mpick-empty { color: var(--muted); cursor: default; }
+.mpick-list li.mpick-empty:hover { background: none; }
+.mpick-foot {
+  flex: none;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+}
+.mpick-foot .muted { font-size: 12px; }
 .ai-note {
   margin-bottom: 12px;
   padding: 8px 12px;
