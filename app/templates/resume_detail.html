@@ -20,10 +20,11 @@
     </p>
   </div>
   <div class="head-actions">
-    <form method="post" action="/resumes/{{ current.id }}/ai-quiz"
-          onsubmit="return confirm('将调用 AI 阅读简历并生成面试题草稿，会产生模型费用。继续吗？')">
-      <button class="btn ai" type="submit" {% if current.status != 'ready' or not categories %}disabled{% endif %}>AI 自动提问</button>
-    </form>
+    {% if current.status == 'ready' %}
+    <a class="btn ai" href="/resumes/{{ current.id }}/quiz">AI 自动提问</a>
+    {% else %}
+    <button class="btn ai" disabled title="简历解析成功后才能开始面试">AI 自动提问</button>
+    {% endif %}
     {% if current.status == 'failed' %}
     <form method="post" action="/resumes/{{ current.id }}/refresh">
       <button class="btn" type="submit">重新解析</button>
@@ -44,7 +45,7 @@
 
 <section class="card">
   <h2 class="section-title">面试题草稿</h2>
-  <p class="muted">AI 根据简历内容生成的题目，可编辑、删除；加入题库后成为正式题目，回到「知识问答」里作答和复习。</p>
+  <p class="muted">面试官在「AI 自动提问」对话里逐题问出的题目，可编辑、删除；加入题库后成为正式题目，回到「知识问答」里作答和复习。</p>
 
   {% if categories %}
   {% if pending_count %}
@@ -118,7 +119,7 @@
     </li>
     {% else %}
     <li class="empty">
-      <p>还没有题目。点击右上角「AI 自动提问」，AI 会针对这份简历生成面试题草稿。</p>
+      <p>还没有题目。点击右上角「AI 自动提问」进入对话，面试官会逐题提问并自动存到这里。</p>
     </li>
     {% endfor %}
   </ul>

@@ -79,22 +79,35 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
     raise AIError(f"接口调用失败：{_brief(last_err)}")
 
 
-def chat(system: str, user: str, cfg: tuple[str, str, str], timeout: int = 90) -> str:
-    """发起一次对话，返回 assistant 回复文本。
+def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int = 90) -> str:
+    """单轮对话：以 system + 一条 user 消息发起，返回 assistant 回复文本。
 
     cfg=(base_url, api_key, model) 为某 AI 能力经 resolve_config 解析出的
     配置，由调用方传入；没有配置就发起调用直接报错。
     """
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    base, key, model = cfg
-    payload = json.dumps({
-        "model": model,
-        "messages": [
+    return chat_messages(
+        [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        "temperature": 0.2,
+        cfg,
+        timeout=timeout,
+    )
+
+
+def chat_messages(messages: list[dict], cfg: tuple[str, str, str] | None,
+                  timeout: int = 120, temperature: float = 0.2) -> str:
+    """多轮对话：messages 为完整 OpenAI 格式消息数组（含 system），
+    返回 assistant 回复文本。上下文由调用方负责组装。"""
+    if cfg is None:
+        raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
+    base, key, model = cfg
+    payload = json.dumps({
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
     }).encode("utf-8")
     try:
         body = _request(base, key, "/chat/completions", payload, timeout)
@@ -111,6 +124,24 @@ def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
     body = _request(base, key, "/models", None, timeout)
     ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
     return [i for i in ids if i]
+
+
+def extract_json_object(text: str) -> dict:
+    """从模型回复中提取一个 JSON 对象，容忍 ```json 围栏和前后闲话。"""
+    text = (text or "").strip()
+    fence = re.search(r"```(?:json)?\s*(.+?)\s*```", text, re.S)
+    if fence:
+        text = fence.group(1).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1 or end < start:
+        raise AIError("模型没有返回预期的 JSON 对象")
+    try:
+        data = json.loads(text[start:end + 1])
+    except ValueError as exc:
+        raise AIError(f"模型返回的 JSON 解析失败：{_brief(exc)}")
+    if not isinstance(data, dict):
+        raise AIError("模型返回的不是 JSON 对象")
+    return data
 
 
 def extract_json_array(text: str) -> list:

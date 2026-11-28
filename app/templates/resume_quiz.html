@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+
+{% block title %}AI 自动提问 · {{ current.name }}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/resumes">简历问答</a>
+  <span>/</span>
+  <a href="/resumes/{{ current.id }}">{{ current.name }}</a>
+  <span>/</span>
+  <span>AI 自动提问</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>AI 自动提问</h1>
+    <p class="muted">面试官已读过这份简历，每轮提一个问题；问出的题自动存入简历页的草稿列表，编辑后可加入题库。</p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/resumes/{{ current.id }}/quiz/reset"
+          onsubmit="return confirm('重新开始这场对话？聊天记录会清空，已问出的题目草稿保留。')">
+      <button class="btn" type="submit">重新开始</button>
+    </form>
+    <a class="btn" href="/resumes/{{ current.id }}">返回简历</a>
+  </div>
+</div>
+
+{% if current.status != 'ready' or not current.content %}
+<div class="flash err">简历还没有解析出文本内容，无法开始面试。请回简历列表「重新解析」后再试。</div>
+{% else %}
+<div class="chat-wrap">
+  <div class="chat-log" id="chat-log">
+    {% for m in messages %}
+    <div class="chat-msg {{ m.role }}">{{ m.content }}</div>
+    {% endfor %}
+    <div class="chat-hint" id="chat-end" hidden>—— 本轮面试到此结束，可继续交流，或「重新开始」再来一场 ——</div>
+  </div>
+  <form class="chat-input-row" id="chat-form">
+    <input type="text" id="chat-input" maxlength="4000" autocomplete="off"
+           placeholder="回复面试官，如「好的」开始提问…">
+    <button class="btn primary" type="submit" id="chat-send">发送</button>
+  </form>
+</div>
+<p class="muted chat-footnote">每轮回复都会带上简历全文和全部历史消息作为上下文；模型配置在 <a href="/ai-config/resume_quiz">AI 配置</a> 页调整。</p>
+
+<script>
+(function () {
+  var log = document.getElementById('chat-log');
+  var form = document.getElementById('chat-form');
+  var input = document.getElementById('chat-input');
+  var sendBtn = document.getElementById('chat-send');
+  var endHint = document.getElementById('chat-end');
+  log.scrollTop = log.scrollHeight;
+
+  function bubble(role, text) {
+    var div = document.createElement('div');
+    div.className = 'chat-msg ' + role;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function hint(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-hint';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function errorTip(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-err';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var content = input.value.trim();
+    if (!content || sendBtn.disabled) return;
+    sendBtn.disabled = true;
+    input.value = '';
+    fetch('/resumes/{{ current.id }}/quiz/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content })
+    })
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          errorTip(data.error || '调用失败，请重试');
+          input.value = content;  // 输入还回输入框，可直接重发（服务端已回滚这次消息）
+          return;
+        }
+        bubble('user', content);
+        bubble('assistant', data.reply);
+        if (data.question_saved) {
+          hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
+        }
+        if (data.done) endHint.hidden = false;
+      })
+      .catch(function () {
+        errorTip('网络异常，请重试');
+        input.value = content;
+      })
+      .finally(function () {
+        sendBtn.disabled = false;
+        input.focus();
+        log.scrollTop = log.scrollHeight;
+      });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}

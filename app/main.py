@@ -24,7 +24,7 @@ from .ai.llm import (
     list_models,
     resolve_config,
 )
-from .ai.resume_quiz import draft_questions
+from .ai.resume_quiz import GREETING, MAX_USER_CHARS, next_turn
 from .ai.reviewer import review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -783,6 +783,27 @@ def get_resume_question(conn, rq_id: int):
     return conn.execute("SELECT * FROM resume_questions WHERE id = ?", (rq_id,)).fetchone()
 
 
+def get_resume_chat(conn, resume_id: int) -> list:
+    return conn.execute(
+        "SELECT * FROM resume_chat_messages WHERE resume_id = ? ORDER BY id",
+        (resume_id,),
+    ).fetchall()
+
+
+def _ensure_greeting(conn, resume_id: int) -> None:
+    """对话为空时落库写死的开场招呼语（面试官的第一条消息）。"""
+    count = conn.execute(
+        "SELECT COUNT(*) AS c FROM resume_chat_messages WHERE resume_id = ?",
+        (resume_id,),
+    ).fetchone()["c"]
+    if count == 0:
+        conn.execute(
+            "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
+            "VALUES (?, 'assistant', ?, ?)",
+            (resume_id, GREETING, now()),
+        )
+
+
 def _run_resume_extraction(conn, resume_id: int) -> None:
     """解析简历文本写回该行。失败只记录 status/error，原始件保留，可重新解析。"""
     row = conn.execute("SELECT * FROM resumes WHERE id = ?", (resume_id,)).fetchone()
@@ -930,32 +951,89 @@ def resume_refresh(resume_id: int):
     return redirect(f"/resumes/{resume_id}")
 
 
-@app.post("/resumes/{resume_id}/ai-quiz")
-def resume_ai_quiz(request: Request, resume_id: int):
-    """AI 自动提问：读解析出的简历文本出题，存为该简历下的草稿题目。"""
+@app.get("/resumes/{resume_id}/quiz")
+def resume_quiz_page(request: Request, resume_id: int):
+    """AI 面试对话窗口：写死招呼语开场，多轮逐题提问，题目自动存为草稿。"""
+    with db() as conn:
+        current = get_resume(conn, resume_id)
+        if current is None:
+            return redirect("/resumes")
+        _ensure_greeting(conn, resume_id)
+        messages = get_resume_chat(conn, resume_id)
+    return page(request, "resume_quiz.html", current=current, messages=messages)
+
+
+class QuizSendIn(BaseModel):
+    content: str = ""
+
+
+@app.post("/resumes/{resume_id}/quiz/send")
+def resume_quiz_send(resume_id: int, body: QuizSendIn):
+    """候选人发一条消息：落库后带全量上下文调用模型，回复与题目落库返回。
+
+    模型调用失败时回滚刚落库的用户消息（对话停在上一轮），前端可凭
+    输入框里保留的内容直接重发。
+    """
+    content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
         resume = get_resume(conn, resume_id)
         if resume is None:
-            return redirect("/resumes")
-        content = resume["content"]
-    if not content.strip():
-        return render_resume_detail(request, resume_id, error="简历还没有解析出文本内容，请先「重新解析」")
+            return {"ok": False, "error": "简历不存在"}
+        if not content:
+            return {"ok": False, "error": "消息内容为空"}
+        if resume["status"] != "ready" or not resume["content"].strip():
+            return {"ok": False, "error": "简历还没有解析出文本内容，无法进行面试"}
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_resume_chat(conn, resume_id)
+        ]
+        cur = conn.execute(
+            "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (resume_id, content, now()),
+        )
+        user_msg_id = cur.lastrowid
     try:
         cfg = resolve_config("resume_quiz")
-        titles = draft_questions(content, cfg=cfg)
+        reply = next_turn(resume["content"], history + [{"role": "user", "content": content}], cfg)
     except AIError as exc:
-        return render_resume_detail(request, resume_id, error=str(exc))
+        with db() as conn:
+            conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+        return {"ok": False, "error": str(exc)}
 
-    ts = now()
     with db() as conn:
-        for title in titles:
+        conn.execute(
+            "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
+            "VALUES (?, 'assistant', ?, ?)",
+            (resume_id, reply["say"], now()),
+        )
+        # 题干与已有草稿完全相同时不重复落库
+        question_saved = False
+        if reply["question"] and conn.execute(
+            "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+            (resume_id, reply["question"]),
+        ).fetchone() is None:
+            ts = now()
             conn.execute(
                 "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?)",
-                (resume_id, title, ts, ts),
+                (resume_id, reply["question"], ts, ts),
             )
-        conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (ts, resume_id))
-    return redirect(f"/resumes/{resume_id}")
+            question_saved = True
+        conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
+    return {"ok": True, "reply": reply["say"], "question_saved": question_saved,
+            "done": reply["done"]}
+
+
+@app.post("/resumes/{resume_id}/quiz/reset")
+def resume_quiz_reset(resume_id: int):
+    """重新开始：清空对话并重新落招呼语；已问出的题目草稿保留。"""
+    with db() as conn:
+        if get_resume(conn, resume_id) is None:
+            return redirect("/resumes")
+        conn.execute("DELETE FROM resume_chat_messages WHERE resume_id = ?", (resume_id,))
+        _ensure_greeting(conn, resume_id)
+    return redirect(f"/resumes/{resume_id}/quiz")
 
 
 @app.post("/resumes/questions/{rq_id}/update")

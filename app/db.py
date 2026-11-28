@@ -123,6 +123,17 @@ CREATE TABLE IF NOT EXISTS resume_questions (
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resume_questions_resume ON resume_questions(resume_id);
+
+-- 简历面试对话：每份简历一场对话，消息按顺序整体作为上下文发给模型。
+-- role: assistant(面试官，含写死的开场招呼语) / user(候选人)。
+CREATE TABLE IF NOT EXISTS resume_chat_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    resume_id  INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
+    content    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
 """
 
 
