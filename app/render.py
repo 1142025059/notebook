@@ -1,4 +1,5 @@
 import re
+import threading
 
 import markdown
 from markupsafe import Markup
@@ -7,6 +8,8 @@ _engine = markdown.Markdown(
     extensions=["fenced_code", "tables", "codehilite", "sane_lists"],
     extension_configs={"codehilite": {"css_class": "codehilite", "guess_lang": False}},
 )
+# Markdown 引擎有内部状态（reset/convert），预览接口会并发调用，加锁串行化
+_engine_lock = threading.Lock()
 
 # 「只有井号的空标题行」：编辑器里删光标题文字后的残留
 _EMPTY_HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]*$")
@@ -30,8 +33,9 @@ def clean_empty_headings(text: str | None) -> str:
 
 def render_md(text: str | None) -> Markup:
     """把 Markdown 渲染成 HTML。内容都是本人本地录入的，不做 HTML 转义过滤。"""
-    _engine.reset()
-    return Markup(_engine.convert(text or ""))
+    with _engine_lock:
+        _engine.reset()
+        return Markup(_engine.convert(text or ""))
 
 
 def first_line(text: str | None) -> str:

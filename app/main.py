@@ -166,6 +166,16 @@ def export_data():
                         background=BackgroundTask(os.remove, tmp_path))
 
 
+class PreviewIn(BaseModel):
+    text: str = ""
+
+
+@app.post("/markdown/preview")
+def markdown_preview(body: PreviewIn):
+    """编辑器预览：用和最终展示完全相同的渲染引擎出 HTML，所见即所得。"""
+    return {"html": render_md(body.text)}
+
+
 # ---------- 题目列表：总览 / 单个分类 ----------
 
 def render_question_list(request: Request, category_id: int = 0,

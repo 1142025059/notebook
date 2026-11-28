@@ -6,7 +6,6 @@
   <title>{% block title %}Notebook{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css?v={{ static_v('app.css') }}">
   <link rel="stylesheet" href="/static/pygments.css?v={{ static_v('pygments.css') }}">
-  <link rel="stylesheet" href="/static/vditor/dist/index.css?v={{ static_v('vditor/dist/index.css') }}">
 </head>
 <body>
 <div class="shell">
@@ -22,7 +21,6 @@
     {% block content %}{% endblock %}
   </main>
 </div>
-<script src="/static/vditor/dist/index.min.js?v={{ static_v('vditor/dist/index.min.js') }}" defer></script>
 <script src="/static/app.js?v={{ static_v('app.js') }}" defer></script>
 </body>
 </html>
