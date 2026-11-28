@@ -613,6 +613,26 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .chat-input-row input { flex: 1; min-width: 0; }
 .chat-footnote { margin-top: 10px; font-size: 12.5px; }
 
+/* Markdown 气泡（知识问答的 AI 回答）：内容是渲染后的 HTML，取消 pre-wrap
+   并收敛块级间距，代码块横向滚动不出格 */
+.chat-msg.md-bubble { white-space: normal; }
+.chat-msg.md-bubble p,
+.chat-msg.md-bubble ul,
+.chat-msg.md-bubble ol,
+.chat-msg.md-bubble pre,
+.chat-msg.md-bubble table,
+.chat-msg.md-bubble blockquote { margin: 0 0 8px; }
+.chat-msg.md-bubble :last-child { margin-bottom: 0; }
+.chat-msg.md-bubble h1,
+.chat-msg.md-bubble h2,
+.chat-msg.md-bubble h3,
+.chat-msg.md-bubble h4 { margin: 4px 0 8px; font-size: 14px; line-height: 1.5; }
+.chat-msg.md-bubble ul,
+.chat-msg.md-bubble ol { padding-left: 20px; }
+.chat-msg.md-bubble li { margin: 2px 0; }
+.chat-msg.md-bubble .codehilite { overflow-x: auto; padding: 8px 10px; border-radius: 6px; }
+.chat-msg.md-bubble .codehilite code { padding: 0; background: none; }
+
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
   .sidebar {

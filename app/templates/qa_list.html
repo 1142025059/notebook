@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}知识问答 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>知识问答</h1>
+    <p class="muted">向 AI 提问的多轮会话：你问、AI 答，问出的问题自动整理成草稿，编辑后加入题库复习。</p>
+  </div>
+  <div class="head-actions">
+    <button type="button" class="btn primary" id="qa-add-open">＋ 新建会话</button>
+  </div>
+</div>
+
+<div class="card kadd" id="qa-add" hidden>
+  <form class="kform" method="post" action="/qa/create">
+    <label>会话名称（可选，留空按时间生成）
+      <input type="text" name="name" maxlength="80" placeholder="例如：Redis 疑问、操作系统查漏">
+    </label>
+    <div class="kform-foot">
+      <span class="muted">每场会话有独立的聊天记录和问题草稿，可随时「重新开始」换话题。</span>
+      <button class="btn primary" type="submit">创建</button>
+    </div>
+  </form>
+</div>
+
+<ul class="qlist">
+  {% for s in sessions %}
+  <li class="qitem">
+    <a class="qitem-title" href="/qa/{{ s.id }}">{{ s.name }}</a>
+    <div class="qitem-meta">
+      <span class="muted">{{ s.total }} 道题{% if s.added %} · 已加入题库 {{ s.added }}{% endif %}</span>
+      <span class="muted">更新 {{ s.updated_at[:16] }}</span>
+      <div class="qitem-actions">
+        <form method="post" action="/qa/{{ s.id }}/delete"
+              onsubmit="return confirm('确定删除会话「{{ s.name }}」？聊天记录和题目草稿会一并删除，已加入题库的正式题目会保留。')">
+          <button class="btn small danger" type="submit">删除</button>
+        </form>
+      </div>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>还没有会话，点击右上角「新建会话」开始向 AI 提问。</p>
+  </li>
+  {% endfor %}
+</ul>
+
+<script>
+(function () {
+  var openBtn = document.getElementById('qa-add-open');
+  var panel = document.getElementById('qa-add');
+  openBtn.addEventListener('click', function () {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      panel.querySelector('input[name="name"]').focus();
+    }
+  });
+})();
+</script>
+{% endblock %}

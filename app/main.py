@@ -25,6 +25,7 @@ from .ai.llm import (
     resolve_config,
 )
 from .ai.resume_quiz import GREETING, MAX_USER_CHARS, build_messages, stream_turn
+from .ai.qa_chat import GREETING as QA_GREETING, build_messages as build_qa_messages
 from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -154,7 +155,7 @@ def page(request: Request, template: str, **ctx):
     return templates.TemplateResponse(request, template, ctx)
 
 
-# ---------- 知识问答：分类网格首页 ----------
+# ---------- 题库：分类网格首页 ----------
 
 @app.get("/")
 def home(request: Request):
@@ -1202,6 +1203,257 @@ def resume_delete(resume_id: int):
     return redirect("/resumes")
 
 
+# ---------- 知识问答：多会话，用户提问、AI 解答，问题沉淀为草稿 ----------
+
+def get_qa_session(conn, session_id: int):
+    return conn.execute("SELECT * FROM qa_sessions WHERE id = ?", (session_id,)).fetchone()
+
+
+def get_qa_chat(conn, session_id: int) -> list:
+    return conn.execute(
+        "SELECT * FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
+        (session_id,),
+    ).fetchall()
+
+
+def _ensure_qa_greeting(conn, session_id: int) -> None:
+    """对话为空时落库写死的开场招呼语（AI 的第一条消息）。"""
+    if conn.execute(
+        "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()["c"] == 0:
+        conn.execute(
+            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+            "VALUES (?, 'assistant', ?, ?)",
+            (session_id, QA_GREETING, now()),
+        )
+
+
+@app.get("/qa")
+def qa_list_page(request: Request):
+    with db() as conn:
+        sessions = conn.execute(
+            "SELECT s.*, COUNT(q.id) AS total, "
+            "COALESCE(SUM(q.question_id IS NOT NULL), 0) AS added "
+            "FROM qa_sessions s LEFT JOIN qa_questions q ON q.session_id = s.id "
+            "GROUP BY s.id ORDER BY s.updated_at DESC"
+        ).fetchall()
+    return page(request, "qa_list.html", sessions=sessions)
+
+
+@app.post("/qa/create")
+def qa_create(name: str = Form("")):
+    name = clean_empty_headings(name.strip())[:80] or f"问答 {now()[:16]}"
+    with db() as conn:
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO qa_sessions (name, created_at, updated_at) VALUES (?, ?, ?)",
+            (name, ts, ts),
+        )
+        session_id = cur.lastrowid
+        _ensure_qa_greeting(conn, session_id)
+    return redirect(f"/qa/{session_id}")
+
+
+def render_qa_session(request: Request, session_id: int):
+    with db() as conn:
+        current = get_qa_session(conn, session_id)
+        if current is None:
+            return redirect("/qa")
+        _ensure_qa_greeting(conn, session_id)
+        messages = get_qa_chat(conn, session_id)
+        questions = conn.execute(
+            "SELECT * FROM qa_questions WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        ).fetchall()
+        categories = load_categories(conn)
+    pending_count = sum(1 for q in questions if q["question_id"] is None)
+    edit_id = request.query_params.get("edit", "")
+    add_id = request.query_params.get("add", "")
+    return page(
+        request, "qa_session.html",
+        current=current, messages=messages, questions=questions, categories=categories,
+        pending_count=pending_count, added_count=len(questions) - pending_count,
+        back=f"/qa/{session_id}",
+        edit_id=int(edit_id) if edit_id.isdigit() else 0,
+        add_id=int(add_id) if add_id.isdigit() else 0,
+    )
+
+
+@app.get("/qa/{session_id}")
+def qa_session_page(request: Request, session_id: int):
+    return render_qa_session(request, session_id)
+
+
+@app.post("/qa/{session_id}/send")
+def qa_send(session_id: int, body: QuizSendIn):
+    """用户发一条提问：用户消息先落库，AI 回答以 SSE 流式返回。
+
+    delta 事件外发 say（回答正文，Markdown）的增量文本；模型回完后解析
+    完整 JSON，把用户本轮的问题题干存为该会话的问题草稿。中途失败回滚
+    用户消息并发 error 事件；客户端断开同样回滚，保持对话一致。
+    """
+    content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
+    with db() as conn:
+        session = get_qa_session(conn, session_id)
+        if session is None:
+            return {"ok": False, "error": "会话不存在"}
+        if not content:
+            return {"ok": False, "error": "消息内容为空"}
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_qa_chat(conn, session_id)
+        ]
+        cur = conn.execute(
+            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (session_id, content, now()),
+        )
+        user_msg_id = cur.lastrowid
+
+    def sse():
+        try:
+            cfg = resolve_config("qa_chat")
+            messages = build_qa_messages(
+                history + [{"role": "user", "content": content}],
+            )
+        except AIError as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        try:
+            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
+            gen = stream_turn(messages, cfg)
+            while True:
+                try:
+                    text = next(gen)
+                except StopIteration as st:
+                    reply = st.value
+                    break
+                yield _sse_event("delta", {"t": text})
+        except GeneratorExit:
+            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            raise
+        except AIError as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        stored = reply["say"]
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+                "VALUES (?, 'assistant', ?, ?)",
+                (session_id, stored, now()),
+            )
+            question_saved = False
+            if reply["question"] and conn.execute(
+                "SELECT id FROM qa_questions WHERE session_id = ? AND title = ?",
+                (session_id, reply["question"]),
+            ).fetchone() is None:
+                ts = now()
+                conn.execute(
+                    "INSERT INTO qa_questions (session_id, title, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (session_id, reply["question"], ts, ts),
+                )
+                question_saved = True
+            conn.execute(
+                "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
+            )
+        yield _sse_event("done", {"reply": stored, "question_saved": question_saved})
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/qa/{session_id}/reset")
+def qa_reset(session_id: int):
+    """重新开始：清空对话并重新落招呼语；已沉淀的问题草稿保留。"""
+    with db() as conn:
+        if get_qa_session(conn, session_id) is None:
+            return redirect("/qa")
+        conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (session_id,))
+        _ensure_qa_greeting(conn, session_id)
+    return redirect(f"/qa/{session_id}")
+
+
+@app.post("/qa/questions/{rq_id}/update")
+def qa_question_update(rq_id: int, title: str = Form(...)):
+    title = clean_empty_headings(title.strip())
+    with db() as conn:
+        row = conn.execute("SELECT * FROM qa_questions WHERE id = ?", (rq_id,)).fetchone()
+    if row is None or not title:
+        return redirect(f"/qa/{row['session_id']}" if row else "/qa")
+    with db() as conn:
+        conn.execute(
+            "UPDATE qa_questions SET title = ?, updated_at = ? WHERE id = ?",
+            (title, now(), rq_id),
+        )
+    return redirect(f"/qa/{row['session_id']}")
+
+
+@app.post("/qa/questions/{rq_id}/delete")
+def qa_question_delete(rq_id: int):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM qa_questions WHERE id = ?", (rq_id,)).fetchone()
+        if row is None:
+            return redirect("/qa")
+        conn.execute("DELETE FROM qa_questions WHERE id = ?", (rq_id,))
+    return redirect(f"/qa/{row['session_id']}")
+
+
+@app.post("/qa/{session_id}/add-bank")
+def qa_add_bank(session_id: int, category_id: int = Form(...), rq: int = Form(0),
+                set_title: str = Form("")):
+    """草稿加入题库变成正式题目：rq 指定单道（行内按钮），不传则加入全部未加入的草稿。"""
+    with db() as conn:
+        if get_qa_session(conn, session_id) is None:
+            return redirect("/qa")
+        if get_category(conn, category_id) is None:
+            return redirect(f"/qa/{session_id}")
+        if rq:
+            rows = conn.execute(
+                "SELECT * FROM qa_questions WHERE session_id = ? AND id = ? AND question_id IS NULL",
+                (session_id, rq),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM qa_questions WHERE session_id = ? AND question_id IS NULL ORDER BY id",
+                (session_id,),
+            ).fetchall()
+        # 填了清单标题：这批题目挂到该清单下，同名清单复用同一行
+        set_id = ensure_question_set(conn, set_title)
+        ts = now()
+        for row in rows:
+            cur = conn.execute(
+                "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (category_id, set_id, row["title"], ts, ts),
+            )
+            conn.execute(
+                "UPDATE qa_questions SET question_id = ?, updated_at = ? WHERE id = ?",
+                (cur.lastrowid, ts, row["id"]),
+            )
+    return redirect(f"/qa/{session_id}")
+
+
+@app.post("/qa/{session_id}/delete")
+def qa_delete(session_id: int):
+    with db() as conn:
+        if get_qa_session(conn, session_id) is None:
+            return redirect("/qa")
+        conn.execute("DELETE FROM qa_sessions WHERE id = ?", (session_id,))
+    return redirect("/qa")
+
+
 # ---------- 知识库 ----------
 
 def k_url(base: str, stype: str = "", q: str = "") -> str:
@@ -1265,7 +1517,7 @@ def get_knowledge(conn, source_id: int):
 
 @app.get("/knowledge")
 def knowledge_home(request: Request):
-    """知识库首页：与知识问答共用的分类网格，展示各分类的知识份数。"""
+    """知识库首页：与题库共用的分类网格，展示各分类的知识份数。"""
     with db() as conn:
         categories = conn.execute(
             """

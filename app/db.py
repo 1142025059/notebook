@@ -134,6 +134,38 @@ CREATE TABLE IF NOT EXISTS resume_chat_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
+
+-- 知识问答会话：用户提问、AI 解答的多轮对话，一场会话一个主题，可建多场。
+CREATE TABLE IF NOT EXISTS qa_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 知识问答对话消息：每场会话一条对话线，消息按顺序整体作为上下文发给模型。
+-- role: assistant(AI 回答，含写死的开场招呼语) / user(用户提问)。
+CREATE TABLE IF NOT EXISTS qa_chat_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
+    content    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
+
+-- 知识问答的问题草稿：AI 从用户提问里整理出的题干，人工编辑 / 删除后
+-- 「加入题库」变成正式题目。question_id 指向加入题库后的正式题目；
+-- 题库里删掉该题时置空，草稿回到未加入状态。
+CREATE TABLE IF NOT EXISTS qa_questions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  INTEGER NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qa_questions_session ON qa_questions(session_id);
 """
 
 

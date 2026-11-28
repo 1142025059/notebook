@@ -29,14 +29,14 @@
     <div class="cat-actions">
       <button type="button" class="icon-btn cat-edit" title="重命名">✎</button>
       <form method="post" action="/modules/{{ c.id }}/delete"
-            onsubmit="return confirm('确定删除分类「{{ c.name }}」？分类与知识问答共用，分类下还有题目或知识时无法删除。')">
+            onsubmit="return confirm('确定删除分类「{{ c.name }}」？分类与题库共用，分类下还有题目或知识时无法删除。')">
         <input type="hidden" name="back" value="/knowledge">
         <button type="submit" class="icon-btn danger" title="删除分类">✕</button>
       </form>
     </div>
 
     <form class="cat-panel cat-rename" method="post" action="/modules/{{ c.id }}/update" hidden
-          onsubmit="return confirm('把分类名改成「' + this.name.value.trim() + '」？分类与知识问答共用，两边会同时改名。')">
+          onsubmit="return confirm('把分类名改成「' + this.name.value.trim() + '」？分类与题库共用，两边会同时改名。')">
       <input type="hidden" name="back" value="/knowledge">
       <input type="text" name="name" value="{{ c.name }}" maxlength="40" required>
       <div class="cat-panel-actions">
@@ -51,7 +51,7 @@
     <button type="button" class="cat-new-open">＋ 新建分类</button>
     <form class="cat-panel cat-new-form" method="post" action="/modules" hidden>
       <input type="hidden" name="back" value="/knowledge">
-      <input type="text" name="name" placeholder="分类名（与知识问答共用）" maxlength="40" required>
+      <input type="text" name="name" placeholder="分类名（与题库共用）" maxlength="40" required>
       <div class="cat-panel-actions">
         <button class="btn small primary" type="submit">创建</button>
         <button class="btn small cat-cancel" type="button">取消</button>
@@ -95,7 +95,7 @@
   });
 
   // 拖拽交换：拖动中源卡片原地不动，悬停的卡片高亮，松手后两者互换位置。
-  // 分类与知识问答共用一套 modules 及其排序，两边首页顺序保持一致
+  // 分类与题库共用一套 modules 及其排序，两边首页顺序保持一致
   var grid = document.querySelector('.cat-grid');
   var dragged = null;
   var target = null;
