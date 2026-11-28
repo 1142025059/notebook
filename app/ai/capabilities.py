@@ -27,6 +27,12 @@ CAPABILITIES = [
         "kind": "LLM 调用",
         "desc": "对回答评分并给出标准回答；功能尚未接入模型，配置可先行。",
     },
+    {
+        "key": "resume_quiz",
+        "name": "简历 AI 出题",
+        "kind": "LLM 调用",
+        "desc": "阅读简历内容，站在面试官角度预测会问的题目，生成可编辑的草稿题目。",
+    },
 ]
 
 KIND_LABELS = {

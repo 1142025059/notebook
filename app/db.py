@@ -95,6 +95,35 @@ CREATE TABLE IF NOT EXISTS ai_configs (
     model      TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+
+-- 简历问答：导入的简历（HTML / PDF），原文件落盘在 data/files/resumes/<id>/；
+-- content 存解析出的纯文本，供 AI 出题引用；meta 存 JSON（PDF 页数、网页标题等）。
+-- status: ready(解析成功) / failed(解析失败，原始件仍保留，可重新解析)
+CREATE TABLE IF NOT EXISTS resumes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('html', 'pdf')),
+    file_path   TEXT NOT NULL DEFAULT '',
+    file_size   INTEGER NOT NULL DEFAULT 0,
+    content     TEXT NOT NULL DEFAULT '',
+    meta        TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'failed',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 简历下的题目草稿：AI 出题的中间结果，人工编辑 / 删除后「加入题库」变成正式题目。
+-- question_id 指向加入题库后的正式题目；题库里删掉该题时置空，草稿回到未加入状态。
+CREATE TABLE IF NOT EXISTS resume_questions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    resume_id   INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
+    title       TEXT NOT NULL,
+    question_id INTEGER REFERENCES questions(id) ON DELETE SET NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_resume_questions_resume ON resume_questions(resume_id);
 """
 
 

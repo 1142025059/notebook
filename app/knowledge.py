@@ -80,6 +80,24 @@ def extract_pdf(pdf_path: Path) -> tuple[str, dict]:
     return cap_text(text), {"pages": len(reader.pages)}
 
 
+# ---------- HTML 简历 ----------
+
+def extract_html_file(html_path: Path) -> tuple[str, dict]:
+    """读取 HTML 文件并提取可见文本（自动嗅探编码），返回 (文本, meta)。meta 里有页面标题。"""
+    if not html_path.is_file():
+        raise KnowledgeError("HTML 文件不存在或已被删除")
+    try:
+        raw = html_path.read_bytes()
+    except OSError as exc:
+        raise KnowledgeError(f"HTML 文件读取失败：{_brief(exc)}")
+    html = _decode(raw, None)
+    title = _extract_title(html)
+    text = _html_to_text(html)
+    if not text.strip():
+        raise KnowledgeError("HTML 里没有可提取的文本")
+    return cap_text(text), {"title": title}
+
+
 # ---------- 网页 ----------
 
 def fetch_url(url: str) -> tuple[str, dict]:

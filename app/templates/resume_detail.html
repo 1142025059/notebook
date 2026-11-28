@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block title %}{{ current.name }} · 简历问答{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/resumes">简历问答</a>
+  <span>/</span>
+  <span>{{ current.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ current.name }}</h1>
+    <p class="muted">
+      <span class="badge">{{ 'PDF' if current.source_type == 'pdf' else 'HTML' }}</span>
+      {{ current.file_size|filesize }}
+      {% if (current.meta|fromjson).pages %}· {{ (current.meta|fromjson).pages }} 页{% endif %}
+      · {{ questions|length }} 道题{% if added_count %} · 已加入题库 {{ added_count }}{% endif %}
+      · 导入 {{ current.created_at[:16] }}
+    </p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/resumes/{{ current.id }}/ai-quiz"
+          onsubmit="return confirm('将调用 AI 阅读简历并生成面试题草稿，会产生模型费用。继续吗？')">
+      <button class="btn ai" type="submit" {% if current.status != 'ready' or not categories %}disabled{% endif %}>AI 自动提问</button>
+    </form>
+    {% if current.status == 'failed' %}
+    <form method="post" action="/resumes/{{ current.id }}/refresh">
+      <button class="btn" type="submit">重新解析</button>
+    </form>
+    {% endif %}
+    <a class="btn" href="/resumes">返回</a>
+  </div>
+</div>
+
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{% if current.status == 'failed' %}
+<div class="flash err">简历解析失败：{{ current.error }}。点击右上角「重新解析」重试；原始文件已保留。</div>
+{% endif %}
+
+<section class="card">
+  <iframe class="resume-frame" src="/resumes/{{ current.id }}/file" title="简历预览"></iframe>
+</section>
+
+<section class="card">
+  <h2 class="section-title">面试题草稿</h2>
+  <p class="muted">AI 根据简历内容生成的题目，可编辑、删除；加入题库后成为正式题目，回到「知识问答」里作答和复习。</p>
+
+  {% if categories %}
+  {% if pending_count %}
+  <form class="resume-batch-add" method="post" action="/resumes/{{ current.id }}/add-bank">
+    <label>加入分类
+      <select name="category_id">
+        {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>清单标题（可选）
+      <input type="text" name="set_title" maxlength="80" placeholder="例如：{{ current.name }} 模拟面试">
+    </label>
+    <button class="btn primary" type="submit"
+            onclick="return confirm('把 {{ pending_count }} 道未加入的题目按上面的分类批量加入题库？')">全部加入题库（{{ pending_count }}）</button>
+  </form>
+  {% endif %}
+
+  <ul class="qlist">
+    {% for item in questions %}
+    <li class="qitem">
+      {% if edit_id == item.id %}
+      <form class="stack" method="post" action="/resumes/questions/{{ item.id }}/update">
+        <label>题干（支持 Markdown）
+          <textarea name="title" rows="4" required>{{ item.title }}</textarea>
+        </label>
+        <div class="form-actions">
+          <span class="muted">保存不调用 AI</span>
+          <div class="btn-group">
+            <a class="btn small ghost" href="{{ back }}">取消</a>
+            <button class="btn primary small" type="submit">保存</button>
+          </div>
+        </div>
+      </form>
+      {% elif add_id == item.id and item.question_id is none %}
+      <a class="qitem-title" href="{{ back }}">{{ item.title|first_line }}</a>
+      <form class="stack" method="post" action="/resumes/{{ current.id }}/add-bank">
+        <input type="hidden" name="rq" value="{{ item.id }}">
+        <div class="resume-add-row">
+          <label>加入分类
+            <select name="category_id">
+              {% for c in categories %}<option value="{{ c.id }}">{{ c.name }}</option>{% endfor %}
+            </select>
+          </label>
+          <label>清单标题（可选）
+            <input type="text" name="set_title" maxlength="80" placeholder="不填则不关联清单">
+          </label>
+          <button class="btn primary small" type="submit">确认加入</button>
+          <a class="btn small ghost" href="{{ back }}">取消</a>
+        </div>
+      </form>
+      {% else %}
+      <a class="qitem-title" href="{{ back }}">{{ item.title|first_line }}</a>
+      <div class="qitem-meta">
+        {% if item.question_id %}
+        <span class="badge badge-mastered">已加入题库</span>
+        <a class="muted" href="/questions/{{ item.question_id }}">查看题目 #{{ item.question_id }}</a>
+        {% endif %}
+        <span class="muted">生成 {{ item.created_at[:16] }}</span>
+        <div class="qitem-actions">
+          {% if item.question_id is none %}
+          <a class="btn small" href="{{ back }}?add={{ item.id }}">加入题库</a>
+          {% endif %}
+          <a class="btn small" href="{{ back }}?edit={{ item.id }}">编辑</a>
+          <form method="post" action="/resumes/questions/{{ item.id }}/delete"
+                onsubmit="return confirm('确定删除这道草稿题？{% if item.question_id %}已加入题库的正式题目会保留。{% endif %}')">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
+        </div>
+      </div>
+      {% endif %}
+    </li>
+    {% else %}
+    <li class="empty">
+      <p>还没有题目。点击右上角「AI 自动提问」，AI 会针对这份简历生成面试题草稿。</p>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty-state">
+    <p class="muted">还没有分类，加入题库需要一个分类。请先回<a href="/">知识问答首页</a>新建分类。</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

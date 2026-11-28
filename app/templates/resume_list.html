@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block title %}简历问答 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>简历问答</h1>
+    <p class="muted">导入 HTML / PDF 简历，点进去预览简历，让 AI 针对简历出题，编辑后加入题库复习。</p>
+  </div>
+  <div class="head-actions">
+    <button type="button" class="btn primary" id="resume-add-open">＋ 导入简历</button>
+  </div>
+</div>
+
+<div class="card kadd" id="resume-add" hidden>
+  <form class="kform" method="post" action="/resumes/upload" enctype="multipart/form-data">
+    <label>选择简历文件（HTML / PDF）
+      <input type="file" name="file" accept=".html,.htm,.pdf,application/pdf,text/html" required>
+    </label>
+    <div class="kform-foot">
+      <span class="muted">原文件保存在本地，导入时解析出文本供 AI 出题引用；解析失败可重新解析。</span>
+      <button class="btn primary" type="submit">导入</button>
+    </div>
+  </form>
+</div>
+
+<ul class="qlist">
+  {% for r in resumes %}
+  <li class="qitem">
+    <a class="qitem-title" href="/resumes/{{ r.id }}">{{ r.name }}</a>
+    <div class="qitem-meta">
+      <span class="badge">{{ 'PDF' if r.source_type == 'pdf' else 'HTML' }}</span>
+      <span class="muted">{{ r.file_size|filesize }}</span>
+      {% if r.content %}<span class="muted">已解析 {{ r.content|length }} 字</span>{% endif %}
+      <span class="muted">{{ r.total }} 道题{% if r.added %} · 已加入题库 {{ r.added }}{% endif %}</span>
+      <span class="muted">导入 {{ r.created_at[:16] }}</span>
+      {% if r.status == 'failed' %}<span class="k-err" title="{{ r.error }}">{{ r.error }}</span>{% endif %}
+      <div class="qitem-actions">
+        {% if r.source_type == 'pdf' %}
+        <a class="btn small" href="/resumes/{{ r.id }}/file" target="_blank">查看原文件</a>
+        {% endif %}
+        <form method="post" action="/resumes/{{ r.id }}/refresh">
+          <button class="btn small" type="submit">重新解析</button>
+        </form>
+        <form method="post" action="/resumes/{{ r.id }}/delete"
+              onsubmit="return confirm('确定删除「{{ r.name }}」？简历下的题目草稿和原文件会一并删除，已加入题库的正式题目会保留。')">
+          <button class="btn small danger" type="submit">删除</button>
+        </form>
+      </div>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>还没有简历，点击右上角「导入简历」上传 HTML 或 PDF 文件。</p>
+  </li>
+  {% endfor %}
+</ul>
+
+<script>
+(function () {
+  var openBtn = document.getElementById('resume-add-open');
+  var panel = document.getElementById('resume-add');
+  openBtn.addEventListener('click', function () {
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
+})();
+</script>
+{% endblock %}

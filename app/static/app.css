@@ -512,6 +512,32 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
   font: 13px/1.7 "Cascadia Code", Consolas, Menlo, monospace;
 }
 
+/* ---------- 简历问答 ---------- */
+.resume-frame {
+  width: 100%;
+  height: 720px;
+  border: none;
+  border-radius: 8px;
+  background: #fff;
+}
+.resume-batch-add {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.resume-batch-add input[type="text"] { width: 260px; }
+.resume-add-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.resume-add-row input[type="text"] { width: 260px; }
+
 @media (max-width: 760px) {
   .shell { flex-direction: column; }
   .sidebar {

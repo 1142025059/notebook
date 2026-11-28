@@ -17,11 +17,13 @@ from starlette.background import BackgroundTask
 from .ai.capabilities import CAPABILITIES, get_capability
 from .ai.importer import parse_questions
 from .ai.llm import AIError, fingerprint, list_models, resolve_config, resolve_parts
+from .ai.resume_quiz import draft_questions
 from .ai.reviewer import review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
+    extract_html_file,
     extract_pdf,
     fetch_url,
     scan_folder,
@@ -768,6 +770,264 @@ def answer_review(answer_id: int, back: str = Form("")):
         _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
                        row["updated_at"], result.provider, result.model)
     return redirect(safe_back(back, f"/questions/{question_id}"))
+
+
+# ---------- 简历问答：导入简历 → AI 出题草稿 → 编辑后加入题库 ----------
+
+RESUME_FILES_DIR = ROOT / "data" / "files" / "resumes"
+
+
+def get_resume(conn, resume_id: int):
+    return conn.execute("SELECT * FROM resumes WHERE id = ?", (resume_id,)).fetchone()
+
+
+def get_resume_question(conn, rq_id: int):
+    return conn.execute("SELECT * FROM resume_questions WHERE id = ?", (rq_id,)).fetchone()
+
+
+def _run_resume_extraction(conn, resume_id: int) -> None:
+    """解析简历文本写回该行。失败只记录 status/error，原始件保留，可重新解析。"""
+    row = conn.execute("SELECT * FROM resumes WHERE id = ?", (resume_id,)).fetchone()
+    if row is None:
+        return
+    ts = now()
+    try:
+        if row["source_type"] == "pdf":
+            content, meta = extract_pdf(ROOT / row["file_path"])
+        else:
+            content, meta = extract_html_file(ROOT / row["file_path"])
+    except KnowledgeError as exc:
+        conn.execute(
+            "UPDATE resumes SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+            (str(exc), ts, resume_id),
+        )
+    except Exception as exc:  # 未预期异常也收敛为解析失败，不让上传接口 500
+        conn.execute(
+            "UPDATE resumes SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",
+            (f"{type(exc).__name__}: {exc}"[:200], ts, resume_id),
+        )
+    else:
+        conn.execute(
+            "UPDATE resumes SET status = 'ready', error = '', content = ?, meta = ?, updated_at = ? WHERE id = ?",
+            (content, json.dumps(meta, ensure_ascii=False), ts, resume_id),
+        )
+
+
+@app.get("/resumes")
+def resume_list_page(request: Request):
+    """简历列表：每行一份简历，点进去预览简历并管理 AI 出的题。"""
+    with db() as conn:
+        resumes = conn.execute(
+            """
+            SELECT r.*, COUNT(rq.id) AS total,
+                   SUM(CASE WHEN rq.question_id IS NOT NULL THEN 1 ELSE 0 END) AS added
+            FROM resumes r
+            LEFT JOIN resume_questions rq ON rq.resume_id = r.id
+            GROUP BY r.id
+            ORDER BY r.updated_at DESC, r.id DESC
+            """
+        ).fetchall()
+    return page(request, "resume_list.html", resumes=resumes)
+
+
+@app.post("/resumes/upload")
+async def resume_upload(file: UploadFile = File(None)):
+    filename = Path(file.filename or "").name if file else ""
+    parts = filename.lower().rsplit(".", 1)
+    ext = parts[1] if len(parts) == 2 else ""
+    if ext not in ("html", "htm", "pdf"):
+        return redirect("/resumes")
+    source_type = "pdf" if ext == "pdf" else "html"
+    with db() as conn:
+        # 先落库拿到 id，再落盘到 data/files/resumes/<id>/source.<type>
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO resumes (name, source_type, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (filename, source_type, ts, ts),
+        )
+        resume_id = cur.lastrowid
+        dest_dir = RESUME_FILES_DIR / str(resume_id)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"source.{source_type}"
+
+        size = 0
+        overflow = False
+        with dest.open("wb") as out:
+            while True:
+                chunk = await file.read(1 << 20)
+                if not chunk:
+                    break
+                size += len(chunk)
+                if size > MAX_FILE_BYTES:
+                    overflow = True
+                    break
+                out.write(chunk)
+        if overflow or size == 0:
+            shutil.rmtree(dest_dir, ignore_errors=True)
+            conn.execute("DELETE FROM resumes WHERE id = ?", (resume_id,))
+            return redirect("/resumes")
+        conn.execute(
+            "UPDATE resumes SET file_path = ?, file_size = ? WHERE id = ?",
+            (dest.relative_to(ROOT).as_posix(), size, resume_id),
+        )
+        _run_resume_extraction(conn, resume_id)
+    return redirect("/resumes")
+
+
+def render_resume_detail(request: Request, resume_id: int, error: str = ""):
+    with db() as conn:
+        current = get_resume(conn, resume_id)
+        if current is None:
+            return redirect("/resumes")
+        categories = load_categories(conn)
+        questions = conn.execute(
+            "SELECT * FROM resume_questions WHERE resume_id = ? ORDER BY id",
+            (resume_id,),
+        ).fetchall()
+    pending_count = sum(1 for q in questions if q["question_id"] is None)
+    edit_id = request.query_params.get("edit", "")
+    add_id = request.query_params.get("add", "")
+    return page(
+        request, "resume_detail.html",
+        current=current, categories=categories, questions=questions,
+        pending_count=pending_count, added_count=len(questions) - pending_count,
+        error=error, back=f"/resumes/{resume_id}",
+        edit_id=int(edit_id) if edit_id.isdigit() else 0,
+        add_id=int(add_id) if add_id.isdigit() else 0,
+    )
+
+
+@app.get("/resumes/{resume_id}")
+def resume_detail_page(request: Request, resume_id: int):
+    return render_resume_detail(request, resume_id)
+
+
+@app.get("/resumes/{resume_id}/file")
+def resume_file(resume_id: int):
+    with db() as conn:
+        item = get_resume(conn, resume_id)
+    if item is None or not item["file_path"]:
+        return redirect(f"/resumes/{resume_id}")
+    path = ROOT / item["file_path"]
+    if not path.is_file():
+        return redirect(f"/resumes/{resume_id}")
+    if item["source_type"] == "pdf":
+        return FileResponse(path, media_type="application/pdf")
+    # 上传的 HTML 在 iframe 沙箱里展示：CSP 禁掉脚本，只保留样式和图片，
+    # 防止简历文件里夹带的代码在站内运行
+    headers = {
+        "Content-Security-Policy":
+            "default-src 'none'; style-src 'unsafe-inline' data: http: https:; "
+            "img-src data: http: https:; font-src data: http: https:"
+    }
+    return FileResponse(path, media_type="text/html", headers=headers)
+
+
+@app.post("/resumes/{resume_id}/refresh")
+def resume_refresh(resume_id: int):
+    with db() as conn:
+        if get_resume(conn, resume_id) is None:
+            return redirect("/resumes")
+        _run_resume_extraction(conn, resume_id)
+    return redirect(f"/resumes/{resume_id}")
+
+
+@app.post("/resumes/{resume_id}/ai-quiz")
+def resume_ai_quiz(request: Request, resume_id: int):
+    """AI 自动提问：读解析出的简历文本出题，存为该简历下的草稿题目。"""
+    with db() as conn:
+        resume = get_resume(conn, resume_id)
+        if resume is None:
+            return redirect("/resumes")
+        content = resume["content"]
+    if not content.strip():
+        return render_resume_detail(request, resume_id, error="简历还没有解析出文本内容，请先「重新解析」")
+    try:
+        cfg = resolve_config("resume_quiz")
+        titles = draft_questions(content, cfg=cfg)
+    except AIError as exc:
+        return render_resume_detail(request, resume_id, error=str(exc))
+
+    ts = now()
+    with db() as conn:
+        for title in titles:
+            conn.execute(
+                "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?)",
+                (resume_id, title, ts, ts),
+            )
+        conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (ts, resume_id))
+    return redirect(f"/resumes/{resume_id}")
+
+
+@app.post("/resumes/questions/{rq_id}/update")
+def resume_question_update(rq_id: int, title: str = Form(...)):
+    title = clean_empty_headings(title.strip())
+    with db() as conn:
+        row = get_resume_question(conn, rq_id)
+    if row is None or not title:
+        return redirect(f"/resumes/{row['resume_id']}" if row else "/resumes")
+    with db() as conn:
+        conn.execute(
+            "UPDATE resume_questions SET title = ?, updated_at = ? WHERE id = ?",
+            (title, now(), rq_id),
+        )
+    return redirect(f"/resumes/{row['resume_id']}")
+
+
+@app.post("/resumes/questions/{rq_id}/delete")
+def resume_question_delete(rq_id: int):
+    with db() as conn:
+        row = get_resume_question(conn, rq_id)
+        if row is None:
+            return redirect("/resumes")
+        conn.execute("DELETE FROM resume_questions WHERE id = ?", (rq_id,))
+    return redirect(f"/resumes/{row['resume_id']}")
+
+
+@app.post("/resumes/{resume_id}/add-bank")
+def resume_add_bank(resume_id: int, category_id: int = Form(...), rq: int = Form(0),
+                    set_title: str = Form("")):
+    """草稿加入题库变成正式题目：rq 指定单道（行内按钮），不传则加入全部未加入的草稿。"""
+    with db() as conn:
+        if get_resume(conn, resume_id) is None:
+            return redirect("/resumes")
+        if get_category(conn, category_id) is None:
+            return redirect(f"/resumes/{resume_id}")
+        if rq:
+            rows = conn.execute(
+                "SELECT * FROM resume_questions WHERE resume_id = ? AND id = ? AND question_id IS NULL",
+                (resume_id, rq),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM resume_questions WHERE resume_id = ? AND question_id IS NULL ORDER BY id",
+                (resume_id,),
+            ).fetchall()
+        # 填了清单标题：这批题目挂到该清单下，同名清单复用同一行
+        set_id = ensure_question_set(conn, set_title)
+        ts = now()
+        for row in rows:
+            cur = conn.execute(
+                "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (category_id, set_id, row["title"], ts, ts),
+            )
+            conn.execute(
+                "UPDATE resume_questions SET question_id = ?, updated_at = ? WHERE id = ?",
+                (cur.lastrowid, ts, row["id"]),
+            )
+    return redirect(f"/resumes/{resume_id}")
+
+
+@app.post("/resumes/{resume_id}/delete")
+def resume_delete(resume_id: int):
+    with db() as conn:
+        if get_resume(conn, resume_id) is None:
+            return redirect("/resumes")
+        conn.execute("DELETE FROM resumes WHERE id = ?", (resume_id,))
+    shutil.rmtree(RESUME_FILES_DIR / str(resume_id), ignore_errors=True)
+    return redirect("/resumes")
 
 
 # ---------- 知识库 ----------
