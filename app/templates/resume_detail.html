@@ -129,4 +129,23 @@
   </div>
   {% endif %}
 </section>
+
+<script>
+// 草稿行的编辑 / 加入题库 / 删除都是整页跳转（链接或表单提交后 303 回跳），
+// 浏览器默认回到顶部。离开前把滚动位置存进 sessionStorage，回来时恢复，
+// 页面原地不动；键绑路径，离开本页再回来也按最后位置恢复。
+(function () {
+  var KEY = 'scroll:' + location.pathname;
+  window.addEventListener('pagehide', function () {
+    try { sessionStorage.setItem(KEY, String(window.scrollY)); } catch (_) {}
+  });
+  window.addEventListener('pageshow', function () {
+    var v = sessionStorage.getItem(KEY);
+    if (v === null) return;
+    sessionStorage.removeItem(KEY);
+    var y = parseInt(v, 10);
+    if (y > 0) window.scrollTo(0, y);
+  });
+})();
+</script>
 {% endblock %}
