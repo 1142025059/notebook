@@ -15,7 +15,7 @@
     <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
   </div>
   <div class="head-actions">
-    {% if current %}<a class="btn" href="/">返回</a>{% endif %}
+    <a class="btn" href="/">返回</a>
     <a class="btn primary" href="/questions/new{% if current %}?category={{ current.id }}{% endif %}">新建题目</a>
   </div>
 </div>
