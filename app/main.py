@@ -292,10 +292,13 @@ def legacy_category_url(category_id: int):
 def question_new(request: Request, category: int = 0):
     with db() as conn:
         categories = load_categories(conn)
+        # 从分类页进入时分类已确定，表单里不再显示分类选择
+        fixed = get_category(conn, category) if category else None
     ids = [c["id"] for c in categories]
     default = category if category in ids else (ids[0] if ids else 0)
     return page(request, "question_batch.html", categories=categories,
-                rows=[{"category_id": default, "title": ""}], error="")
+                rows=[{"category_id": default, "title": ""}], error="",
+                fixed_category=fixed)
 
 
 @app.post("/questions")
@@ -306,6 +309,12 @@ async def question_create(request: Request):
 
     with db() as conn:
         categories = load_categories(conn)
+        # 固定分类模式下带着这个隐藏域回来，校验出错时保持无分类选择的重渲染
+        fixed_raw = form.get("fixed_category_id", "")
+        try:
+            fixed = get_category(conn, int(fixed_raw)) if fixed_raw else None
+        except (TypeError, ValueError):
+            fixed = None
     valid_ids = {c["id"] for c in categories}
     fallback = categories[0]["id"] if categories else 0
 
@@ -333,7 +342,8 @@ async def question_create(request: Request):
 
     if errors:
         return page(request, "question_batch.html", categories=categories,
-                    rows=rows, error="；".join(dict.fromkeys(errors)))
+                    rows=rows, error="；".join(dict.fromkeys(errors)),
+                    fixed_category=fixed)
 
     ts = now()
     created: list[tuple[int, int]] = []
@@ -657,6 +667,25 @@ def knowledge_overview(request: Request, stype: str = "", q: str = ""):
 @app.get("/knowledge/categories/{category_id}")
 def knowledge_category_page(request: Request, category_id: int, stype: str = "", q: str = ""):
     return render_knowledge_list(request, category_id, stype, q)
+
+
+@app.get("/knowledge/browse")
+def knowledge_browse(path: str = ""):
+    """本地目录浏览数据：给添加面板的「浏览」弹窗用（仅列目录，本地应用）。"""
+    path = (path or "").strip()
+    if not path:
+        drives = [f"{c}:\\" for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if Path(f"{c}:\\").is_dir()]
+        return {"path": "", "parent": None, "entries": drives, "missing": False}
+    p = Path(path)
+    if not p.is_dir():
+        return {"path": path, "parent": None, "entries": [], "missing": True}
+    p = p.resolve()
+    try:
+        entries = sorted(d.name for d in p.iterdir() if d.is_dir())
+    except OSError:
+        entries = []  # 无权限或特殊目录，按空目录处理
+    parent = str(p.parent) if p.parent != p else None  # 盘符根的上级是自身 → 顶层
+    return {"path": str(p), "parent": parent, "entries": entries, "missing": False}
 
 
 @app.post("/knowledge/pdf")

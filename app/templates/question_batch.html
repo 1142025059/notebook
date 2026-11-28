@@ -5,24 +5,32 @@
 <div class="page-head">
   <div>
     <h1>新建题目</h1>
-    <p class="muted">每行一道题，创建后状态都是「正常」。</p>
+    <p class="muted">
+      {% if fixed_category %}分类固定为「{{ fixed_category.name }}」，每行一道题，创建后状态都是「正常」。
+      {% else %}每行一道题，创建后状态都是「正常」。{% endif %}
+    </p>
   </div>
-  <a class="btn ghost" href="/">返回</a>
+  <a class="btn ghost" href="{{ '/categories/%d' % fixed_category.id if fixed_category else '/' }}">返回</a>
 </div>
 
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
 {% if categories %}
 <form class="batch-form" method="post" action="/questions" id="batchForm">
+  {% if fixed_category %}<input type="hidden" name="fixed_category_id" value="{{ fixed_category.id }}">{% endif %}
   <div class="batch-rows" id="rows">
     {% for r in rows %}
     <div class="batch-row">
       <span class="row-no">{{ loop.index }}</span>
+      {% if fixed_category %}
+      <input type="hidden" name="category_id" value="{{ fixed_category.id }}">
+      {% else %}
       <select name="category_id" aria-label="分类">
         {% for c in categories %}
         <option value="{{ c.id }}" {% if c.id == r.category_id %}selected{% endif %}>{{ c.name }}</option>
         {% endfor %}
       </select>
+      {% endif %}
       <input type="text" name="title" value="{{ r.title }}" maxlength="2000" required
              placeholder="题干，例如：RDB 和 AOF 的区别是什么？">
       <button type="button" class="btn small row-del" title="删除这一行">✕</button>
@@ -39,11 +47,15 @@
 <template id="rowTpl">
   <div class="batch-row">
     <span class="row-no"></span>
+    {% if fixed_category %}
+    <input type="hidden" name="category_id" value="{{ fixed_category.id }}">
+    {% else %}
     <select name="category_id" aria-label="分类">
       {% for c in categories %}
       <option value="{{ c.id }}">{{ c.name }}</option>
       {% endfor %}
     </select>
+    {% endif %}
     <input type="text" name="title" maxlength="2000" required
            placeholder="题干，例如：RDB 和 AOF 的区别是什么？">
     <button type="button" class="btn small row-del" title="删除这一行">✕</button>

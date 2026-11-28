@@ -24,6 +24,7 @@
     <p class="muted">{{ total }} 份知识{% if failed %} · <span class="k-err">{{ failed }} 份解析失败</span>{% endif %}</p>
   </div>
   <div class="head-actions">
+    {% if current %}<a class="btn" href="/knowledge">返回</a>{% endif %}
     <button type="button" class="btn primary" id="kadd-open">＋ 添加知识</button>
   </div>
 </div>
@@ -35,11 +36,20 @@
     <button type="button" class="tab" data-pane="folder">添加文件夹</button>
   </div>
 
+  {# 总览页让用户选关联分类；从分类页进入时分类已确定，用隐藏域提交 #}
+  {% set cat_field %}
+  {% if current %}
+  <input type="hidden" name="module_id" value="{{ current.id }}">
+  {% else %}
+  {{ cat_select() }}
+  {% endif %}
+  {% endset %}
+
   <form class="kform" data-pane="pdf" method="post" action="/knowledge/pdf" enctype="multipart/form-data">
     <label>选择 PDF 文件
       <input type="file" name="file" accept=".pdf,application/pdf" required>
     </label>
-    {{ cat_select(current.id if current else 0) }}
+    {{ cat_field }}
     <div class="kform-foot">
       <span class="muted">原文件保存在本地，解析出的文本供预览和后续 AI 问答引用。</span>
       <button class="btn primary" type="submit">上传</button>
@@ -51,7 +61,7 @@
       <input type="text" name="url" placeholder="https://example.com/article" required
              pattern="https?://.*" title="以 http:// 或 https:// 开头">
     </label>
-    {{ cat_select(current.id if current else 0) }}
+    {{ cat_field }}
     <div class="kform-foot">
       <span class="muted">添加时抓取一次网页正文；抓取失败也不影响保存，可稍后重新解析。</span>
       <button class="btn primary" type="submit">添加</button>
@@ -60,9 +70,12 @@
 
   <form class="kform" data-pane="folder" method="post" action="/knowledge/folder" hidden>
     <label>本地文件夹路径
-      <input type="text" name="path" placeholder="D:\docs\my-project" required>
+      <div class="kinput-row">
+        <input type="text" name="path" placeholder="D:\docs\my-project" required>
+        <button type="button" class="btn" id="kbrowse-open">浏览…</button>
+      </div>
     </label>
-    {{ cat_select(current.id if current else 0) }}
+    {{ cat_field }}
     <div class="kform-foot">
       <span class="muted">扫描文件夹内的代码和文档文件（跳过 node_modules、.git 等），按引用记录路径，不复制文件。</span>
       <button class="btn primary" type="submit">添加</button>
@@ -125,6 +138,23 @@
   {% endfor %}
 </ul>
 
+<div class="kbrowse" id="kbrowse" hidden>
+  <div class="kbrowse-panel">
+    <div class="kbrowse-head">
+      <span class="kbrowse-path" id="kbrowse-path"></span>
+      <div class="kbrowse-head-actions">
+        <button type="button" class="btn small" id="kbrowse-up">上级</button>
+        <button type="button" class="icon-btn" id="kbrowse-close" title="关闭">✕</button>
+      </div>
+    </div>
+    <ul class="kbrowse-list" id="kbrowse-list"></ul>
+    <div class="kbrowse-foot">
+      <span class="muted">选中当前所在的文件夹</span>
+      <button type="button" class="btn primary small" id="kbrowse-select">选择当前文件夹</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   var openBtn = document.getElementById('kadd-open');
@@ -143,6 +173,72 @@
       tabs.forEach(function (t) { t.classList.toggle('active', t === tab); });
       forms.forEach(function (f) { f.hidden = f.dataset.pane !== tab.dataset.pane; });
     });
+  });
+
+  // —— 文件夹浏览弹窗：本地服务列目录，选中的文件夹路径填回输入框 ——
+  var modal = document.getElementById('kbrowse');
+  var pathEl = document.getElementById('kbrowse-path');
+  var listEl = document.getElementById('kbrowse-list');
+  var upBtn = document.getElementById('kbrowse-up');
+  var selectBtn = document.getElementById('kbrowse-select');
+  var pathInput = panel.querySelector('input[name="path"]');
+  var curPath = '';    // 当前所在目录；'' 表示顶层盘符视图
+  var curParent = null;
+
+  function load(path) {
+    fetch('/knowledge/browse?path=' + encodeURIComponent(path))
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        curPath = data.path || '';
+        curParent = data.parent;
+        pathEl.textContent = curPath || '选择盘符';
+        upBtn.disabled = !curParent;
+        selectBtn.disabled = !curPath;
+        listEl.innerHTML = '';
+        if (!data.entries.length) {
+          var empty = document.createElement('li');
+          empty.className = 'kbrowse-empty';
+          empty.textContent = '（没有子文件夹）';
+          listEl.appendChild(empty);
+        }
+        data.entries.forEach(function (name) {
+          var li = document.createElement('li');
+          li.textContent = name;
+          li.addEventListener('click', function () {
+            // 顶层条目本身是盘符（带 \），目录层直接拼到当前路径后
+            var target = curPath
+              ? curPath.replace(/[\\\/]+$/, '') + '\\' + name
+              : name;
+            load(target);
+          });
+          listEl.appendChild(li);
+        });
+      });
+  }
+
+  document.getElementById('kbrowse-open').addEventListener('click', function () {
+    var initial = pathInput.value.trim();
+    load(initial);
+    modal.hidden = false;
+  });
+
+  upBtn.addEventListener('click', function () { load(curParent || ''); });
+
+  selectBtn.addEventListener('click', function () {
+    if (curPath) {
+      pathInput.value = curPath;
+      modal.hidden = true;
+    }
+  });
+
+  document.getElementById('kbrowse-close').addEventListener('click', function () {
+    modal.hidden = true;
+  });
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) modal.hidden = true;  // 点遮罩关闭
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') modal.hidden = true;
   });
 })();
 </script>

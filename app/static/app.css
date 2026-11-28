@@ -262,6 +262,70 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 
 .k-path { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.kinput-row { display: flex; gap: 8px; }
+.kinput-row input { flex: 1; }
+
+/* 文件夹浏览弹窗：本地服务列目录，替代手输路径 */
+.kbrowse {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.35);
+}
+.kbrowse[hidden] { display: none; }
+.kbrowse-panel {
+  width: 480px;
+  max-width: calc(100vw - 32px);
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 40px rgba(15, 23, 42, 0.18);
+  overflow: hidden;
+}
+.kbrowse-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.kbrowse-path {
+  flex: 1;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kbrowse-head-actions { display: flex; gap: 6px; }
+.kbrowse-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 6px;
+  list-style: none;
+}
+.kbrowse-list li { padding: 7px 10px; border-radius: 6px; cursor: pointer; word-break: break-all; }
+.kbrowse-list li:hover { background: var(--primary-soft); }
+.kbrowse-list .kbrowse-empty { color: var(--muted); cursor: default; }
+.kbrowse-list .kbrowse-empty:hover { background: none; }
+.kbrowse-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+.kbrowse-foot .muted { font-size: 12px; }
+
 .k-failnote {
   margin-bottom: 14px;
   padding: 8px 12px;

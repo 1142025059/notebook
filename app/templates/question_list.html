@@ -14,8 +14,10 @@
     <h1>{{ current.name if current else '总览' }}</h1>
     <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
   </div>
-  <a class="btn primary" href="/questions/new{% if current %}?category={{ current.id }}{% endif %}">新建题目</a>
-</div>
+  <div class="head-actions">
+    {% if current %}<a class="btn" href="/">返回</a>{% endif %}
+    <a class="btn primary" href="/questions/new{% if current %}?category={{ current.id }}{% endif %}">新建题目</a>
+  </div>
 
 <form class="filters" method="get" action="{{ base }}">
   <input type="hidden" name="status" value="{{ status }}">
