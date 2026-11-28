@@ -28,18 +28,29 @@ GREETING = (
     "现在就问第一个问题吧。"
 )
 
+# 简历页「询问 AI」会话的开场招呼语：以该简历为上下文
+ASK_GREETING = (
+    "你好，我已经仔细读过这份简历。你可以针对简历里的任何经历、项目、技术点"
+    "向我提问——深挖原理、预演可能的追问、检查表述都可以；讨论中出现的值得"
+    "复习的知识性问题，我会整理成题干存到简历页的「面试题草稿」。直接问吧。"
+)
+
 
 def load_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
-def build_messages(history: list[dict]) -> list[dict]:
-    """重建完整上下文：system(提示词) + 历史消息（含招呼语）。
+def build_messages(history: list[dict], resume_text: str = "") -> list[dict]:
+    """重建完整上下文：system(提示词，可附简历全文) + 历史消息（含招呼语）。
 
     history 是 [{role, content}, ...]，按时间序、不含 system；超出总长
     上限时保住第一条（招呼语），从最新往回收其余消息，与 resume_quiz
-    的截断策略一致。
+    的截断策略一致。resume_text 非空时附加到 system——简历页的「询问
+    AI」会话以简历为上下文，普通知识问答会话不带。
     """
+    system = load_prompt()
+    if resume_text:
+        system += "\n\n## 简历全文\n\n" + resume_text
     if sum(len(m["content"]) for m in history) <= MAX_HISTORY_CHARS:
         kept = list(history)
     else:
@@ -52,4 +63,4 @@ def build_messages(history: list[dict]) -> list[dict]:
             budget -= len(msg["content"])
             tail.append(msg)
         kept += list(reversed(tail))
-    return [{"role": "system", "content": load_prompt()}] + kept
+    return [{"role": "system", "content": system}] + kept

@@ -136,8 +136,11 @@ CREATE TABLE IF NOT EXISTS resume_chat_messages (
 CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
 
 -- 知识问答会话：用户提问、AI 解答的多轮对话，一场会话一个主题，可建多场。
+-- resume_id 为空是知识问答的独立会话；非空是挂在某份简历下的「询问 AI」
+-- 会话（每份简历至多一场，简历删除时级联删除）。
 CREATE TABLE IF NOT EXISTS qa_sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -231,6 +234,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_reviews_to_question(conn)
     _migrate_question_sets(conn)
     _migrate_drop_default_config(conn)
+    _migrate_qa_sessions_resume(conn)
+
+
+def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
+    """qa_sessions 补上 resume_id（简历下的「询问 AI」会话），旧库没有就加列。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_sessions)")}
+    if cols and "resume_id" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_sessions ADD COLUMN resume_id INTEGER REFERENCES resumes(id) ON DELETE CASCADE"
+        )
 
 
 def _migrate_drop_default_config(conn: sqlite3.Connection) -> None:

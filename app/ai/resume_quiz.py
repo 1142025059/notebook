@@ -188,6 +188,9 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
     （界面停在「正在输入」，没有任何增量下发过），此时干净重试一次；仍
     漂移、或已下发过增量但 JSON 残缺时，把已解出的 say（或原文）降级为
     本轮回复，保证对话不中断、界面不再弹「没有返回预期 JSON」的错误。
+
+    返回字典带 drifted 标记：True 表示本轮协议漂移走了降级路径（question
+    大概率丢失），调用方可据此用用户原话兜底提取题目草稿。
     """
     reply = None
     for attempt in range(1, attempts + 1):
@@ -210,5 +213,7 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
                 break
     if reply is None:
         say = (extractor.snapshot() or _strip_think(raw)).strip()
-        reply = {"say": say[:2000], "question": "", "done": False}
+        reply = {"say": say[:2000], "question": "", "done": False, "drifted": True}
+    else:
+        reply["drifted"] = False
     return reply

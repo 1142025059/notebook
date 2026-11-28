@@ -25,7 +25,11 @@ from .ai.llm import (
     resolve_config,
 )
 from .ai.resume_quiz import GREETING, MAX_USER_CHARS, build_messages, stream_turn
-from .ai.qa_chat import GREETING as QA_GREETING, build_messages as build_qa_messages
+from .ai.qa_chat import (
+    ASK_GREETING as QA_ASK_GREETING,
+    GREETING as QA_GREETING,
+    build_messages as build_qa_messages,
+)
 from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -1133,6 +1137,146 @@ def resume_quiz_reset(resume_id: int):
     return redirect(f"/resumes/{resume_id}/quiz")
 
 
+# ---------- 简历询问 AI：复用知识问答的能力，以简历为上下文 ----------
+
+def _get_or_create_resume_ask_session(conn, resume) -> int:
+    """每份简历一个「询问 AI」会话，不存在则创建（含开场招呼语）。"""
+    row = conn.execute(
+        "SELECT id FROM qa_sessions WHERE resume_id = ?", (resume["id"],)
+    ).fetchone()
+    if row:
+        return row["id"]
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO qa_sessions (resume_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        (resume["id"], resume["name"], ts, ts),
+    )
+    _ensure_qa_greeting(conn, cur.lastrowid, QA_ASK_GREETING)
+    return cur.lastrowid
+
+
+@app.get("/resumes/{resume_id}/ask")
+def resume_ask_page(request: Request, resume_id: int):
+    """询问 AI 对话窗口：以简历全文为上下文，用户提问、AI 流式解答。"""
+    with db() as conn:
+        current = get_resume(conn, resume_id)
+        if current is None:
+            return redirect("/resumes")
+        session_id = _get_or_create_resume_ask_session(conn, current)
+        messages = get_qa_chat(conn, session_id)
+    return page(request, "resume_qa.html", current=current, messages=messages)
+
+
+@app.post("/resumes/{resume_id}/ask/send")
+def resume_ask_send(resume_id: int, body: QuizSendIn):
+    """用户发一条提问：以简历全文为上下文，AI 回答以 SSE 流式返回。
+
+    复用知识问答的流式协议与解析（qa_chat 能力），模型整理出的知识性
+    问题题干存为该简历的面试题草稿；失败 / 断开回滚用户消息。
+    """
+    content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
+    with db() as conn:
+        resume = get_resume(conn, resume_id)
+        if resume is None:
+            return {"ok": False, "error": "简历不存在"}
+        if not content:
+            return {"ok": False, "error": "消息内容为空"}
+        if resume["status"] != "ready" or not resume["content"].strip():
+            return {"ok": False, "error": "简历还没有解析出文本内容，无法询问"}
+        session_id = _get_or_create_resume_ask_session(conn, resume)
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_qa_chat(conn, session_id)
+        ]
+        cur = conn.execute(
+            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (session_id, content, now()),
+        )
+        user_msg_id = cur.lastrowid
+
+    def sse():
+        try:
+            cfg = resolve_config("qa_chat")
+            messages = build_qa_messages(
+                history + [{"role": "user", "content": content}],
+                resume_text=resume["content"],
+            )
+        except AIError as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        try:
+            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
+            gen = stream_turn(messages, cfg)
+            while True:
+                try:
+                    text = next(gen)
+                except StopIteration as st:
+                    reply = st.value
+                    break
+                yield _sse_event("delta", {"t": text})
+        except GeneratorExit:
+            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            raise
+        except AIError as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        stored = reply["say"]
+        # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
+        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
+        draft_title = reply["question"] or _fallback_draft_title(content, reply)
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+                "VALUES (?, 'assistant', ?, ?)",
+                (session_id, stored, now()),
+            )
+            question_saved = False
+            if draft_title and conn.execute(
+                "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+                (resume_id, draft_title),
+            ).fetchone() is None:
+                ts = now()
+                conn.execute(
+                    "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (resume_id, draft_title, ts, ts),
+                )
+                question_saved = True
+            conn.execute(
+                "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
+            )
+        yield _sse_event("done", {"reply": stored, "question_saved": question_saved})
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/resumes/{resume_id}/ask/reset")
+def resume_ask_reset(resume_id: int):
+    """重新开始：清空对话并重新落招呼语；已沉淀的题目草稿保留。"""
+    with db() as conn:
+        if get_resume(conn, resume_id) is None:
+            return redirect("/resumes")
+        row = conn.execute(
+            "SELECT id FROM qa_sessions WHERE resume_id = ?", (resume_id,)
+        ).fetchone()
+        if row:
+            conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (row["id"],))
+            _ensure_qa_greeting(conn, row["id"], QA_ASK_GREETING)
+    return redirect(f"/resumes/{resume_id}/ask")
+
+
 @app.post("/resumes/questions/{rq_id}/update")
 def resume_question_update(rq_id: int, title: str = Form(...)):
     title = clean_empty_headings(title.strip())
@@ -1216,7 +1360,19 @@ def get_qa_chat(conn, session_id: int) -> list:
     ).fetchall()
 
 
-def _ensure_qa_greeting(conn, session_id: int) -> None:
+def _fallback_draft_title(content: str, reply: dict) -> str:
+    """协议漂移时的草稿题干兜底：用户原话是问句就原样沉淀（截 200 字）。
+
+    模型正常返回时 question 已是整理好的题干，不走这里；漂移轮的回答
+    能靠降级保住，但 question 大概率丢失，而用户的问句本身就在手上，
+    直接拿来当题干比漏沉淀更合适——闲聊（没有问号）不会命中。
+    """
+    if reply.get("drifted") and ("？" in content or "?" in content):
+        return content[:200]
+    return ""
+
+
+def _ensure_qa_greeting(conn, session_id: int, greeting: str = QA_GREETING) -> None:
     """对话为空时落库写死的开场招呼语（AI 的第一条消息）。"""
     if conn.execute(
         "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
@@ -1225,7 +1381,7 @@ def _ensure_qa_greeting(conn, session_id: int) -> None:
         conn.execute(
             "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
             "VALUES (?, 'assistant', ?, ?)",
-            (session_id, QA_GREETING, now()),
+            (session_id, greeting, now()),
         )
 
 
@@ -1236,6 +1392,7 @@ def qa_list_page(request: Request):
             "SELECT s.*, COUNT(q.id) AS total, "
             "COALESCE(SUM(q.question_id IS NOT NULL), 0) AS added "
             "FROM qa_sessions s LEFT JOIN qa_questions q ON q.session_id = s.id "
+            "WHERE s.resume_id IS NULL "
             "GROUP BY s.id ORDER BY s.updated_at DESC"
         ).fetchall()
     return page(request, "qa_list.html", sessions=sessions)
@@ -1260,6 +1417,9 @@ def render_qa_session(request: Request, session_id: int):
         current = get_qa_session(conn, session_id)
         if current is None:
             return redirect("/qa")
+        if current["resume_id"]:
+            # 简历下的「询问 AI」会话从简历页进入，不混进知识问答列表
+            return redirect(f"/resumes/{current['resume_id']}/ask")
         _ensure_qa_greeting(conn, session_id)
         messages = get_qa_chat(conn, session_id)
         questions = conn.execute(
@@ -1345,6 +1505,9 @@ def qa_send(session_id: int, body: QuizSendIn):
             return
 
         stored = reply["say"]
+        # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
+        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
+        draft_title = reply["question"] or _fallback_draft_title(content, reply)
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
@@ -1352,15 +1515,15 @@ def qa_send(session_id: int, body: QuizSendIn):
                 (session_id, stored, now()),
             )
             question_saved = False
-            if reply["question"] and conn.execute(
+            if draft_title and conn.execute(
                 "SELECT id FROM qa_questions WHERE session_id = ? AND title = ?",
-                (session_id, reply["question"]),
+                (session_id, draft_title),
             ).fetchone() is None:
                 ts = now()
                 conn.execute(
                     "INSERT INTO qa_questions (session_id, title, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?)",
-                    (session_id, reply["question"], ts, ts),
+                    (session_id, draft_title, ts, ts),
                 )
                 question_saved = True
             conn.execute(

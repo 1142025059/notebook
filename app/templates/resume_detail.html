@@ -22,8 +22,10 @@
   <div class="head-actions">
     {% if current.status == 'ready' %}
     <a class="btn ai" href="/resumes/{{ current.id }}/quiz">AI 自动提问</a>
+    <a class="btn" href="/resumes/{{ current.id }}/ask">询问 AI</a>
     {% else %}
     <button class="btn ai" disabled title="简历解析成功后才能开始面试">AI 自动提问</button>
+    <button class="btn" disabled title="简历解析成功后才能询问">询问 AI</button>
     {% endif %}
     {% if current.status == 'failed' %}
     <form method="post" action="/resumes/{{ current.id }}/refresh">
@@ -45,7 +47,7 @@
 
 <section class="card">
   <h2 class="section-title">面试题草稿</h2>
-  <p class="muted">面试官在「AI 自动提问」对话里逐题问出的题目，可编辑、删除；加入题库后成为正式题目，回到「题库」里作答和复习。</p>
+  <p class="muted">「AI 自动提问」里面试官逐题问出、以及「询问 AI」对话里问出的知识性问题都会存到这里，可编辑、删除；加入题库后成为正式题目，回到「题库」里作答和复习。</p>
 
   {% if categories %}
   {% if pending_count %}

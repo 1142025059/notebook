@@ -1,0 +1,188 @@
+{% extends "base.html" %}
+
+{% block title %}询问 AI · {{ current.name }}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/resumes">简历问答</a>
+  <span>/</span>
+  <a href="/resumes/{{ current.id }}">{{ current.name }}</a>
+  <span>/</span>
+  <span>询问 AI</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>询问 AI</h1>
+    <p class="muted">以这份简历为上下文：深挖原理、预演追问、检查表述都可以；讨论中的知识性问题会整理到简历页的「面试题草稿」。</p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/resumes/{{ current.id }}/ask/reset"
+          onsubmit="return confirm('重新开始这场对话？聊天记录会清空，已沉淀的题目草稿保留。')">
+      <button class="btn" type="submit">重新开始</button>
+    </form>
+    <a class="btn" href="/resumes/{{ current.id }}">返回简历</a>
+  </div>
+</div>
+
+{% if current.status != 'ready' or not current.content %}
+<div class="flash err">简历还没有解析出文本内容，无法询问。请回简历列表「重新解析」后再试。</div>
+{% else %}
+<section class="card">
+  <div class="chat-wrap">
+    <div class="chat-log" id="chat-log">
+      {% for m in messages %}
+      {% if m.role == 'assistant' %}
+      <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+      {% else %}
+      <div class="chat-msg user">{{ m.content }}</div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <form class="chat-input-row" id="chat-form">
+      <input type="text" id="chat-input" maxlength="4000" autocomplete="off"
+             placeholder="针对这份简历提问，如「这段项目经历可能被怎么追问？」">
+      <button class="btn primary" type="submit" id="chat-send">发送</button>
+    </form>
+  </div>
+</section>
+<p class="muted chat-footnote">回答流式输出并实时渲染 Markdown；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/qa_chat">AI 配置</a> 页调整。</p>
+
+<script>
+// 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回；
+// 回答正文是 Markdown，增量期间用 /markdown/preview 防抖渲染成 HTML。
+(function () {
+  var log = document.getElementById('chat-log');
+  var form = document.getElementById('chat-form');
+  var input = document.getElementById('chat-input');
+  var sendBtn = document.getElementById('chat-send');
+  log.scrollTop = log.scrollHeight;
+
+  function bubble(role, html) {
+    var div = document.createElement('div');
+    div.className = 'chat-msg ' + role + (role === 'assistant' ? ' md-bubble' : '');
+    if (role === 'assistant') div.innerHTML = html; else div.textContent = html;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function hint(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-hint';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function errorTip(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-err';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  var renderTimer = null;
+  function renderMarkdown(div, text) {
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(function () {
+      fetch('/markdown/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text })
+      }).then(function (res) { return res.json(); }).then(function (data) {
+        if (typeof data.html === 'string') {
+          div.innerHTML = data.html;
+          log.scrollTop = log.scrollHeight;
+        }
+      }).catch(function (_) {});
+    }, 200);
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var content = input.value.trim();
+    if (!content || sendBtn.disabled) return;
+    sendBtn.disabled = true;
+    input.value = '';
+    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
+    var asstDiv = null;
+    var sayText = '';
+    var typing = hint('正在思考…');
+
+    fetch('/resumes/{{ current.id }}/ask/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content })
+    }).then(function (res) {
+      // 表单校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'delta') {
+          if (typing) { typing.remove(); typing = null; }
+          if (!asstDiv) asstDiv = bubble('assistant', '');
+          sayText += data.t;
+          asstDiv.textContent = sayText;   // 增量先按纯文本上屏，防抖渲染接管
+          renderMarkdown(asstDiv, sayText);
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'done') {
+          if (typing) { typing.remove(); typing = null; }
+          clearTimeout(renderTimer);
+          sayText = data.reply;
+          if (asstDiv) {
+            asstDiv.textContent = data.reply;
+            renderMarkdown(asstDiv, data.reply);
+          }
+          if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
+        }
+      }
+
+      function pump(readerResult) {
+        if (readerResult.done) return;
+        buf += decoder.decode(readerResult.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      // 失败时服务端已回滚本轮消息，移除乐观上屏的气泡，输入还回输入框
+      if (userDiv) userDiv.remove();
+      if (asstDiv) asstDiv.remove();
+      if (typing) typing.remove();
+      clearTimeout(renderTimer);
+      errorTip(err.message || '网络异常，请重试');
+      input.value = content;
+    }).finally(function () {
+      sendBtn.disabled = false;
+      input.focus();
+      log.scrollTop = log.scrollHeight;
+    });
+  });
+})();
+</script>
+{% endif %}
+{% endblock %}
