@@ -27,9 +27,38 @@
     <textarea name="text" rows="16" required
               placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点……">{{ text }}</textarea>
   </label>
+  <div class="ai-status" id="ai-status">
+    <span class="spin"></span>
+    <span id="ai-status-text">已发送解析请求，正在调用模型拆题… 已等待 0 秒</span>
+  </div>
   <div class="form-actions">
     <span class="muted">调用一次 LLM 拆题；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
     <button class="btn ai" type="submit">AI 解析题目</button>
   </div>
 </form>
+
+<script>
+// 同步表单整页提交，模型解析期间页面原地不动：提交瞬间进入「解析中」
+// 状态（按钮禁用 + 转圈计时行），响应回来后浏览器跳走，状态自然消失；
+// 出错时服务端重渲染本页，状态同样复位。
+(function () {
+  var form = document.querySelector('form.stack');
+  var btn = form.querySelector('button[type="submit"]');
+  var status = document.getElementById('ai-status');
+  var statusText = document.getElementById('ai-status-text');
+  form.addEventListener('submit', function () {
+    if (btn.disabled) return;   // 防重复提交
+    btn.disabled = true;
+    btn.textContent = '解析中…';
+    status.classList.add('on');
+    var start = Date.now();
+    var tick = function () {
+      statusText.textContent = '已发送解析请求，正在调用模型拆题… 已等待 ' +
+        Math.floor((Date.now() - start) / 1000) + ' 秒';
+    };
+    tick();
+    setInterval(tick, 1000);
+  });
+})();
+</script>
 {% endblock %}

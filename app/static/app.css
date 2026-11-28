@@ -613,6 +613,26 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .chat-input-row input { flex: 1; min-width: 0; }
 .chat-footnote { margin-top: 10px; font-size: 12.5px; }
 
+/* AI 同步任务执行中的状态行（AI 一键导入等整页提交表单） */
+.ai-status {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ai);
+}
+.ai-status.on { display: flex; }
+.ai-status .spin {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border: 2px solid var(--ai-soft);
+  border-top-color: var(--ai);
+  border-radius: 50%;
+  animation: ai-spin 0.8s linear infinite;
+}
+@keyframes ai-spin { to { transform: rotate(360deg); } }
+
 /* Markdown 气泡（知识问答的 AI 回答）：内容是渲染后的 HTML，取消 pre-wrap
    并收敛块级间距，代码块横向滚动不出格 */
 .chat-msg.md-bubble { white-space: normal; }
