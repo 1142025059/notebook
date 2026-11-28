@@ -15,10 +15,20 @@ CREATE TABLE IF NOT EXISTS modules (
     created_at  TEXT NOT NULL
 );
 
+-- 清单：AI 导入 / 批量导入时可填一个标题，这一批题目就挂到该清单下；
+-- 可不填（set_id 为空）。同名清单只建一行，多次按同名导入会合并进去。
+CREATE TABLE IF NOT EXISTS question_sets (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL UNIQUE,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
 -- status: normal(正常) / mastered(已掌握) / wrong(错题)
 CREATE TABLE IF NOT EXISTS questions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     module_id   INTEGER NOT NULL REFERENCES modules(id),
+    set_id      INTEGER REFERENCES question_sets(id) ON DELETE SET NULL,
     title       TEXT NOT NULL,
     status      TEXT NOT NULL DEFAULT 'normal'
                 CHECK (status IN ('normal', 'mastered', 'wrong')),
@@ -148,6 +158,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_answers_updated_at(conn)
     _migrate_reviews(conn)
     _migrate_reviews_to_question(conn)
+    _migrate_question_sets(conn)
+
+
+def _migrate_question_sets(conn: sqlite3.Connection) -> None:
+    """旧库的 questions 没有 set_id（清单关联）就补上；清单本身建在 SCHEMA 里。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(questions)")}
+    if "set_id" not in cols:
+        conn.execute(
+            "ALTER TABLE questions ADD COLUMN set_id INTEGER REFERENCES question_sets(id) ON DELETE SET NULL"
+        )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_set ON questions(set_id)")
 
 
 def _migrate_answers_updated_at(conn: sqlite3.Connection) -> None:

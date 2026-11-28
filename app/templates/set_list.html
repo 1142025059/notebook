@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+
+{% block title %}题目清单 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>题目清单</h1>
+    <p class="muted">AI 导入 / 批量导入时填了标题的题目会挂到对应清单下，点进清单查看这一批的全部题目。</p>
+  </div>
+  <a class="btn" href="/">返回</a>
+</div>
+
+<ul class="qlist">
+  {% for s in sets %}
+  <li class="qitem">
+    <a class="qitem-title" href="/lists/{{ s.id }}">{{ s.name }}</a>
+    <div class="qitem-meta">
+      <span class="muted">{{ s.total }} 道题</span>
+      <span class="muted t-mastered">已掌握 {{ s.mastered or 0 }}</span>
+      <span class="muted t-wrong">错题 {{ s.wrong or 0 }}</span>
+      <span class="muted">更新 {{ s.updated_at[:16] }}</span>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>还没有清单。在「AI 导入」或「批量导入」时填一个标题，这一批题目就会挂在清单下。</p>
+  </li>
+  {% endfor %}
+</ul>
+
+{% if free_count %}
+<p class="set-hint muted">另有 {{ free_count }} 道题没有关联清单，可在 <a href="/overview">总览</a> 里查看。</p>
+{% endif %}
+{% endblock %}

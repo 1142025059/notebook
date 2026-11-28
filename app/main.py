@@ -356,6 +356,64 @@ def category_page(request: Request, category_id: int, status: str = "", q: str =
     return render_question_list(request, category_id, status, q)
 
 
+# ---------- 清单：导入时填的标题，一批题目挂在一个标题下 ----------
+
+@app.get("/lists")
+def set_list_page(request: Request):
+    """题目清单列表：每行一个清单标题，点进去看清单下的所有题目。"""
+    with db() as conn:
+        sets = conn.execute(
+            """
+            SELECT s.*, COUNT(q.id) AS total,
+                   SUM(CASE WHEN q.status = 'mastered' THEN 1 ELSE 0 END) AS mastered,
+                   SUM(CASE WHEN q.status = 'wrong' THEN 1 ELSE 0 END) AS wrong
+            FROM question_sets s
+            LEFT JOIN questions q ON q.set_id = s.id
+            GROUP BY s.id
+            ORDER BY s.updated_at DESC, s.id DESC
+            """
+        ).fetchall()
+        free_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM questions WHERE set_id IS NULL"
+        ).fetchone()["c"]
+    return page(request, "set_list.html", sets=sets, free_count=free_count)
+
+
+@app.get("/lists/{set_id}")
+def set_detail_page(request: Request, set_id: int):
+    """单个清单：展示清单下的所有题目（可跨分类），按导入顺序排列。"""
+    with db() as conn:
+        current = conn.execute("SELECT * FROM question_sets WHERE id = ?", (set_id,)).fetchone()
+        if current is None:
+            return redirect("/lists")
+        questions = conn.execute(
+            """
+            SELECT q.*, m.name AS category_name
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            WHERE q.set_id = ?
+            ORDER BY q.id
+            """,
+            (set_id,),
+        ).fetchall()
+        counts = {r[0]: r[1] for r in conn.execute(
+            "SELECT status, COUNT(*) FROM questions WHERE set_id = ? GROUP BY status",
+            (set_id,),
+        )}
+    back = f"/lists/{set_id}"
+    return page(request, "set_detail.html", current=current, questions=questions,
+                counts=counts, total=sum(counts.values()), back=back)
+
+
+@app.post("/lists/{set_id}/delete")
+def set_delete(set_id: int):
+    """删除清单只解除关联（FK ON DELETE SET NULL），题目本身保留。"""
+    with db() as conn:
+        if conn.execute("SELECT id FROM question_sets WHERE id = ?", (set_id,)).fetchone() is None:
+            return redirect("/lists")
+        conn.execute("DELETE FROM question_sets WHERE id = ?", (set_id,))
+    return redirect("/lists")
+
+
 # ---------- 分类 ----------
 
 @app.post("/modules")
@@ -423,6 +481,24 @@ def legacy_category_url(category_id: int):
 
 # ---------- 题目：新建 / 编辑 ----------
 
+def ensure_question_set(conn, name: str):
+    """按名字取清单，没有就建一个；返回 set_id（空名返回 None 表示不关联）。"""
+    name = name.strip()
+    if not name:
+        return None
+    row = conn.execute("SELECT id FROM question_sets WHERE name = ?", (name,)).fetchone()
+    if row is not None:
+        # 同名多次导入合并进同一清单，顺带把它顶到清单列表最前
+        conn.execute("UPDATE question_sets SET updated_at = ? WHERE id = ?", (now(), row["id"]))
+        return row["id"]
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO question_sets (name, created_at, updated_at) VALUES (?, ?, ?)",
+        (name, ts, ts),
+    )
+    return cur.lastrowid
+
+
 @app.get("/questions/new")
 def question_new(request: Request, category: int = 0):
     with db() as conn:
@@ -433,7 +509,7 @@ def question_new(request: Request, category: int = 0):
     default = category if category in ids else (ids[0] if ids else 0)
     return page(request, "question_batch.html", categories=categories,
                 rows=[{"category_id": default, "title": ""}], error="",
-                fixed_category=fixed)
+                fixed_category=fixed, set_title="")
 
 
 @app.post("/questions")
@@ -441,6 +517,7 @@ async def question_create(request: Request):
     form = await request.form()
     cat_values = form.getlist("category_id")
     titles = form.getlist("title")
+    set_title = (form.get("set_title") or "").strip()
 
     with db() as conn:
         categories = load_categories(conn)
@@ -478,16 +555,18 @@ async def question_create(request: Request):
     if errors:
         return page(request, "question_batch.html", categories=categories,
                     rows=rows, error="；".join(dict.fromkeys(errors)),
-                    fixed_category=fixed)
+                    fixed_category=fixed, set_title=set_title)
 
     ts = now()
     created: list[tuple[int, int]] = []
     with db() as conn:
+        # 填了清单标题：这一批题目都挂到该清单下，同名清单复用同一行
+        set_id = ensure_question_set(conn, set_title)
         for row in rows:
             cur = conn.execute(
-                "INSERT INTO questions (module_id, title, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?)",
-                (row["category_id"], row["title"].strip(), ts, ts),
+                "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (row["category_id"], set_id, row["title"].strip(), ts, ts),
             )
             created.append((cur.lastrowid, row["category_id"]))
 
@@ -500,16 +579,17 @@ async def question_create(request: Request):
 
 @app.get("/questions/ai-import")
 def question_ai_import_page(request: Request):
-    return page(request, "question_ai_import.html", error="", text="")
+    return page(request, "question_ai_import.html", error="", text="", set_title="")
 
 
 @app.post("/questions/ai-import")
 async def question_ai_import(request: Request):
     form = await request.form()
     text = (form.get("text") or "").strip()
+    set_title = (form.get("set_title") or "").strip()
     if not text:
         return page(request, "question_ai_import.html",
-                    error="请先粘贴要导入的文本", text="")
+                    error="请先粘贴要导入的文本", text="", set_title=set_title)
 
     with db() as conn:
         categories = load_categories(conn)
@@ -520,10 +600,12 @@ async def question_ai_import(request: Request):
         cfg = resolve_config("importer")
         rows = parse_questions(text, [(c["id"], c["name"]) for c in categories], cfg=cfg)
     except AIError as exc:
-        return page(request, "question_ai_import.html", error=str(exc), text=text)
+        return page(request, "question_ai_import.html", error=str(exc), text=text, set_title=set_title)
 
+    # 清单标题带进批量创建页预填，用户还可以在那里改
     return page(request, "question_batch.html", categories=categories,
-                rows=rows, error="", fixed_category=None, ai_count=len(rows))
+                rows=rows, error="", fixed_category=None, ai_count=len(rows),
+                set_title=set_title)
 
 
 @app.get("/questions/{question_id}/edit")

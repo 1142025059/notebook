@@ -19,6 +19,10 @@
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
 <form class="stack narrow" method="post" action="/questions/ai-import">
+  <label>清单标题（可选）
+    <input type="text" name="set_title" value="{{ set_title }}" maxlength="80"
+           placeholder="例如：字节后端一面。填了标题，解析出的题目会关联到这个清单，之后在首页「清单」里按标题查看">
+  </label>
   <label>待整理文本
     <textarea name="text" rows="16" required
               placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点……">{{ text }}</textarea>

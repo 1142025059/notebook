@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+
+{% block title %}{{ current.name }} · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/lists">题目清单</a>
+  <span>/</span>
+  <span>{{ current.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ current.name }}</h1>
+    <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/lists/{{ current.id }}/delete"
+          onsubmit="return confirm('删除清单「{{ current.name }}」？只解除关联，清单下的题目本身会保留。')">
+      <button class="btn danger" type="submit">删除清单</button>
+    </form>
+    <a class="btn" href="/lists">返回</a>
+  </div>
+</div>
+
+<ul class="qlist">
+  {% for item in questions %}
+  <li class="qitem">
+    <a class="qitem-title" href="/questions/{{ item.id }}">{{ item.title|first_line }}</a>
+    <div class="qitem-meta">
+      <a class="muted" href="/categories/{{ item.module_id }}">{{ item.category_name }}</a>
+      <span class="muted">创建 {{ item.created_at[:16] }}</span>
+      <span class="muted">更新 {{ item.updated_at[:16] }}</span>
+      <div class="qitem-actions">
+        {% for key, label in status_labels.items() %}
+        <form method="post" action="/questions/{{ item.id }}/status"
+              {% if item.status != key %}onsubmit="return confirm('把状态改为「{{ label }}」？')"{% endif %}>
+          <input type="hidden" name="status" value="{{ key }}">
+          <input type="hidden" name="back" value="{{ back }}">
+          <button class="btn small {% if key == 'mastered' %}t-mastered-border{% elif key == 'wrong' %}t-wrong-border{% endif %} {% if item.status == key %}on{% endif %}" type="submit">{{ label }}</button>
+        </form>
+        {% endfor %}
+        <a class="btn small" href="/questions/{{ item.id }}/edit">编辑</a>
+        <form method="post" action="/questions/{{ item.id }}/delete"
+              onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
+          <input type="hidden" name="back" value="{{ back }}">
+          <button class="btn small danger" type="submit">删除</button>
+        </form>
+      </div>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>清单下没有题目（题目可能已被删除）。</p>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}
