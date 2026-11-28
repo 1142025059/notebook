@@ -61,27 +61,30 @@ dev.bat restart  :: 重启
 
 ## 目录结构
 
-```
 app/
   main.py            路由与页面
   db.py              SQLite 连接、建表语句、事务
   knowledge.py       知识库内容解析：PDF 文本、网页正文、文件夹聚合
-  render.py          Markdown 渲染、标题提取
+  render.py          Markdown 渲染（markdown-it-py）、标题提取
+  ai/llm.py          通用 LLM 客户端（.env 配置，OpenAI 兼容接口）
+  ai/importer.py     AI 一键导入：面经拆题与分类映射
   ai/reviewer.py     AI 评审智能体（模型未接入，提示词从 prompts/ 读取）
   templates/         Jinja2 页面
-  static/            样式、代码高亮与 Vditor 编辑器（vditor/ 为本地化编辑器资源）
+  static/            样式、代码高亮与分屏 Markdown 编辑器
   prompts/reviewer.md 评审智能体的提示词：评分标准、评价与标准回答要求
+  prompts/importer.md 面经拆题智能体的提示词
+.env.example        AI 配置模板（复制为 .env 填入真实值）
 logging.json         uvicorn 日志格式（带时间戳）
 data/notebook.db     本地数据库（不入库）
-```
 
 ## AI 接入方式
 
-评审是可编辑数据：评分（0-5）、评价、标准回答三块，人工可直接填写修改；AI 只是填入数据的渠道，入口 `POST /answers/{id}/review`，对应页面「AI 填入」按钮（需要已有回答），点击前有费用确认。
+LLM 客户端在 `app/ai/llm.py`：OpenAI 兼容的 chat/completions 接口，配置从项目根 `.env` 读取（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，环境变量同名键优先，改配置不用重启；模板见 `.env.example`）。AI 调用只在用户显式点击时触发，不碰任何按钮就不会产生费用。
 
-接入时只需要实现 `app/ai/reviewer.py` 里的 `review_answer()`，提示词维护在 `app/prompts/reviewer.md`（含 0-5 评分标准），返回 `ReviewResult`（评分、评价、标准回答），路由不用改。
+已接入的 AI 功能：
 
-建议实现：OpenAI 兼容接口 + 结构化输出（JSON Schema），`base_url / api_key / model` 放在 `.env` 里读取。
+- **AI 一键导入**（首页「AI 导入」按钮）：粘贴面经/笔记文本 → LLM 拆成一道道题目并从现有分类中挑归属（`app/ai/importer.py`，提示词在 `app/prompts/importer.md`）→ 进入批量创建页人工微调 → 批量入库。
+- **AI 填入评审**：入口 `POST /answers/{id}/review`，尚未接入模型；实现 `app/ai/reviewer.py` 的 `review_answer()` 即可，提示词在 `app/prompts/reviewer.md`。
 
 ## 当前进度
 
@@ -90,8 +93,8 @@ data/notebook.db     本地数据库（不入库）
 - [x] 状态：正常 / 已掌握 / 错题，按状态与分类筛选，按关键词搜索
 - [x] 回答：一题一份，Markdown 与代码高亮；修改不清评审，按时间戳比对提示评审可能过时
 - [x] 评审：评分（0-5）/ 评价 / 标准回答可编辑，AI 可填入，提示词独立成文件（未接入模型）
+- [x] AI 一键导入：粘贴面经/笔记 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [ ] AI 评审接入模型
-- [ ] 面经导入：粘贴 → AI 拆题并分类 → 勾选入库
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）
 - [ ] 知识库与问答联动：AI 生成标准答案时引用相关来源
 - [ ] 统计与复习

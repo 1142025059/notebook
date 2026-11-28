@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from .ai.importer import parse_questions
 from .ai.reviewer import AIError, review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -381,6 +382,35 @@ async def question_create(request: Request):
     category_ids = {cid for _, cid in created}
     target = f"/categories/{category_ids.pop()}" if len(category_ids) == 1 else "/overview"
     return redirect(target)
+
+
+# ---------- AI 一键导入：粘贴文本 → LLM 拆题 → 批量页人工微调 ----------
+
+@app.get("/questions/ai-import")
+def question_ai_import_page(request: Request):
+    return page(request, "question_ai_import.html", error="", text="")
+
+
+@app.post("/questions/ai-import")
+async def question_ai_import(request: Request):
+    form = await request.form()
+    text = (form.get("text") or "").strip()
+    if not text:
+        return page(request, "question_ai_import.html",
+                    error="请先粘贴要导入的文本", text="")
+
+    with db() as conn:
+        categories = load_categories(conn)
+    if not categories:
+        return redirect("/")
+
+    try:
+        rows = parse_questions(text, [(c["id"], c["name"]) for c in categories])
+    except AIError as exc:
+        return page(request, "question_ai_import.html", error=str(exc), text=text)
+
+    return page(request, "question_batch.html", categories=categories,
+                rows=rows, error="", fixed_category=None, ai_count=len(rows))
 
 
 @app.get("/questions/{question_id}/edit")

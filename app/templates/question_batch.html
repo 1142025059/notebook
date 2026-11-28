@@ -15,6 +15,10 @@
 
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
+{% if ai_count %}
+<div class="ai-note">AI 已解析出 {{ ai_count }} 道题目（已按现有分类归属），请人工检查分类与题干、删掉不想要的行，再批量创建。</div>
+{% endif %}
+
 {% if categories %}
 <form class="batch-form" method="post" action="/questions" id="batchForm">
   {% if fixed_category %}<input type="hidden" name="fixed_category_id" value="{{ fixed_category.id }}">{% endif %}

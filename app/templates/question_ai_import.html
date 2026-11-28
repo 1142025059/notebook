@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+
+{% block title %}AI 一键导入 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/">知识问答</a>
+  <span>/</span>
+  <span>AI 一键导入</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>AI 一键导入</h1>
+    <p class="muted">粘贴面经、笔记或任意文本，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
+  </div>
+  <a class="btn" href="/">返回</a>
+</div>
+
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<form class="stack narrow" method="post" action="/questions/ai-import">
+  <label>待整理文本
+    <textarea name="text" rows="16" required
+              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点……">{{ text }}</textarea>
+  </label>
+  <div class="form-actions">
+    <span class="muted">调用一次 LLM 拆题（需在 .env 配置 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL）</span>
+    <button class="btn ai" type="submit">AI 解析题目</button>
+  </div>
+</form>
+{% endblock %}

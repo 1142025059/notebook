@@ -10,11 +10,9 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from .llm import AIError  # noqa: F401 —— 统一从 llm 导出，main.py 兼容旧导入
+
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "reviewer.md"
-
-
-class AIError(Exception):
-    """AI 评审失败的基类。"""
 
 
 class AINotConfiguredError(AIError):
