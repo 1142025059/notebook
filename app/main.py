@@ -617,6 +617,19 @@ async def question_ai_import(request: Request):
                 set_title=set_title)
 
 
+@app.get("/questions/random")
+def question_random():
+    """随机抽一道待解决的题直接进详情页；没有待解决的题目就回题库首页。
+
+    路由要注册在 /questions/{question_id} 之前，否则 random 会被当成 id 校验成 422。
+    """
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM questions WHERE status = 'normal' ORDER BY RANDOM() LIMIT 1"
+        ).fetchone()
+    return redirect(f"/questions/{row['id']}" if row else "/")
+
+
 @app.get("/questions/{question_id}/edit")
 def question_edit(request: Request, question_id: int):
     with db() as conn:
