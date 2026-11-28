@@ -307,6 +307,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .qstatus .btn.small.on { padding: 3px 9px; border-width: 1px; background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
 .qstatus .btn.small.t-mastered-border.on { background: var(--good-soft); border-color: var(--good); color: var(--good); }
 .qstatus .btn.small.t-wrong-border.on { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+/* 来源标注：状态按钮行右下角，点击跳回来源清单 */
+.qstatus .qsource { margin-left: auto; font-size: 12px; color: var(--muted); }
+.qstatus .qsource:hover { color: var(--primary); }
 
 .review { padding: 14px 16px; border-left: 3px solid var(--ai); background: var(--ai-soft); border-radius: 0 var(--radius) var(--radius) 0; }
 .review-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }

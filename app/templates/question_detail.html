@@ -36,6 +36,10 @@
       <button class="btn small {% if key == 'mastered' %}t-mastered-border{% elif key == 'wrong' %}t-wrong-border{% endif %} {% if question.status == key %}on{% endif %}" type="submit">{{ label }}</button>
     </form>
     {% endfor %}
+    {# 来源标注：题目挂在清单下时，右下角给出跳回清单的入口 #}
+    {% if question_set %}
+    <a class="qsource" href="/lists/{{ question_set.id }}" title="查看来源清单">来源：{{ question_set.name }}</a>
+    {% endif %}
   </div>
 </article>
 
