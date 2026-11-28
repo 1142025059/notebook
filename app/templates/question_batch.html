@@ -6,8 +6,8 @@
   <div>
     <h1>新建题目</h1>
     <p class="muted">
-      {% if fixed_category %}分类固定为「{{ fixed_category.name }}」，每行一道题，创建后状态都是「正常」。
-      {% else %}每行一道题，创建后状态都是「正常」。{% endif %}
+      {% if fixed_category %}分类固定为「{{ fixed_category.name }}」，每行一道题，创建后状态都是「待解决」。
+      {% else %}每行一道题，创建后状态都是「待解决」。{% endif %}
     </p>
   </div>
   <a class="btn ghost" href="{{ '/categories/%d' % fixed_category.id if fixed_category else '/' }}">返回</a>

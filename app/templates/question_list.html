@@ -12,7 +12,7 @@
 <div class="page-head">
   <div>
     <h1>{{ current.name if current else '总览' }}</h1>
-    <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
+    <p class="muted">{{ total }} 道题 · 待解决 {{ counts.get('normal', 0) }} · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/">返回</a>
@@ -23,7 +23,6 @@
 <form class="filters" method="get" action="{{ base }}">
   <input type="hidden" name="status" value="{{ status }}">
   <div class="tabs">
-    <a class="tab {% if not status %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
     {% for key, label in status_labels.items() %}
     <a class="tab {% if status == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
     {% endfor %}

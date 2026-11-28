@@ -74,7 +74,7 @@ def _fromjson(raw: str) -> dict:
 templates.env.filters["filesize"] = _filesize
 templates.env.filters["fromjson"] = _fromjson
 
-STATUS_LABELS = {"normal": "正常", "mastered": "已掌握", "wrong": "错题"}
+STATUS_LABELS = {"normal": "待解决", "mastered": "已掌握", "wrong": "错题"}
 TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
 # 评审评分档位，提示词里的完整标准见 app/prompts/reviewer.md
@@ -295,7 +295,7 @@ def ai_config_clear(request: Request, capability: str):
 def render_question_list(request: Request, category_id: int = 0,
                          status: str = "", q: str = ""):
     if status not in STATUS_LABELS:
-        status = ""
+        status = "normal"  # 默认展示待解决题目
     q = q.strip()
 
     with db() as conn:
@@ -332,7 +332,6 @@ def render_question_list(request: Request, category_id: int = 0,
 
     base = f"/categories/{current['id']}" if current is not None else "/overview"
     tab_urls = {key: build_url(base, key, q) for key in STATUS_LABELS}
-    tab_urls[""] = build_url(base, "", q)
 
     return page(
         request, "question_list.html",

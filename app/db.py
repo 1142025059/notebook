@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS question_sets (
     updated_at  TEXT NOT NULL
 );
 
--- status: normal(正常) / mastered(已掌握) / wrong(错题)
+-- status: normal(待解决) / mastered(已掌握) / wrong(错题)
 CREATE TABLE IF NOT EXISTS questions (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     module_id   INTEGER NOT NULL REFERENCES modules(id),

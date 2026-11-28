@@ -24,7 +24,7 @@
 
   <label>状态
     <select name="status">
-      <option value="normal" {% if not question or question.status == 'normal' %}selected{% endif %}>正常</option>
+      <option value="normal" {% if not question or question.status == 'normal' %}selected{% endif %}>待解决</option>
       <option value="mastered" {% if question and question.status == 'mastered' %}selected{% endif %}>已掌握</option>
       <option value="wrong" {% if question and question.status == 'wrong' %}selected{% endif %}>错题</option>
     </select>
