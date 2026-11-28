@@ -12,7 +12,10 @@
 
 {% if saved %}<div class="flash">设置已保存，AI 功能已切换到新配置。</div>{% endif %}
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
-<p class="muted" id="models-note">{{ models_note }}</p>
+<div class="models-bar">
+  <p class="muted" id="models-note">{{ models_note }}</p>
+  <button type="button" class="btn small" id="models-refresh">强制刷新</button>
+</div>
 
 <form class="stack narrow" method="post" action="/settings">
   <label>接口地址（Base URL）
@@ -46,21 +49,80 @@
     toggle.textContent = show ? '隐藏' : '显示';
   });
 
-  // 模型列表异步加载：页面秒开，外呼在后台进行，取到后填充下拉
-  fetch('/settings/models')
-    .then(function (res) { return res.json(); })
-    .then(function (data) {
-      document.getElementById('models-note').textContent = data.note;
-      var dl = document.getElementById('model-list');
-      data.models.forEach(function (m) {
-        var option = document.createElement('option');
-        option.value = m;
-        dl.appendChild(option);
-      });
-    })
-    .catch(function () {
-      document.getElementById('models-note').textContent = '模型列表加载失败，可直接手动输入模型名';
+  // 模型列表：浏览器 localStorage 缓存 24 小时；换了 Base URL / Key 自动失效；
+  // 「强制刷新」按钮无视缓存重新拉取。缓存命中时页面零外呼。
+  var FP = {{ settings_fp|tojson }};
+  var CACHE_KEY = 'kb_models_cache';
+  var TTL = 24 * 60 * 60 * 1000;
+  var noteEl = document.getElementById('models-note');
+  var refreshBtn = document.getElementById('models-refresh');
+
+  function fillList(models, note) {
+    noteEl.textContent = note;
+    var dl = document.getElementById('model-list');
+    dl.innerHTML = '';
+    models.forEach(function (m) {
+      var option = document.createElement('option');
+      option.value = m;
+      dl.appendChild(option);
     });
+  }
+
+  function readCache() {
+    try {
+      var data = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+      if (!data || data.fp !== FP || !Array.isArray(data.models)) return null;
+      if (Date.now() - data.ts > TTL) return null;
+      return data;
+    } catch (e) { return null; }
+  }
+
+  function saveCache(fp, models) {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ fp: fp, ts: Date.now(), models: models }));
+    } catch (e) { /* 隐私模式等存不了就算了 */ }
+  }
+
+  function ageText(ts) {
+    var mins = Math.round((Date.now() - ts) / 60000);
+    if (mins < 60) return mins + ' 分钟前';
+    if (mins < 24 * 60) return Math.round(mins / 60) + ' 小时前';
+    return Math.round(mins / 1440) + ' 天前';
+  }
+
+  function fetchFresh() {
+    noteEl.textContent = '正在从接口获取模型列表…';
+    fetch('/settings/models')
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          noteEl.textContent = data.note + '（可手动输入模型名）';
+          return;
+        }
+        saveCache(data.fp, data.models);
+        fillList(data.models, '已从接口获取 ' + data.models.length + ' 个可用模型（刚刚刷新）');
+      })
+      .catch(function () {
+        noteEl.textContent = '模型列表加载失败，可直接手动输入模型名';
+      })
+      .finally(function () {
+        refreshBtn.disabled = false;
+      });
+  }
+
+  var cached = readCache();
+  if (cached) {
+    fillList(cached.models,
+      '已用本地缓存：' + cached.models.length + ' 个可用模型（' + ageText(cached.ts) +
+      '更新，24 小时内有效；换了接口地址或 Key 会自动失效）');
+  } else {
+    fetchFresh();
+  }
+
+  refreshBtn.addEventListener('click', function () {
+    refreshBtn.disabled = true;
+    fetchFresh();
+  });
 })();
 </script>
 {% endblock %}

@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from .ai.llm import current_settings, list_models, save_config
+from .ai.llm import config_fingerprint, current_settings, list_models, save_config
 from .ai.importer import parse_questions
 from .ai.reviewer import AIError, review_answer
 from .db import backup_to, db, init_db, now, ROOT
@@ -182,8 +182,9 @@ def markdown_preview(body: PreviewIn):
 
 @app.get("/settings")
 def settings_page(request: Request):
-    """秒开：模型列表由前端异步加载（/settings/models），页面不等外呼。"""
+    """秒开：模型列表由前端缓存/异步加载，页面不等外呼。"""
     return page(request, "settings.html", values=current_settings(),
+                settings_fp=config_fingerprint(),
                 models_note="模型列表加载中…", error="", saved=False)
 
 
@@ -192,10 +193,10 @@ def settings_models():
     """模型列表（GET /models 的服务端转发），供设置页异步填充下拉。"""
     try:
         models = list_models()
-        return {"ok": True, "models": models,
+        return {"ok": True, "models": models, "fp": config_fingerprint(),
                 "note": f"已从接口获取 {len(models)} 个可用模型，可在下方输入框下拉选择"}
     except AIError as exc:
-        return {"ok": False, "models": [], "note": str(exc)}
+        return {"ok": False, "models": [], "fp": "", "note": str(exc)}
 
 
 @app.post("/settings")

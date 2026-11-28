@@ -300,6 +300,14 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
 .stale-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--mid); background: var(--mid-soft); border-radius: var(--radius); }
+.models-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.models-bar p { margin: 0; }
 .ai-note {
   margin-bottom: 12px;
   padding: 8px 12px;

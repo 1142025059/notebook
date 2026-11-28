@@ -7,6 +7,7 @@ LLM_BASE_URL（如 https://api.openai.com/v1）、LLM_API_KEY、LLM_MODEL。
 原则：AI 调用花钱，只在用户显式点击触发（与 reviewer.py 的原则一致）。
 """
 
+import hashlib
 import json
 import os
 import re
@@ -106,6 +107,13 @@ def list_models(timeout: int = 10) -> list[str]:
         except Exception as exc:
             last_err = exc
     raise AIError(f"模型列表获取失败：{_brief(last_err)}")
+
+
+def config_fingerprint() -> str:
+    """当前配置的指纹：Base URL 或 Key 变了，浏览器缓存的模型列表就该失效。"""
+    s = current_settings()
+    raw = s["base_url"] + "|" + s["api_key"]
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
 def chat(system: str, user: str, timeout: int = 90) -> str:
