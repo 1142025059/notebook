@@ -34,6 +34,9 @@
       // sv 是左右分栏、各自滚动，需要固定高度；按 textarea 的 rows 撑出足够的编辑空间
       // （回答 rows=10 → 520px，标准回答 rows=8 → 452px，题干 rows=5 → 350px）
       height: Math.max(parseInt(ta.getAttribute('rows'), 10) || 10, 5) * 34 + 180,
+      // delay 是预览重渲染的防抖，默认 1000ms 会让人觉得「渲染慢」；
+      // actions: [] 去掉右侧预览上方的设备切换工具条（本应用用不上，还把两栏顶得不对齐）
+      preview: { delay: 100, actions: [] },
       toolbar: TOOLBAR,
       input: function (value) { ta.value = value; },
       after: function () { ta.value = editor.getValue(); }
