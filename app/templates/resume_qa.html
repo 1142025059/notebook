@@ -101,6 +101,27 @@
     }, 200);
   }
 
+  // 打字机平滑：上游/网络的增量可能成串到达，直接整体上屏会一跳一跳。
+  // 增量先只进 sayText 池，这里按 20ms 一拍逐段放出；积压越大步长越大，
+  // 平滑的同时保证流结束时能立刻追平。
+  var sayText = '';
+  var shownLen = 0;
+  var drainTimer = null;
+  function stopTyping() {
+    clearInterval(drainTimer);
+    drainTimer = null;
+  }
+  function startTyping(div) {
+    if (drainTimer) return;
+    drainTimer = setInterval(function () {
+      if (shownLen >= sayText.length) return;
+      shownLen = Math.min(sayText.length,
+        shownLen + Math.max(2, Math.ceil((sayText.length - shownLen) / 15)));
+      div.textContent = sayText.slice(0, shownLen);
+      log.scrollTop = log.scrollHeight;
+    }, 20);
+  }
+
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var content = input.value.trim();
@@ -109,7 +130,9 @@
     input.value = '';
     var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
     var asstDiv = null;
-    var sayText = '';
+    sayText = '';
+    shownLen = 0;
+    stopTyping();
     var typing = hint('正在思考…');
 
     fetch('/resumes/{{ current.id }}/ask/send', {
@@ -140,16 +163,17 @@
           if (typing) { typing.remove(); typing = null; }
           if (!asstDiv) asstDiv = bubble('assistant', '');
           sayText += data.t;
-          asstDiv.textContent = sayText;   // 增量先按纯文本上屏，防抖渲染接管
+          startTyping(asstDiv);            // 上屏交给打字机节奏
           renderMarkdown(asstDiv, sayText);
-          log.scrollTop = log.scrollHeight;
         } else if (ev === 'done') {
           if (typing) { typing.remove(); typing = null; }
+          stopTyping();
           clearTimeout(renderTimer);
           sayText = data.reply;
+          shownLen = sayText.length;       // 结束时立刻追平，不再慢慢放
           if (asstDiv) {
-            asstDiv.textContent = data.reply;
-            renderMarkdown(asstDiv, data.reply);
+            asstDiv.textContent = sayText;
+            renderMarkdown(asstDiv, sayText);
           }
           if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
         } else if (ev === 'error') {
@@ -173,6 +197,7 @@
       if (userDiv) userDiv.remove();
       if (asstDiv) asstDiv.remove();
       if (typing) typing.remove();
+      stopTyping();
       clearTimeout(renderTimer);
       errorTip(err.message || '网络异常，请重试');
       input.value = content;
