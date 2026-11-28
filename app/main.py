@@ -18,14 +18,13 @@ from .ai.capabilities import CAPABILITIES, get_capability
 from .ai.importer import parse_questions
 from .ai.llm import (
     AIError,
-    chat_messages_stream,
     fingerprint,
     get_stored_config,
     is_configured,
     list_models,
     resolve_config,
 )
-from .ai.resume_quiz import GREETING, MAX_USER_CHARS, SayExtractor, build_messages, parse_reply
+from .ai.resume_quiz import GREETING, MAX_USER_CHARS, build_messages, stream_turn
 from .ai.reviewer import review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -1002,62 +1001,64 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
         user_msg_id = cur.lastrowid
 
     def sse():
-        extractor = SayExtractor()
-        chunks: list[str] = []
         try:
-            try:
-                cfg = resolve_config("resume_quiz")
-                messages = build_messages(
-                    resume["content"],
-                    history + [{"role": "user", "content": content}],
-                )
-                for delta in chat_messages_stream(messages, cfg):
-                    chunks.append(delta)
-                    text = extractor.feed(delta)
-                    if text:
-                        yield _sse_event("delta", {"t": text})
-            except AIError as exc:
-                with db() as conn:
-                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-                yield _sse_event("error", {"error": str(exc)})
-                return
-            try:
-                reply = parse_reply("".join(chunks))
-            except AIError as exc:
-                with db() as conn:
-                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-                yield _sse_event("error", {"error": str(exc)})
-                return
-
-            stored = reply["say"]
-            if reply["question"] and reply["question"] not in reply["say"]:
-                stored = reply["say"] + "\n\n" + reply["question"]
+            cfg = resolve_config("resume_quiz")
+            messages = build_messages(
+                resume["content"],
+                history + [{"role": "user", "content": content}],
+            )
+        except AIError as exc:
             with db() as conn:
-                conn.execute(
-                    "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
-                    "VALUES (?, 'assistant', ?, ?)",
-                    (resume_id, stored, now()),
-                )
-                question_saved = False
-                if reply["question"] and conn.execute(
-                    "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
-                    (resume_id, reply["question"]),
-                ).fetchone() is None:
-                    ts = now()
-                    conn.execute(
-                        "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (resume_id, reply["question"], ts, ts),
-                    )
-                    question_saved = True
-                conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
-            yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
-                                      "done": reply["done"]})
+                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        try:
+            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
+            gen = stream_turn(messages, cfg)
+            while True:
+                try:
+                    text = next(gen)
+                except StopIteration as st:
+                    reply = st.value
+                    break
+                yield _sse_event("delta", {"t": text})
         except GeneratorExit:
             # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
             with db() as conn:
                 conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
             raise
+        except AIError as exc:
+            with db() as conn:
+                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+            yield _sse_event("error", {"error": str(exc)})
+            return
+
+        # 题目本身就是本轮对话内容的一部分：say 没带问题时补上，保证聊天里看得到题
+        stored = reply["say"]
+        if reply["question"] and reply["question"] not in reply["say"]:
+            stored = reply["say"] + "\n\n" + reply["question"]
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
+                "VALUES (?, 'assistant', ?, ?)",
+                (resume_id, stored, now()),
+            )
+            question_saved = False
+            if reply["question"] and conn.execute(
+                "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+                (resume_id, reply["question"]),
+            ).fetchone() is None:
+                ts = now()
+                conn.execute(
+                    "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (resume_id, reply["question"], ts, ts),
+                )
+                question_saved = True
+            conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
+        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
+                                  "done": reply["done"]})
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",

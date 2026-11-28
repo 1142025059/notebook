@@ -8,6 +8,7 @@
 import hashlib
 import json
 import re
+import urllib.error
 import urllib.request
 
 from ..db import db
@@ -87,23 +88,48 @@ def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int 
     """
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    return chat_messages(
-        [
+    base, key, model = cfg
+    payload = json.dumps({
+        "model": model,
+        "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ],
-        cfg,
-        timeout=timeout,
-    )
+        "temperature": 0.2,
+    }).encode("utf-8")
+    try:
+        body = _request(base, key, "/chat/completions", payload, timeout)
+    except AIError:
+        raise
+    content = body.get("choices", [{}])[0].get("message", {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise AIError("模型返回了空内容")
+    return content
 
 
-def chat_messages(messages: list[dict], cfg: tuple[str, str, str] | None,
-                  timeout: int = 120, temperature: float = 0.2) -> str:
-    """多轮对话：messages 为完整 OpenAI 格式消息数组（含 system），
-    返回 assistant 回复文本。上下文由调用方负责组装。"""
-    chunks = list(chat_messages_stream(messages, cfg, timeout=timeout,
-                                       temperature=temperature))
-    return "".join(chunks)
+def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout: int):
+    """建立流式连接：先系统代理，失败后直连重试（本机代理经常不在）。
+
+    HTTPError 时把响应体带进错误信息，调用方可据此识别服务端拒绝的参数。
+    """
+    last_err: BaseException | None = None
+    for use_proxy in (True, False):
+        try:
+            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
+            opener = urllib.request.build_opener(*handlers)
+            req = urllib.request.Request(base + "/chat/completions", data=payload,
+                                         headers=headers)
+            return opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            last_err = AIError(f"{exc} {body}".strip())
+        except Exception as exc:
+            last_err = exc
+    raise AIError(f"接口调用失败：{_brief(last_err)}")
 
 
 def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
@@ -116,32 +142,31 @@ def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
     base, key, model = cfg
-    payload = json.dumps({
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "stream": True,
-    }).encode("utf-8")
     headers = {
         "Authorization": "Bearer " + key,
         "Content-Type": "application/json",
         "Accept": "text/event-stream",
     }
 
-    resp = None
-    last_err: BaseException | None = None
-    for use_proxy in (True, False):
-        try:
-            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(base + "/chat/completions", data=payload,
-                                         headers=headers)
-            resp = opener.open(req, timeout=timeout)
-            break
-        except Exception as exc:
-            last_err = exc
-    if resp is None:
-        raise AIError(f"接口调用失败：{_brief(last_err)}")
+    def payload_data(extra: dict) -> bytes:
+        return json.dumps({
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "stream": True,
+            **extra,
+        }).encode("utf-8")
+
+    # DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走
+    # reasoning_content），拖慢首字延迟且白耗 token，用其扩展参数关掉；
+    # 严格按 OpenAI 协议的服务端不认识该参数会回 400，此时自动去掉重试。
+    try:
+        resp = _connect_stream(base, key, headers,
+                               payload_data({"enable_thinking": False}), timeout)
+    except AIError as exc:
+        if "enable_thinking" not in str(exc):
+            raise
+        resp = _connect_stream(base, key, headers, payload_data({}), timeout)
 
     try:
         with resp:

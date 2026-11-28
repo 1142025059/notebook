@@ -18,9 +18,10 @@
 提示词维护在 app/prompts/resume_quiz.md，调整面试口径只需要改那个文件。
 """
 
+import re
 from pathlib import Path
 
-from .llm import AIError, chat_messages, extract_json_object
+from .llm import AIError, chat_messages_stream, extract_json_object
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "resume_quiz.md"
 
@@ -67,7 +68,7 @@ def parse_reply(raw: str) -> dict:
 
     不按协议返回时抛 AIError。say 为空时用题干顶替，保证气泡不空。
     """
-    data = extract_json_object(raw)
+    data = extract_json_object(_strip_think(raw))
     say = str(data.get("say", "")).strip()
     question = str(data.get("question", "")).strip()
     done_raw = data.get("done", False)
@@ -77,6 +78,18 @@ def parse_reply(raw: str) -> dict:
     if not say:
         say = question  # 只有题干没有 say 时，题干就是本轮要说的话
     return {"say": say[:2000], "question": question[:2000], "done": done}
+
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
+
+
+def _strip_think(text: str) -> str:
+    """去掉思考模型偶发混进 content 的 <think> 段落（含未闭合的尾部）。"""
+    text = _THINK_RE.sub("", text)
+    open_idx = text.lower().rfind("<think>")
+    if open_idx != -1:
+        text = text[:open_idx]
+    return text
 
 
 _JSON_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
@@ -128,6 +141,7 @@ class SayExtractor:
         self.raw = ""
         self.emitted = 0
         self.closed = False
+        self._text = ""
 
     def feed(self, chunk: str) -> str:
         if self.closed:
@@ -156,8 +170,45 @@ class SayExtractor:
                 closed = True
                 break
             j += 1
-        text = _decode_json_string_body(self.raw[i:j])
+        self._text = _decode_json_string_body(self.raw[i:j])
         self.closed = closed
-        delta = text[self.emitted:]
-        self.emitted = len(text)
+        delta = self._text[self.emitted:]
+        self.emitted = len(self._text)
         return delta
+
+    def snapshot(self) -> str:
+        """当前已解出的 say 文本（未闭合时为可得部分），降级时用作回复。"""
+        return self._text
+
+
+def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int = 2):
+    """流式完成一轮面试对话（生成器）：yield say 增量文本，return 回复字典。
+
+    模型偶尔会漂移成纯文本回复——整段流里没有 JSON，say 一个字都解不出
+    （界面停在「正在输入」，没有任何增量下发过），此时干净重试一次；仍
+    漂移、或已下发过增量但 JSON 残缺时，把已解出的 say（或原文）降级为
+    本轮回复，保证对话不中断、界面不再弹「没有返回预期 JSON」的错误。
+    """
+    reply = None
+    for attempt in range(1, attempts + 1):
+        extractor = SayExtractor()
+        chunks: list[str] = []
+        streamed = False
+        for delta in chat_messages_stream(messages, cfg):
+            chunks.append(delta)
+            text = extractor.feed(delta)
+            if text:
+                streamed = True
+                yield text
+        raw = "".join(chunks)
+        try:
+            reply = parse_reply(raw)
+            break
+        except AIError:
+            # 只有没下发过任何增量时才能安全重试（界面上没有半截气泡）
+            if streamed or attempt == attempts:
+                break
+    if reply is None:
+        say = (extractor.snapshot() or _strip_think(raw)).strip()
+        reply = {"say": say[:2000], "question": "", "done": False}
+    return reply
