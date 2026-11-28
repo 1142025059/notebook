@@ -689,11 +689,18 @@ def question_detail(request: Request, question_id: int):
         if question is None:
             return redirect("/")
         category = get_category(conn, question["module_id"])
+        # 题目挂了清单就把清单查出来：面包屑里始终有回清单的入口，
+        # 从清单点进来不必依赖浏览器后退，改状态/写回答后也回得去
+        question_set = None
+        if question["set_id"]:
+            question_set = conn.execute(
+                "SELECT id, name FROM question_sets WHERE id = ?", (question["set_id"],)
+            ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
-                answer=answer, review=review,
+                question_set=question_set, answer=answer, review=review,
                 edit_answer=edit == "answer", edit_review=edit == "review",
                 ai_error=request.query_params.get("ai_error", ""),
                 ai_done=request.query_params.get("ai_done", ""))

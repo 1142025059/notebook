@@ -11,6 +11,10 @@
   <a href="/">题库</a>
   <span>/</span>
   <a href="/categories/{{ category.id }}">{{ category.name }}</a>
+  {% if question_set %}
+  <span>/</span>
+  <a href="/lists/{{ question_set.id }}">{{ question_set.name }}</a>
+  {% endif %}
   <span>/</span>
   <span>题目 #{{ question.id }}</span>
 </div>
