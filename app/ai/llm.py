@@ -1,10 +1,12 @@
-"""通用 LLM 调用封装：OpenAI 兼容的 chat/completions 接口。
+"""通用 LLM 调用封装 + AI 能力配置解析。
 
-配置从项目根 .env 读取（KEY=VALUE 行），环境变量同名键优先：
-LLM_BASE_URL（如 https://api.openai.com/v1）、LLM_API_KEY、LLM_MODEL。
-每次调用时读取 .env，改配置不用重启服务。
+配置分三层，逐字段回落（能力行 → 全局默认行 → .env / 环境变量）：
+- ai_configs 表里每个 AI 能力一行独立配置；
+- capability='default' 是全局默认行；
+- .env / 环境变量作为初始兜底（.env.example）。
 
-原则：AI 调用花钱，只在用户显式点击触发（与 reviewer.py 的原则一致）。
+页内叫「AI 配置」：每个 AI 能力在 capabilities.py 登记档案，
+独立配置调用地址 / API Key / 模型，配置不完整时按上述顺序继承。
 """
 
 import hashlib
@@ -14,8 +16,12 @@ import re
 import urllib.request
 from pathlib import Path
 
+from ..db import db
+
 ROOT = Path(__file__).resolve().parent.parent.parent  # app/ai/llm.py → 项目根
 ENV_PATH = ROOT / ".env"
+
+FIELDS = (("base_url", "LLM_BASE_URL"), ("api_key", "LLM_API_KEY"), ("model", "LLM_MODEL"))
 
 
 class AIError(Exception):
@@ -34,91 +40,89 @@ def load_env() -> dict:
     return env
 
 
-def config() -> tuple[str, str, str]:
-    """返回 (base_url, api_key, model)；环境变量优先于 .env 文件。"""
-    env = load_env()
-    base = os.environ.get("LLM_BASE_URL") or env.get("LLM_BASE_URL") or ""
-    key = os.environ.get("LLM_API_KEY") or env.get("LLM_API_KEY") or ""
-    model = os.environ.get("LLM_MODEL") or env.get("LLM_MODEL") or ""
+def get_stored_config(capability: str) -> dict | None:
+    """该能力在数据库里保存的独立配置行（可能不存在）。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT base_url, api_key, model FROM ai_configs WHERE capability = ?",
+            (capability,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"base_url": row["base_url"], "api_key": row["api_key"], "model": row["model"]}
+
+
+def resolve_parts(capability: str = "default") -> tuple[dict, dict]:
+    """返回 (各字段生效值, 各字段来源)。来源 ∈ {'cap','default','env',''}，空表示未配置。"""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT capability, base_url, api_key, model FROM ai_configs WHERE capability IN (?, 'default')",
+            (capability,),
+        ).fetchall()
+    stored = {r["capability"]: r for r in rows}
+    env_vals = load_env()
+
+    values, sources = {}, {}
+    for field, env_key in FIELDS:
+        value, source = "", ""
+        for layer, src in (("cap", stored.get(capability)), ("default", stored.get("default"))):
+            if src is not None and (src[field] or "").strip():
+                value, source = src[field].strip(), layer
+                break
+        if not value:
+            value = (os.environ.get(env_key) or env_vals.get(env_key) or "").strip()
+            if value:
+                source = "env"
+        values[field], sources[field] = value, source
+    return values, sources
+
+
+def resolve_config(capability: str = "default") -> tuple[str, str, str]:
+    """解析某能力的生效配置 (base_url, api_key, model)，不完整抛 AIError。"""
+    values, _ = resolve_parts(capability)
+    base, key, model = values["base_url"], values["api_key"], values["model"]
     if not (base and key and model):
         raise AIError(
-            "尚未配置 AI 模型：请在项目根目录创建 .env（参考 .env.example），"
-            "设置 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL"
+            f"AI 能力「{capability}」的配置不完整（接口地址 / API Key / 模型），请到「AI 配置」页补全"
         )
     return base.rstrip("/"), key, model
+
+
+def fingerprint(base_url: str, api_key: str) -> str:
+    """配置指纹：Base URL 或 Key 变了，浏览器缓存的模型列表就该失效。"""
+    return hashlib.sha1((base_url + "|" + api_key).encode("utf-8")).hexdigest()[:16]
 
 
 def _brief(exc: BaseException, limit: int = 160) -> str:
     return str(exc).strip()[:limit] or type(exc).__name__
 
 
-def current_settings() -> dict:
-    """三项配置的当前值（环境变量优先于 .env），供设置页回显。"""
-    env = load_env()
-
-    def pick(key: str) -> str:
-        return os.environ.get(key) or env.get(key) or ""
-
-    return {
-        "base_url": pick("LLM_BASE_URL"),
-        "api_key": pick("LLM_API_KEY"),
-        "model": pick("LLM_MODEL"),
-    }
-
-
-def save_config(base_url: str, api_key: str, model: str) -> None:
-    """把三项写回 .env，其他行（注释、别的键）原样保留。"""
-    updates = {
-        "LLM_BASE_URL": base_url.rstrip("/"),
-        "LLM_API_KEY": api_key.strip(),
-        "LLM_MODEL": model.strip(),
-    }
-    lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
-    out: list[str] = []
-    seen: set[str] = set()
-    for line in lines:
-        stripped = line.strip()
-        key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else ""
-        if key in updates:
-            out.append(f"{key}={updates[key]}")
-            seen.add(key)
-        else:
-            out.append(line)
-    for key, value in updates.items():
-        if key not in seen:
-            out.append(f"{key}={value}")
-    ENV_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
-
-
-def list_models(timeout: int = 10) -> list[str]:
-    """从接口拉取可用模型列表（GET /models），供设置页下拉选择。"""
-    base, key, _ = config()
+def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int) -> dict:
+    """OpenAI 兼容请求：先按系统代理，失败后直连重试（本机代理经常不在）。"""
+    data = None
+    headers = {"Authorization": "Bearer " + key}
+    if payload is not None:
+        data = payload
+        headers["Content-Type"] = "application/json"
     last_err: BaseException | None = None
     for use_proxy in (True, False):
         try:
             handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
             opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(base + "/models",
-                                         headers={"Authorization": "Bearer " + key})
+            req = urllib.request.Request(base + path, data=data, headers=headers)
             with opener.open(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
-            return [i for i in ids if i]
+                return json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
             last_err = exc
-    raise AIError(f"模型列表获取失败：{_brief(last_err)}")
+    raise AIError(f"接口调用失败：{_brief(last_err)}")
 
 
-def config_fingerprint() -> str:
-    """当前配置的指纹：Base URL 或 Key 变了，浏览器缓存的模型列表就该失效。"""
-    s = current_settings()
-    raw = s["base_url"] + "|" + s["api_key"]
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+def chat(system: str, user: str, cfg: tuple[str, str, str] | None = None, timeout: int = 90) -> str:
+    """发起一次对话，返回 assistant 回复文本。
 
-
-def chat(system: str, user: str, timeout: int = 90) -> str:
-    """发起一次对话，返回 assistant 回复文本。本机代理经常不在，失败后直连重试。"""
-    base, key, model = config()
+    cfg=(base_url, api_key, model) 为某 AI 能力解析出的配置；缺省解析全局默认。
+    """
+    base, key, model = cfg if cfg else resolve_config("default")
     payload = json.dumps({
         "model": model,
         "messages": [
@@ -127,29 +131,21 @@ def chat(system: str, user: str, timeout: int = 90) -> str:
         ],
         "temperature": 0.2,
     }).encode("utf-8")
+    try:
+        body = _request(base, key, "/chat/completions", payload, timeout)
+    except AIError:
+        raise
+    content = body.get("choices", [{}])[0].get("message", {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise AIError("模型返回了空内容")
+    return content
 
-    last_err: BaseException | None = None
-    for use_proxy in (True, False):
-        try:
-            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(
-                base + "/chat/completions",
-                data=payload,
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": "Bearer " + key,
-                },
-            )
-            with opener.open(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-            content = body["choices"][0]["message"]["content"]
-            if not isinstance(content, str) or not content.strip():
-                raise AIError("模型返回了空内容")
-            return content
-        except Exception as exc:
-            last_err = exc
-    raise AIError(f"AI 调用失败：{_brief(last_err)}")
+
+def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
+    """从接口拉取可用模型列表（GET /models），供 AI 配置页下拉选择。"""
+    body = _request(base, key, "/models", None, timeout)
+    ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
+    return [i for i in ids if i]
 
 
 def extract_json_array(text: str) -> list:

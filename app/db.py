@@ -74,6 +74,17 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_module ON knowledge_sources(module_id);
+
+-- AI 能力配置：每个 AI 能力（拆题导入、评审…）独立保存一份接口配置；
+-- capability='default' 是全局默认行。字段为空表示该项回落到下一层
+-- （能力行 → 全局默认行 → .env / 环境变量）。
+CREATE TABLE IF NOT EXISTS ai_configs (
+    capability TEXT PRIMARY KEY,
+    base_url   TEXT NOT NULL DEFAULT '',
+    api_key    TEXT NOT NULL DEFAULT '',
+    model      TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 

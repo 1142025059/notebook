@@ -12,9 +12,9 @@
   <aside class="sidebar">
     <a class="brand" href="/">Notebook</a>
     <nav class="sidenav">
-      <a class="nav-link {% if not request.url.path.startswith('/knowledge') and not request.url.path.startswith('/settings') %}active{% endif %}" href="/">知识问答</a>
+      <a class="nav-link {% if not request.url.path.startswith('/knowledge') and not request.url.path.startswith('/ai-config') %}active{% endif %}" href="/">知识问答</a>
       <a class="nav-link {% if request.url.path.startswith('/knowledge') %}active{% endif %}" href="/knowledge">知识库</a>
-      <a class="nav-link {% if request.url.path.startswith('/settings') %}active{% endif %}" href="/settings">设置</a>
+      <a class="nav-link {% if request.url.path.startswith('/ai-config') %}active{% endif %}" href="/ai-config">AI 配置</a>
     </nav>
   </aside>
 

@@ -14,9 +14,10 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from .ai.llm import config_fingerprint, current_settings, list_models, save_config
+from .ai.capabilities import CAPABILITIES, get_capability
 from .ai.importer import parse_questions
-from .ai.reviewer import AIError, review_answer
+from .ai.llm import AIError, fingerprint, list_models, resolve_config, resolve_parts
+from .ai.reviewer import review_answer
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
     KnowledgeError,
@@ -178,42 +179,114 @@ def markdown_preview(body: PreviewIn):
     return {"html": render_md(body.text)}
 
 
-# ---------- 设置：AI 模型服务的页内配置 ----------
+# ---------- AI 配置：每个 AI 能力独立管理调用配置 ----------
+
+def _ai_config_cards(conn) -> list[dict]:
+    """组装能力卡片：注册表档案 + 已存配置 + 配置来源状态。"""
+    cards = []
+    for cap in CAPABILITIES:
+        row = conn.execute(
+            "SELECT base_url, api_key, model FROM ai_configs WHERE capability = ?",
+            (cap["key"],),
+        ).fetchone()
+        form = {"base_url": row["base_url"] if row else "",
+                "api_key": row["api_key"] if row else "",
+                "model": row["model"] if row else ""}
+        if cap["key"] == "default":
+            status = "全局默认；能力未单独配置的字段回落到这里，再回落到 .env / 环境变量"
+        else:
+            _, sources = resolve_parts(cap["key"])
+            if all(s == "cap" for s in sources.values()):
+                status = "已完全独立配置"
+            elif any(s == "cap" for s in sources.values()):
+                status = "部分字段独立配置，其余继承全局默认或 .env"
+            else:
+                status = "未单独配置，全部继承全局默认或 .env"
+        cards.append({**cap, "form": form, "status": status, "has_row": row is not None})
+    return cards
+
+
+def _ai_config_render(request: Request, saved_note: str = "", error: str = ""):
+    with db() as conn:
+        cards = _ai_config_cards(conn)
+    return page(request, "ai_config.html", cards=cards,
+                saved_note=saved_note, error=error)
+
+
+@app.get("/ai-config")
+def ai_config_page(request: Request):
+    values, _ = resolve_parts("default")
+    fp = fingerprint(values["base_url"], values["api_key"])
+    return _ai_config_render(request, fp=fp)
+
+
+def _ai_config_render(request: Request, saved_note: str = "", error: str = "", fp: str | None = None):
+    with db() as conn:
+        cards = _ai_config_cards(conn)
+    if fp is None:
+        values, _ = resolve_parts("default")
+        fp = fingerprint(values["base_url"], values["api_key"])
+    return page(request, "ai_config.html", cards=cards,
+                saved_note=saved_note, error=error, fp=fp)
+
 
 @app.get("/settings")
-def settings_page(request: Request):
-    """秒开：模型列表由前端缓存/异步加载，页面不等外呼。"""
-    return page(request, "settings.html", values=current_settings(),
-                settings_fp=config_fingerprint(),
-                models_note="模型列表加载中…", error="", saved=False)
+def legacy_settings_url():
+    return RedirectResponse("/ai-config", status_code=307)
 
 
-@app.get("/settings/models")
-def settings_models():
-    """模型列表（GET /models 的服务端转发），供设置页异步填充下拉。"""
+@app.get("/ai-config/models")
+def ai_config_models(capability: str = "default"):
+    """某能力解析后的模型列表（GET /models 转发），供设置页异步填充。"""
     try:
-        models = list_models()
-        return {"ok": True, "models": models, "fp": config_fingerprint(),
-                "note": f"已从接口获取 {len(models)} 个可用模型，可在下方输入框下拉选择"}
+        base, key, _ = resolve_config(capability)
+        models = list_models(base, key)
+        return {"ok": True, "models": models, "fp": fingerprint(base, key),
+                "note": f"已按「{capability}」的生效配置获取 {len(models)} 个可用模型"}
     except AIError as exc:
         return {"ok": False, "models": [], "fp": "", "note": str(exc)}
 
 
-@app.post("/settings")
-async def settings_save(request: Request):
+@app.post("/ai-config/{capability}")
+async def ai_config_save(capability: str, request: Request):
+    cap = get_capability(capability)
+    if cap is None:
+        return redirect("/ai-config")
     form = await request.form()
-    base = (form.get("base_url") or "").strip().rstrip("/")
+    base = (form.get("base_url") or "").strip()
     key = (form.get("api_key") or "").strip()
     model = (form.get("model") or "").strip()
-    values = {"base_url": base, "api_key": key, "model": model}
-    if not (base and key and model):
-        return page(request, "settings.html", values=values,
-                    models_note="三项都需要填写才能调用 AI",
-                    error="接口地址、API Key、模型三项都要填写", saved=False)
-    save_config(base, key, model)
-    return page(request, "settings.html", values=current_settings(),
-                models_note=f"已保存并生效，当前模型 {model}；模型列表加载中…",
-                error="", saved=True)
+    if "://" in key:
+        return _ai_config_render(request,
+                                 error="API Key 里粘贴的内容带 ://，像是把接口地址贴到了 Key 框里，检查一下两个框")
+    with db() as conn:
+        if not (base or key or model):
+            conn.execute("DELETE FROM ai_configs WHERE capability = ?", (capability,))
+            saved_note = f"已清除「{cap['name']}」的独立配置，回落到全局默认或 .env"
+        else:
+            conn.execute(
+                "INSERT INTO ai_configs (capability, base_url, api_key, model, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(capability) DO UPDATE SET base_url = excluded.base_url, "
+                "api_key = excluded.api_key, model = excluded.model, updated_at = excluded.updated_at",
+                (capability, base, key, model, now()),
+            )
+        try:
+            resolve_config(capability)
+            saved_note = f"已保存并生效：「{cap['name']}」配置完整，可以使用"
+        except AIError:
+            saved_note = "已保存；该能力配置仍不完整，缺少的字段继承全局默认或 .env"
+    return _ai_config_render(request, saved_note=saved_note)
+
+
+@app.post("/ai-config/{capability}/clear")
+def ai_config_clear(request: Request, capability: str):
+    cap = get_capability(capability)
+    if cap is None or capability == "default":
+        return redirect("/ai-config")
+    with db() as conn:
+        conn.execute("DELETE FROM ai_configs WHERE capability = ?", (capability,))
+    return _ai_config_render(request, saved_note=f"已清除「{cap['name']}」的独立配置，回落到全局默认或 .env")
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
@@ -444,7 +517,8 @@ async def question_ai_import(request: Request):
         return redirect("/")
 
     try:
-        rows = parse_questions(text, [(c["id"], c["name"]) for c in categories])
+        cfg = resolve_config("importer")
+        rows = parse_questions(text, [(c["id"], c["name"]) for c in categories], cfg=cfg)
     except AIError as exc:
         return page(request, "question_ai_import.html", error=str(exc), text=text)
 

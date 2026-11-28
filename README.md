@@ -79,12 +79,14 @@ data/notebook.db     本地数据库（不入库）
 
 ## AI 接入方式
 
-LLM 客户端在 `app/ai/llm.py`：OpenAI 兼容的 chat/completions 接口，配置在侧边栏「**设置**」页修改（写入项目根 `.env`：`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，环境变量同名键优先，保存即生效不用重启；也可直接改 `.env`，模板见 `.env.example`）。设置页会从接口 `/models` 拉取可用模型列表供下拉选择。AI 调用只在用户显式点击时触发，不碰任何按钮就不会产生费用。
+每个 AI 能力在侧边栏「**AI 配置**」页独立管理调用配置（地址 / API Key / 模型），保存进 SQLite 的 `ai_configs` 表，立即生效不用重启。能力在 `app/ai/capabilities.py` 注册（含形态标注：LLM 调用 / 工作流 / 智能体），新增能力加一项注册 + `app/ai/` 下实现对应模块即可。
 
-已接入的 AI 功能：
+配置分三层逐字段回落：**能力独立配置 → 全局默认 → .env / 环境变量**（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，模板见 `.env.example`）。设置页会从接口 `/models` 拉取可用模型列表供下拉选择（浏览器缓存 24 小时，可强制刷新）。AI 调用只在用户显式点击时触发。
 
-- **AI 一键导入**（首页「AI 导入」按钮）：粘贴面经/笔记文本 → LLM 拆成一道道题目并从现有分类中挑归属（`app/ai/importer.py`，提示词在 `app/prompts/importer.md`）→ 进入批量创建页人工微调 → 批量入库。
-- **AI 填入评审**：入口 `POST /answers/{id}/review`，尚未接入模型；实现 `app/ai/reviewer.py` 的 `review_answer()` 即可，提示词在 `app/prompts/reviewer.md`。
+已接入的 AI 能力：
+
+- **AI 导入拆题**（首页「AI 导入」按钮，LLM 调用）：粘贴面经/笔记文本 → 拆成独立题目并挑分类（`app/ai/importer.py`，提示词 `app/prompts/importer.md`）→ 批量创建页人工微调后入库。
+- **AI 评审填入**（LLM 调用）：尚未接入模型；实现 `app/ai/reviewer.py` 的 `review_answer()` 即可，提示词 `app/prompts/reviewer.md`。
 
 ## 当前进度
 

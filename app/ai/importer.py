@@ -18,19 +18,20 @@ def load_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
-def parse_questions(text: str, categories: list[tuple[int, str]]) -> list[dict]:
+def parse_questions(text: str, categories: list[tuple[int, str]],
+                    cfg: tuple[str, str, str] | None = None) -> list[dict]:
     """调用 LLM 拆题，返回 [{"category_id": 现有分类id, "title": 题干}, ...]。
 
     categories 是 [(分类id, 分类名), ...]；分类只映射到现有分类（LLM 从
     分类列表里挑），挑不准时归到第一个分类，由人工在批量创建页调整。
-    解析不出题目抛 AIError。
+    cfg 是「AI 导入拆题」能力解析出的 LLM 配置；解析不出题目抛 AIError。
     """
     system = load_prompt()
     user = (
         "现有分类列表：" + json.dumps([name for _, name in categories], ensure_ascii=False)
         + "\n\n待整理文本：\n" + text
     )
-    raw = chat(system, user)
+    raw = chat(system, user, cfg=cfg)
     items = extract_json_array(raw)[:MAX_QUESTIONS]
 
     by_name = {name: cid for cid, name in categories}
