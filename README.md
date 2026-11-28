@@ -79,7 +79,7 @@ data/notebook.db     本地数据库（不入库）
 
 ## AI 接入方式
 
-LLM 客户端在 `app/ai/llm.py`：OpenAI 兼容的 chat/completions 接口，配置从项目根 `.env` 读取（`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，环境变量同名键优先，改配置不用重启；模板见 `.env.example`）。AI 调用只在用户显式点击时触发，不碰任何按钮就不会产生费用。
+LLM 客户端在 `app/ai/llm.py`：OpenAI 兼容的 chat/completions 接口，配置在侧边栏「**设置**」页修改（写入项目根 `.env`：`LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`，环境变量同名键优先，保存即生效不用重启；也可直接改 `.env`，模板见 `.env.example`）。设置页会从接口 `/models` 拉取可用模型列表供下拉选择。AI 调用只在用户显式点击时触发，不碰任何按钮就不会产生费用。
 
 已接入的 AI 功能：
 

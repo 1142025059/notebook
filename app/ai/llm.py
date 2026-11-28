@@ -51,6 +51,63 @@ def _brief(exc: BaseException, limit: int = 160) -> str:
     return str(exc).strip()[:limit] or type(exc).__name__
 
 
+def current_settings() -> dict:
+    """三项配置的当前值（环境变量优先于 .env），供设置页回显。"""
+    env = load_env()
+
+    def pick(key: str) -> str:
+        return os.environ.get(key) or env.get(key) or ""
+
+    return {
+        "base_url": pick("LLM_BASE_URL"),
+        "api_key": pick("LLM_API_KEY"),
+        "model": pick("LLM_MODEL"),
+    }
+
+
+def save_config(base_url: str, api_key: str, model: str) -> None:
+    """把三项写回 .env，其他行（注释、别的键）原样保留。"""
+    updates = {
+        "LLM_BASE_URL": base_url.rstrip("/"),
+        "LLM_API_KEY": api_key.strip(),
+        "LLM_MODEL": model.strip(),
+    }
+    lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
+    out: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        stripped = line.strip()
+        key = stripped.split("=", 1)[0].strip() if "=" in stripped and not stripped.startswith("#") else ""
+        if key in updates:
+            out.append(f"{key}={updates[key]}")
+            seen.add(key)
+        else:
+            out.append(line)
+    for key, value in updates.items():
+        if key not in seen:
+            out.append(f"{key}={value}")
+    ENV_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def list_models(timeout: int = 10) -> list[str]:
+    """从接口拉取可用模型列表（GET /models），供设置页下拉选择。"""
+    base, key, _ = config()
+    last_err: BaseException | None = None
+    for use_proxy in (True, False):
+        try:
+            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
+            opener = urllib.request.build_opener(*handlers)
+            req = urllib.request.Request(base + "/models",
+                                         headers={"Authorization": "Bearer " + key})
+            with opener.open(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+            ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
+            return [i for i in ids if i]
+        except Exception as exc:
+            last_err = exc
+    raise AIError(f"模型列表获取失败：{_brief(last_err)}")
+
+
 def chat(system: str, user: str, timeout: int = 90) -> str:
     """发起一次对话，返回 assistant 回复文本。本机代理经常不在，失败后直连重试。"""
     base, key, model = config()

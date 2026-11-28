@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}设置 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>设置</h1>
+    <p class="muted">配置 AI 功能使用的模型服务，保存后立即生效，不用重启。</p>
+  </div>
+  <a class="btn" href="/">返回</a>
+</div>
+
+{% if saved %}<div class="flash">设置已保存，AI 功能已切换到新配置。</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+<p class="muted">{{ models_note }}</p>
+
+<form class="stack narrow" method="post" action="/settings">
+  <label>接口地址（Base URL）
+    <input type="text" name="base_url" value="{{ values.base_url }}"
+           placeholder="https://maas.qianwenaiapi.com/compatible-mode/v1" required>
+  </label>
+  <label>API Key
+    <div class="kinput-row">
+      <input type="password" name="api_key" id="api-key" value="{{ values.api_key }}" autocomplete="off" required>
+      <button type="button" class="btn" id="key-toggle">显示</button>
+    </div>
+  </label>
+  <label>模型
+    <input type="text" name="model" value="{{ values.model }}" list="model-list" required placeholder="如 qwen-flash">
+    <datalist id="model-list">
+      {% for m in models %}<option value="{{ m }}"></option>{% endfor %}
+    </datalist>
+  </label>
+  <p class="muted">模型可在输入框下拉选择（来自接口 /models），也可以直接手输。日常拆题用 qwen-flash、qwen3.8-flash 这类 flash 档位就够了，plus / max 档贵很多。</p>
+  <div class="form-actions">
+    <a class="btn" href="/">返回</a>
+    <button class="btn primary" type="submit">保存设置</button>
+  </div>
+</form>
+
+<script>
+(function () {
+  var key = document.getElementById('api-key');
+  var toggle = document.getElementById('key-toggle');
+  toggle.addEventListener('click', function () {
+    var show = key.type === 'password';
+    key.type = show ? 'text' : 'password';
+    toggle.textContent = show ? '隐藏' : '显示';
+  });
+})();
+</script>
+{% endblock %}

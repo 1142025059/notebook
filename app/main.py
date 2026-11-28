@@ -14,6 +14,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from .ai.llm import current_settings, list_models, save_config
 from .ai.importer import parse_questions
 from .ai.reviewer import AIError, review_answer
 from .db import backup_to, db, init_db, now, ROOT
@@ -175,6 +176,45 @@ class PreviewIn(BaseModel):
 def markdown_preview(body: PreviewIn):
     """编辑器预览：用和最终展示完全相同的渲染引擎出 HTML，所见即所得。"""
     return {"html": render_md(body.text)}
+
+
+# ---------- 设置：AI 模型服务的页内配置 ----------
+
+@app.get("/settings")
+def settings_page(request: Request):
+    values = current_settings()
+    models, note = [], ""
+    if values["base_url"] and values["api_key"]:
+        try:
+            models = list_models()
+            note = f"已从接口获取 {len(models)} 个可用模型，可在下方输入框下拉选择"
+        except AIError as exc:
+            note = f"模型列表获取失败，可手动输入模型名：{exc}"
+    else:
+        note = "尚未配置接口地址或 API Key，可先手动输入模型名"
+    return page(request, "settings.html", values=values, models=models,
+                models_note=note, error="", saved=False)
+
+
+@app.post("/settings")
+async def settings_save(request: Request):
+    form = await request.form()
+    base = (form.get("base_url") or "").strip().rstrip("/")
+    key = (form.get("api_key") or "").strip()
+    model = (form.get("model") or "").strip()
+    values = {"base_url": base, "api_key": key, "model": model}
+    if not (base and key and model):
+        return page(request, "settings.html", values=values, models=[],
+                    models_note="三项都需要填写才能调用 AI", error="接口地址、API Key、模型三项都要填写",
+                    saved=False)
+    save_config(base, key, model)
+    try:
+        models = list_models()
+        note = f"已保存并生效，当前模型 {model}；接口共有 {len(models)} 个可用模型"
+    except AIError as exc:
+        note = f"已保存并生效，但模型列表获取失败（接口可能不支持 /models，可手动输模型名）：{exc}"
+    return page(request, "settings.html", values=current_settings(), models=models,
+                models_note=note, error="", saved=True)
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
