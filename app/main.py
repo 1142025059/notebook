@@ -197,6 +197,14 @@ def markdown_preview(body: PreviewIn):
 
 # ---------- AI 配置：能力小卡片列表 + 点进去的能力配置详情页 ----------
 
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
+
+
+def capability_prompt_path(capability: str) -> Path:
+    """某能力的系统提示词文件：prompts/{capability}.md，不存在说明该能力没有提示词。"""
+    return PROMPTS_DIR / f"{capability}.md"
+
+
 @app.get("/ai-config")
 def ai_config_page(request: Request):
     """能力列表：每个能力一张小卡片（标题 + 简短介绍），点进去做实际配置。"""
@@ -214,10 +222,14 @@ def _render_ai_config_detail(request: Request, capability: str,
     stored = get_stored_config(capability) or {"base_url": "", "api_key": "", "model": ""}
     # 模型列表缓存指纹绑定地址 + Key，两者已填时才传给前端做缓存复用
     has_base_key = bool(stored["base_url"].strip() and stored["api_key"].strip())
+    # 各能力的系统提示词落在 prompts/{capability}.md，页面上展示并可直接编辑
+    prompt_path = capability_prompt_path(capability)
+    prompt_text = prompt_path.read_text(encoding="utf-8") if prompt_path.exists() else ""
     return page(
         request, "ai_config_detail.html",
         cap=cap, form=stored, configured=is_configured(stored),
         fp=fingerprint(stored["base_url"], stored["api_key"]) if has_base_key else "",
+        prompt_text=prompt_text,
         saved_note=saved_note, error=error,
     )
 
@@ -293,6 +305,31 @@ def ai_config_clear(request: Request, capability: str):
     return _render_ai_config_detail(
         request, capability,
         saved_note=f"已清除「{cap['name']}」的配置，该能力在重新配置前不可用",
+    )
+
+
+@app.post("/ai-config/{capability}/prompt")
+async def ai_prompt_save(capability: str, request: Request):
+    """保存能力提示词：写回 prompts/{capability}.md，下一次调用立即生效。
+
+    文件随代码进 git，改坏了可以还原；只允许编辑已存在的提示词文件，
+    不会凭 key 新建任意路径。
+    """
+    if get_capability(capability) is None:
+        return redirect("/ai-config")
+    prompt_path = capability_prompt_path(capability)
+    if not prompt_path.exists():
+        return redirect("/ai-config")
+    form = await request.form()
+    content = (form.get("content") or "").replace("\r\n", "\n").strip()
+    if not content:
+        return _render_ai_config_detail(request, capability, error="提示词不能为空")
+    if len(content) > 50_000:
+        return _render_ai_config_detail(request, capability, error="提示词超过 5 万字符上限，精简一下再保存")
+    prompt_path.write_text(content + "\n", encoding="utf-8")
+    return _render_ai_config_detail(
+        request, capability,
+        saved_note="提示词已保存，下一次调用立即生效；改坏了可以用 git 还原这个文件",
     )
 
 
@@ -1104,8 +1141,9 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             return
 
         try:
-            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
-            gen = stream_turn(messages, cfg)
+            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）；
+            # 面试出题调高采样温度，让开场切入点和提问路线每次都不一样
+            gen = stream_turn(messages, cfg, temperature=0.8)
             while True:
                 try:
                     text = next(gen)

@@ -181,8 +181,9 @@ class SayExtractor:
         return self._text
 
 
-def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int = 2):
-    """流式完成一轮面试对话（生成器）：yield say 增量文本，return 回复字典。
+def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int = 2,
+                temperature: float = 0.2):
+    """流式完成一轮对话（生成器）：yield say 增量文本，return 回复字典。
 
     模型偶尔会漂移成纯文本回复——整段流里没有 JSON，say 一个字都解不出
     （界面停在「正在输入」，没有任何增量下发过），此时干净重试一次；仍
@@ -191,13 +192,16 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
 
     返回字典带 drifted 标记：True 表示本轮协议漂移走了降级路径（question
     大概率丢失），调用方可据此用用户原话兜底提取题目草稿。
+
+    temperature 由调用方按能力给：面试出题要提问路线多样化，调高采样
+    温度；问答类保持低温求稳。
     """
     reply = None
     for attempt in range(1, attempts + 1):
         extractor = SayExtractor()
         chunks: list[str] = []
         streamed = False
-        for delta in chat_messages_stream(messages, cfg):
+        for delta in chat_messages_stream(messages, cfg, temperature=temperature):
             chunks.append(delta)
             text = extractor.feed(delta)
             if text:

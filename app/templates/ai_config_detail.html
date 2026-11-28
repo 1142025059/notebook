@@ -58,6 +58,20 @@
   <p class="muted" id="models-note">模型列表加载中…</p>
 </div>
 
+{# 提示词：该能力的系统提示词，展示 + 在线编辑，写回 prompts/{key}.md 后下次调用即生效 #}
+{% if prompt_text %}
+<div class="card aicap">
+  <h2 class="section-title">提示词</h2>
+  <p class="muted">这个能力的系统提示词，维护在 <code>app/prompts/{{ cap.key }}.md</code>。保存即写入该文件（文件随代码进 git，改坏了可还原），下一次调用立即生效。</p>
+  <form method="post" action="/ai-config/{{ cap.key }}/prompt">
+    <textarea name="content" rows="18" spellcheck="false">{{ prompt_text }}</textarea>
+    <div class="aicap-actions">
+      <button class="btn primary small" type="submit">保存提示词</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
 <datalist id="model-list"></datalist>
 
 <div class="mpick" id="mpick" hidden>
