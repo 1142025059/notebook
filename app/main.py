@@ -122,6 +122,7 @@ def load_categories(conn) -> list:
     return conn.execute(
         """
         SELECT m.*, COUNT(q.id) AS total,
+               SUM(CASE WHEN q.status = 'normal' THEN 1 ELSE 0 END) AS normal,
                SUM(CASE WHEN q.status = 'mastered' THEN 1 ELSE 0 END) AS mastered,
                SUM(CASE WHEN q.status = 'wrong' THEN 1 ELSE 0 END) AS wrong
         FROM modules m

@@ -26,6 +26,7 @@
       <div class="cat-bottom">
         <div class="cat-count">{{ c.total }} 题</div>
         <div class="cat-flags">
+          <span>待解决 {{ c.normal or 0 }}</span>
           <span>已掌握 {{ c.mastered or 0 }}</span>
           <span>错题 {{ c.wrong or 0 }}</span>
         </div>
