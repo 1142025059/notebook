@@ -291,6 +291,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .qlist .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
 .qlist .empty p { margin: 0; }
 .set-hint { margin: 12px 0 0; font-size: 13px; }
+.set-del { display: flex; align-items: center; gap: 10px; }
+.set-del label { display: flex; align-items: center; gap: 5px; font-size: 13px; }
+.set-del label input { margin-top: 0; }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; }
 .breadcrumb { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap; }

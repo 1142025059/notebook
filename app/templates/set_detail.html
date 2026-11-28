@@ -14,8 +14,11 @@
     <p class="muted">{{ total }} 道题 · 已掌握 {{ counts.get('mastered', 0) }} · 错题 {{ counts.get('wrong', 0) }}</p>
   </div>
   <div class="head-actions">
-    <form method="post" action="/lists/{{ current.id }}/delete"
-          onsubmit="return confirm('删除清单「{{ current.name }}」？只解除关联，清单下的题目本身会保留。')">
+    <form class="set-del" method="post" action="/lists/{{ current.id }}/delete"
+          onsubmit="return confirm(this.cascade.checked
+            ? '删除清单「{{ current.name }}」及其下的 {{ total }} 道题？题目连同回答和评审一并删除，不可恢复。'
+            : '删除清单「{{ current.name }}」？只解除关联，清单下的 {{ total }} 道题会保留。')">
+      <label><input type="checkbox" name="cascade" value="1"> 连同删除题目</label>
       <button class="btn danger" type="submit">删除清单</button>
     </form>
     <a class="btn" href="/lists">返回</a>

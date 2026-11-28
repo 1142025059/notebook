@@ -405,11 +405,14 @@ def set_detail_page(request: Request, set_id: int):
 
 
 @app.post("/lists/{set_id}/delete")
-def set_delete(set_id: int):
-    """删除清单只解除关联（FK ON DELETE SET NULL），题目本身保留。"""
+def set_delete(set_id: int, cascade: str = Form("")):
+    """删除清单。默认只解除关联（FK ON DELETE SET NULL），题目保留；
+    勾选级联时先把清单下的题目删掉（回答/评审随 FK 级联删除）。"""
     with db() as conn:
         if conn.execute("SELECT id FROM question_sets WHERE id = ?", (set_id,)).fetchone() is None:
             return redirect("/lists")
+        if cascade:
+            conn.execute("DELETE FROM questions WHERE set_id = ?", (set_id,))
         conn.execute("DELETE FROM question_sets WHERE id = ?", (set_id,))
     return redirect("/lists")
 
