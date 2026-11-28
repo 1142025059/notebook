@@ -25,10 +25,9 @@
   </div>
 </div>
 
-{# 状态筛选：tab 上的计数始终是整个清单的口径，默认「全部」 #}
+{# 状态筛选：与分类页一致，默认展示待解决，tab 计数始终是整个清单的口径 #}
 <div class="filters">
   <div class="tabs">
-    <a class="tab {% if not status %}active{% endif %}" href="{{ tab_urls[''] }}">全部 <b>{{ total }}</b></a>
     {% for key, label in status_labels.items() %}
     <a class="tab {% if status == key %}active{% endif %}" href="{{ tab_urls[key] }}">{{ label }} <b>{{ counts.get(key, 0) }}</b></a>
     {% endfor %}
@@ -55,7 +54,7 @@
   </li>
   {% else %}
   <li class="empty">
-    <p>{% if status %}清单下没有这个状态的题目。{% else %}清单下没有题目（题目可能已被删除）。{% endif %}</p>
+    <p>清单下没有这个状态的题目。</p>
   </li>
   {% endfor %}
 </ul>
