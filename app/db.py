@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS resume_questions (
 CREATE INDEX IF NOT EXISTS idx_resume_questions_resume ON resume_questions(resume_id);
 
 -- 简历面试对话：每份简历一场对话，消息按顺序整体作为上下文发给模型。
--- role: assistant(面试官，含写死的开场招呼语) / user(候选人)。
+-- 对话由候选人开场：role 以 user 打头，assistant / user 严格交替。
 CREATE TABLE IF NOT EXISTS resume_chat_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     resume_id  INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
 );
 
 -- 知识问答对话消息：每场会话一条对话线，消息按顺序整体作为上下文发给模型。
--- role: assistant(AI 回答，含写死的开场招呼语) / user(用户提问)。
+-- 对话由用户开场：role 以 user 打头，assistant(AI 回答) / user(用户提问) 严格交替。
 CREATE TABLE IF NOT EXISTS qa_chat_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
@@ -235,6 +235,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_question_sets(conn)
     _migrate_drop_default_config(conn)
     _migrate_qa_sessions_resume(conn)
+    _migrate_drop_greetings(conn)
 
 
 def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
@@ -243,6 +244,37 @@ def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
     if cols and "resume_id" not in cols:
         conn.execute(
             "ALTER TABLE qa_sessions ADD COLUMN resume_id INTEGER REFERENCES resumes(id) ON DELETE CASCADE"
+        )
+
+
+def _migrate_drop_greetings(conn: sqlite3.Connection) -> None:
+    """开场招呼语已下线（对话由用户开场）：清掉历史对话开头落库的招呼语。
+
+    招呼语当年写死在每场对话的最开头（role=assistant）。按原文精确匹配、
+    且必须是该对话第一条消息才删，正常消息不会命中。原文从旧版
+    resume_quiz.GREETING / qa_chat.GREETING / qa_chat.ASK_GREETING 抄来。
+    """
+    greetings = (
+        "你好，我是今天负责你这场面试的面试官，已经仔细看过你的简历。"
+        "接下来我会围绕简历里的经历、项目和技术点逐个提问，一次只问一个问题，"
+        "考察真实的理解深度——回答尽量像真实面试一样，答不上来也可以直接说「跳过」。"
+        "准备好了就回复「好的」，我们开始。",
+        "你好，我是这个会话里的答题助手，概念、原理、对比、实践都可以直接问，"
+        "我会尽量把问题讲透。你提出的每个问题都会自动整理成题干，沉淀到本会话"
+        "下方的「问题草稿」里，觉得有价值就可以编辑后加入题库复习。"
+        "现在就问第一个问题吧。",
+        "你好，我已经仔细读过这份简历。你可以针对简历里的任何经历、项目、技术点"
+        "向我提问——深挖原理、预演可能的追问、检查表述都可以；讨论中出现的值得"
+        "复习的知识性问题，我会整理成题干存到简历页的「面试题草稿」。直接问吧。",
+    )
+    marks = ", ".join("?" for _ in greetings)
+    for table, group_col in (("resume_chat_messages", "resume_id"),
+                             ("qa_chat_messages", "session_id")):
+        conn.execute(
+            f"DELETE FROM {table} WHERE role = 'assistant' AND content IN ({marks}) "
+            f"AND id = (SELECT MIN(id) FROM {table} AS first "
+            f"WHERE first.{group_col} = {table}.{group_col})",
+            greetings,
         )
 
 

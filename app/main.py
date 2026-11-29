@@ -24,12 +24,8 @@ from .ai.llm import (
     list_models,
     resolve_config,
 )
-from .ai.resume_quiz import GREETING, MAX_USER_CHARS, build_messages, stream_turn
-from .ai.qa_chat import (
-    ASK_GREETING as QA_ASK_GREETING,
-    GREETING as QA_GREETING,
-    build_messages as build_qa_messages,
-)
+from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
+from .ai.qa_chat import build_messages as build_qa_messages
 from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -917,20 +913,6 @@ def get_resume_chat(conn, resume_id: int) -> list:
     ).fetchall()
 
 
-def _ensure_greeting(conn, resume_id: int) -> None:
-    """对话为空时落库写死的开场招呼语（面试官的第一条消息）。"""
-    count = conn.execute(
-        "SELECT COUNT(*) AS c FROM resume_chat_messages WHERE resume_id = ?",
-        (resume_id,),
-    ).fetchone()["c"]
-    if count == 0:
-        conn.execute(
-            "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
-            "VALUES (?, 'assistant', ?, ?)",
-            (resume_id, GREETING, now()),
-        )
-
-
 def _run_resume_extraction(conn, resume_id: int) -> None:
     """解析简历文本写回该行。失败只记录 status/error，原始件保留，可重新解析。"""
     row = conn.execute("SELECT * FROM resumes WHERE id = ?", (resume_id,)).fetchone()
@@ -1080,12 +1062,11 @@ def resume_refresh(resume_id: int):
 
 @app.get("/resumes/{resume_id}/quiz")
 def resume_quiz_page(request: Request, resume_id: int):
-    """AI 面试对话窗口：写死招呼语开场，多轮逐题提问，题目自动存为草稿。"""
+    """AI 面试对话窗口：候选人主动开场，面试官逐题提问，题目自动存为草稿。"""
     with db() as conn:
         current = get_resume(conn, resume_id)
         if current is None:
             return redirect("/resumes")
-        _ensure_greeting(conn, resume_id)
         messages = get_resume_chat(conn, resume_id)
     return page(request, "resume_quiz.html", current=current, messages=messages)
 
@@ -1196,19 +1177,18 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
 
 @app.post("/resumes/{resume_id}/quiz/reset")
 def resume_quiz_reset(resume_id: int):
-    """重新开始：清空对话并重新落招呼语；已问出的题目草稿保留。"""
+    """重新开始：清空对话，由候选人重新开场；已问出的题目草稿保留。"""
     with db() as conn:
         if get_resume(conn, resume_id) is None:
             return redirect("/resumes")
         conn.execute("DELETE FROM resume_chat_messages WHERE resume_id = ?", (resume_id,))
-        _ensure_greeting(conn, resume_id)
     return redirect(f"/resumes/{resume_id}/quiz")
 
 
 # ---------- 简历询问 AI：复用知识问答的能力，以简历为上下文 ----------
 
 def _get_or_create_resume_ask_session(conn, resume) -> int:
-    """每份简历一个「询问 AI」会话，不存在则创建（含开场招呼语）。"""
+    """每份简历一个「询问 AI」会话，不存在则创建（空会话，由用户开场）。"""
     row = conn.execute(
         "SELECT id FROM qa_sessions WHERE resume_id = ?", (resume["id"],)
     ).fetchone()
@@ -1219,7 +1199,6 @@ def _get_or_create_resume_ask_session(conn, resume) -> int:
         "INSERT INTO qa_sessions (resume_id, name, created_at, updated_at) VALUES (?, ?, ?, ?)",
         (resume["id"], resume["name"], ts, ts),
     )
-    _ensure_qa_greeting(conn, cur.lastrowid, QA_ASK_GREETING)
     return cur.lastrowid
 
 
@@ -1332,7 +1311,7 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
 
 @app.post("/resumes/{resume_id}/ask/reset")
 def resume_ask_reset(resume_id: int):
-    """重新开始：清空对话并重新落招呼语；已沉淀的题目草稿保留。"""
+    """重新开始：清空对话，由用户重新开场；已沉淀的题目草稿保留。"""
     with db() as conn:
         if get_resume(conn, resume_id) is None:
             return redirect("/resumes")
@@ -1341,7 +1320,6 @@ def resume_ask_reset(resume_id: int):
         ).fetchone()
         if row:
             conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (row["id"],))
-            _ensure_qa_greeting(conn, row["id"], QA_ASK_GREETING)
     return redirect(f"/resumes/{resume_id}/ask")
 
 
@@ -1440,19 +1418,6 @@ def _fallback_draft_title(content: str, reply: dict) -> str:
     return ""
 
 
-def _ensure_qa_greeting(conn, session_id: int, greeting: str = QA_GREETING) -> None:
-    """对话为空时落库写死的开场招呼语（AI 的第一条消息）。"""
-    if conn.execute(
-        "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-        (session_id,),
-    ).fetchone()["c"] == 0:
-        conn.execute(
-            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
-            "VALUES (?, 'assistant', ?, ?)",
-            (session_id, greeting, now()),
-        )
-
-
 @app.get("/qa")
 def qa_list_page(request: Request):
     with db() as conn:
@@ -1476,7 +1441,6 @@ def qa_create(name: str = Form("")):
             (name, ts, ts),
         )
         session_id = cur.lastrowid
-        _ensure_qa_greeting(conn, session_id)
     return redirect(f"/qa/{session_id}")
 
 
@@ -1488,7 +1452,6 @@ def render_qa_session(request: Request, session_id: int):
         if current["resume_id"]:
             # 简历下的「询问 AI」会话从简历页进入，不混进知识问答列表
             return redirect(f"/resumes/{current['resume_id']}/ask")
-        _ensure_qa_greeting(conn, session_id)
         messages = get_qa_chat(conn, session_id)
         questions = conn.execute(
             "SELECT * FROM qa_questions WHERE session_id = ? ORDER BY id",
@@ -1607,12 +1570,11 @@ def qa_send(session_id: int, body: QuizSendIn):
 
 @app.post("/qa/{session_id}/reset")
 def qa_reset(session_id: int):
-    """重新开始：清空对话并重新落招呼语；已沉淀的问题草稿保留。"""
+    """重新开始：清空对话，由用户重新开场；已沉淀的问题草稿保留。"""
     with db() as conn:
         if get_qa_session(conn, session_id) is None:
             return redirect("/qa")
         conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (session_id,))
-        _ensure_qa_greeting(conn, session_id)
     return redirect(f"/qa/{session_id}")
 
 

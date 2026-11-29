@@ -1,10 +1,10 @@
 """简历 AI 面试官：以多轮聊天的方式逐题提问（简历 AI 出题）。
 
-交互：进入对话页先落库一条固定招呼语（GREETING，写死、不过模型）；
-候选人每发一条消息，服务端把「面试官提示词 + 简历全文 + 全部历史消息」
-整体发给模型，以 SSE 流式回传：say 字段的内容经 SayExtractor 增量解出
-逐段下发，流结束后按约定 JSON 解析出题目（question）存为该简历下的
-草稿，沿用简历页的编辑 / 删除 / 加入题库流。
+交互：对话由候选人主动开场（没有预置的招呼语消息，序列以 user 开头、
+严格 user/assistant 交替）；候选人每发一条消息，服务端把「面试官提示词
++ 简历全文 + 全部历史消息」整体发给模型，以 SSE 流式回传：say 字段的内
+容经 SayExtractor 增量解出逐段下发，流结束后按约定 JSON 解析出题目
+（question）存为该简历下的草稿，沿用简历页的编辑 / 删除 / 加入题库流。
 
 上下文策略：对话 API 无状态，每轮用 system(提示词+简历全文) + 数据库里
 的全部历史消息重建完整上下文——简历是稳定的锚，本地单用户一场对话几十
@@ -28,38 +28,29 @@ PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "resume_quiz.
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
 MAX_USER_CHARS = 4000       # 单条候选人消息长度上限
 
-# 进入对话页时固定落库的开场招呼语（写死，不经过模型）
-GREETING = (
-    "你好，我是今天负责你这场面试的面试官，已经仔细看过你的简历。"
-    "接下来我会围绕简历里的经历、项目和技术点逐个提问，一次只问一个问题，"
-    "考察真实的理解深度——回答尽量像真实面试一样，答不上来也可以直接说「跳过」。"
-    "准备好了就回复「好的」，我们开始。"
-)
-
 
 def load_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
 def build_messages(resume_text: str, history: list[dict]) -> list[dict]:
-    """重建完整上下文：system(提示词 + 简历全文) + 历史消息（含招呼语）。
+    """重建完整上下文：system(提示词 + 简历全文) + 历史消息。
 
-    history 是 [{role, content}, ...]，按时间序、不含 system；超出总长
-    上限时保住第一条（招呼语），从最新往回收其余消息。
+    history 是 [{role, content}, ...]，按时间序、不含 system、user 开头；
+    超出总长上限时从最新往回收，放得下才保留。
     """
     system = load_prompt() + "\n\n## 简历全文\n\n" + resume_text
     if sum(len(m["content"]) for m in history) <= MAX_HISTORY_CHARS:
         kept = list(history)
     else:
-        kept = [history[0]] if history else []
-        budget = MAX_HISTORY_CHARS - sum(len(m["content"]) for m in kept)
+        budget = MAX_HISTORY_CHARS
         tail: list[dict] = []
-        for msg in reversed(history[1:]):
+        for msg in reversed(history):
             if len(msg["content"]) > budget:
                 break
             budget -= len(msg["content"])
             tail.append(msg)
-        kept += list(reversed(tail))
+        kept = list(reversed(tail))
     return [{"role": "system", "content": system}] + kept
 
 
