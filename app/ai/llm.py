@@ -61,23 +61,19 @@ def _brief(exc: BaseException, limit: int = 160) -> str:
 
 
 def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int) -> dict:
-    """OpenAI 兼容请求：先按系统代理，失败后直连重试（本机代理经常不在）。"""
+    """OpenAI 兼容请求：一律直连，不走系统代理。"""
     data = None
     headers = {"Authorization": "Bearer " + key}
     if payload is not None:
         data = payload
         headers["Content-Type"] = "application/json"
-    last_err: BaseException | None = None
-    for use_proxy in (True, False):
-        try:
-            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(base + path, data=data, headers=headers)
-            with opener.open(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as exc:
-            last_err = exc
-    raise AIError(f"接口调用失败：{_brief(last_err)}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(base + path, data=data, headers=headers)
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:
+        raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
 def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int = 90) -> str:
@@ -108,36 +104,32 @@ def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int 
 
 
 def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout: int):
-    """建立流式连接：先系统代理，失败后直连重试（本机代理经常不在）。
+    """建立流式连接：一律直连，不走系统代理。
 
     HTTPError 时把响应体带进错误信息，调用方可据此识别服务端拒绝的参数。
     """
-    last_err: BaseException | None = None
-    for use_proxy in (True, False):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(base + "/chat/completions", data=payload,
+                                     headers=headers)
+        return opener.open(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        body = ""
         try:
-            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(base + "/chat/completions", data=payload,
-                                         headers=headers)
-            return opener.open(req, timeout=timeout)
-        except urllib.error.HTTPError as exc:
-            body = ""
-            try:
-                body = exc.read().decode("utf-8", errors="replace")[:300]
-            except Exception:
-                pass
-            last_err = AIError(f"{exc} {body}".strip())
-        except Exception as exc:
-            last_err = exc
-    raise AIError(f"接口调用失败：{_brief(last_err)}")
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        raise AIError(f"{exc} {body}".strip())
+    except Exception as exc:
+        raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
 def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
                          timeout: int = 120, temperature: float = 0.2):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
-    建连沿用先代理后直连的重试约定；连上后中途读断不再重试（重试会导致
-    增量重复）。调用方自行累积增量得到完整文本。
+    建连直连不走代理；连上后中途读断不再重试（重试会导致增量重复）。
+    调用方自行累积增量得到完整文本。
     """
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
