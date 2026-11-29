@@ -111,22 +111,17 @@ def fetch_url(url: str) -> tuple[str, dict]:
 
 
 def _download(url: str) -> str:
-    """抓网页：先按系统代理设置请求，失败后直连重试（本机代理经常不在）。
-    返回按编码解码后的 HTML 文本。"""
-    last_err: BaseException | None = None
-    for use_proxy in (True, False):
-        try:
-            handlers = [] if use_proxy else [urllib.request.ProxyHandler({})]
-            opener = urllib.request.build_opener(*handlers)
-            req = urllib.request.Request(
-                url, headers={"User-Agent": "Mozilla/5.0 (NotebookKnowledge)"}
-            )
-            with opener.open(req, timeout=8) as resp:
-                raw = resp.read(MAX_FETCH_BYTES)
-                return _decode(raw, resp.headers.get_content_charset())
-        except Exception as exc:
-            last_err = exc
-    raise KnowledgeError(f"网页抓取失败：{_brief(last_err)}")
+    """抓网页：一律直连，不走系统代理。返回按编码解码后的 HTML 文本。"""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 (NotebookKnowledge)"}
+    )
+    try:
+        with opener.open(req, timeout=8) as resp:
+            raw = resp.read(MAX_FETCH_BYTES)
+            return _decode(raw, resp.headers.get_content_charset())
+    except Exception as exc:
+        raise KnowledgeError(f"网页抓取失败：{_brief(exc)}")
 
 
 def _decode(raw: bytes, declared: str | None) -> str:
