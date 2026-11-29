@@ -191,12 +191,23 @@ def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
     return [i for i in ids if i]
 
 
+_FENCE_WRAP_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```\s*$", re.S)
+
+
+def _unwrap_fence(text: str) -> str:
+    """整段恰好被一对 ``` 围栏包住时剥掉外壳，否则原样返回。
+
+    只认「外壳围栏」（整段以 ``` 开头、``` 结尾，惰性捕获到最后一道为止）。
+    不能用非贪婪 search 找「第一对围栏」：JSON 字符串值里常内嵌 ```sql
+    代码围栏（回答含代码块的题目必然出现），第一对会把 JSON 剪碎。
+    """
+    match = _FENCE_WRAP_RE.match(text)
+    return match.group(1).strip() if match else text
+
+
 def extract_json_object(text: str) -> dict:
     """从模型回复中提取一个 JSON 对象，容忍 ```json 围栏和前后闲话。"""
-    text = (text or "").strip()
-    fence = re.search(r"```(?:json)?\s*(.+?)\s*```", text, re.S)
-    if fence:
-        text = fence.group(1).strip()
+    text = _unwrap_fence((text or "").strip())
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1 or end < start:
         raise AIError("模型没有返回预期的 JSON 对象")
@@ -211,13 +222,10 @@ def extract_json_object(text: str) -> dict:
 
 def extract_json_array(text: str) -> list:
     """从模型回复中提取 JSON 数组，容忍 ```json 围栏和前后闲话。"""
-    text = (text or "").strip()
-    fence = re.search(r"```(?:json)?\s*(.+?)\s*```", text, re.S)
-    if fence:
-        text = fence.group(1).strip()
+    text = _unwrap_fence((text or "").strip())
     start, end = text.find("["), text.rfind("]")
     if start == -1 or end == -1 or end < start:
-        raise AIError("模型没有返回预期的 JSON 数组")
+        raise AIError("模型返回的不是数组")
     try:
         data = json.loads(text[start:end + 1])
     except ValueError as exc:
