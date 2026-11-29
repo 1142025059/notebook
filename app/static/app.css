@@ -422,6 +422,12 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review-block h2 { margin-top: 0; }
 .card > h2:first-child { margin-top: 0; }
 
+/* 与源码栏（.md-src）同一字体栈：栈里只有等宽拉丁字体、不声明中文字体，
+   两侧中文走同一条系统回退链，字形才能一致；.md 也是保存后的展示区字体，
+   预览即最终效果的关系保持不变 */
+.md {
+  font-family: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+}
 .md > :first-child { margin-top: 0; }
 .md > :last-child { margin-bottom: 0; }
 .md pre { background: #f1f3f6; padding: 12px 14px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
