@@ -1051,6 +1051,16 @@ def resume_file(resume_id: int):
     return FileResponse(path, media_type="text/html", headers=headers)
 
 
+@app.get("/resumes/{resume_id}/content")
+def resume_content_page(request: Request, resume_id: int):
+    """解析文本预览：看简历放进聊天上下文（system 的「## 简历全文」段）的原文形式。"""
+    with db() as conn:
+        current = get_resume(conn, resume_id)
+        if current is None:
+            return redirect("/resumes")
+    return page(request, "resume_content.html", current=current)
+
+
 @app.post("/resumes/{resume_id}/refresh")
 def resume_refresh(resume_id: int):
     with db() as conn:

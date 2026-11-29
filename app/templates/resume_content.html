@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}解析文本 · {{ current.name }}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/resumes">简历问答</a>
+  <span>/</span>
+  <a href="/resumes/{{ current.id }}">{{ current.name }}</a>
+  <span>/</span>
+  <span>解析文本</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>解析文本预览</h1>
+    <p class="muted">
+      <span class="badge">{{ 'PDF' if current.source_type == 'pdf' else 'HTML' }}</span>
+      {% if current.content %}{{ current.content|length }} 字{% endif %}
+      {% if (current.meta|fromjson).pages %}· {{ (current.meta|fromjson).pages }} 页{% endif %}
+      {% if (current.meta|fromjson).title %}· {{ (current.meta|fromjson).title }}{% endif %}
+    </p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/resumes/{{ current.id }}">返回简历</a>
+  </div>
+</div>
+
+{% if current.status != 'ready' or not current.content %}
+<div class="flash err">
+  还没有解析出文本{% if current.error %}：{{ current.error }}{% endif %}。
+  可回简历列表「重新解析」后再试。
+</div>
+{% else %}
+<p class="muted chat-footnote">
+  面试出题和「询问 AI」的每一轮对话，都会把下面这段原文以「## 简历全文」为标题
+  附加到 system 提示词里发给模型——即模型看到的简历就是它，不带任何版式信息；
+  仅在超过 30 万字符时截断，其余原样未动。
+</p>
+<section class="card">
+  <pre class="k-content">{{ current.content }}</pre>
+</section>
+{% endif %}
+{% endblock %}

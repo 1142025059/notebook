@@ -36,6 +36,9 @@
       <span class="muted">导入 {{ r.created_at[:16] }}</span>
       {% if r.status == 'failed' %}<span class="k-err" title="{{ r.error }}">{{ r.error }}</span>{% endif %}
       <div class="qitem-actions">
+        {% if r.content %}
+        <a class="btn small" href="/resumes/{{ r.id }}/content" target="_blank">查看解析文本</a>
+        {% endif %}
         {% if r.source_type == 'pdf' %}
         <a class="btn small" href="/resumes/{{ r.id }}/file" target="_blank">查看原文件</a>
         {% endif %}
