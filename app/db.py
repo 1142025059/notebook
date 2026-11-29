@@ -236,6 +236,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_drop_default_config(conn)
     _migrate_qa_sessions_resume(conn)
     _migrate_drop_greetings(conn)
+    _migrate_seed_resume_ask_config(conn)
 
 
 def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
@@ -276,6 +277,26 @@ def _migrate_drop_greetings(conn: sqlite3.Connection) -> None:
             f"WHERE first.{group_col} = {table}.{group_col})",
             greetings,
         )
+
+
+def _migrate_seed_resume_ask_config(conn: sqlite3.Connection) -> None:
+    """「简历询问 AI」从知识问答拆成独立能力：首启把 qa_chat 的配置复制一份。
+
+    只在 resume_ask 还没有配置行、qa_chat 已配置时复制一次，功能不因拆分
+    中断；此后两个能力的配置完全独立，改哪个都不影响另一个。
+    """
+    if conn.execute("SELECT 1 FROM ai_configs WHERE capability = 'resume_ask'").fetchone():
+        return
+    src = conn.execute(
+        "SELECT base_url, api_key, model FROM ai_configs WHERE capability = 'qa_chat'"
+    ).fetchone()
+    if src is None or not (src["base_url"] or "").strip() or not (src["api_key"] or "").strip():
+        return
+    conn.execute(
+        "INSERT INTO ai_configs (capability, base_url, api_key, model, updated_at) "
+        "VALUES ('resume_ask', ?, ?, ?, ?)",
+        (src["base_url"], src["api_key"], src["model"], now()),
+    )
 
 
 def _migrate_drop_default_config(conn: sqlite3.Connection) -> None:

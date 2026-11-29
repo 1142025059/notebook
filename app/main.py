@@ -26,6 +26,7 @@ from .ai.llm import (
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
+from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
@@ -1228,8 +1229,9 @@ def resume_ask_page(request: Request, resume_id: int):
 def resume_ask_send(resume_id: int, body: QuizSendIn):
     """用户发一条提问：以简历全文为上下文，AI 回答以 SSE 流式返回。
 
-    复用知识问答的流式协议与解析（qa_chat 能力），模型整理出的知识性
-    问题题干存为该简历的面试题草稿；失败 / 断开回滚用户消息。
+    独立能力 resume_ask（配置与提示词均独立），流式协议与解析复用知识问答
+    的实现，模型整理出的知识性问题题干存为该简历的面试题草稿；失败 / 断开
+    回滚用户消息。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -1254,8 +1256,8 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
 
     def sse():
         try:
-            cfg = resolve_config("qa_chat")
-            messages = build_qa_messages(
+            cfg = resolve_config("resume_ask")
+            messages = build_resume_ask_messages(
                 history + [{"role": "user", "content": content}],
                 resume_text=resume["content"],
             )

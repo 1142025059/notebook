@@ -11,8 +11,10 @@ SayExtractor 增量解出逐段下发，流结束后按约定 JSON 解析出 que
 库里的全部历史消息重建完整上下文——仅在超出 MAX_HISTORY_CHARS 时从最旧
 开始截断兜底；会话可随时「重新开始」换主题，历史规模天然可控。
 
-协议解析、流式抽取、漂移重试 / 降级直接复用 resume_quiz 的实现，不重复造。
-提示词维护在 app/prompts/qa_chat.md，调整回答口径只需要改那个文件。
+消息组装的共享实现在 build_chat_messages，简历页的「询问 AI」（resume_ask
+能力）也用它，只换提示词文件。协议解析、流式抽取、漂移重试 / 降级直接
+复用 resume_quiz 的实现，不重复造。提示词维护在 app/prompts/qa_chat.md，
+调整回答口径只需要改那个文件。
 """
 
 from pathlib import Path
@@ -26,15 +28,15 @@ def load_prompt() -> str:
     return PROMPT_PATH.read_text(encoding="utf-8")
 
 
-def build_messages(history: list[dict], resume_text: str = "") -> list[dict]:
-    """重建完整上下文：system(提示词，可附简历全文) + 历史消息。
+def build_chat_messages(prompt: str, history: list[dict], resume_text: str = "") -> list[dict]:
+    """组装多轮上下文（qa_chat 与 resume_ask 共用）：system(prompt，可附
+    简历全文) + 截断后的历史消息。
 
     history 是 [{role, content}, ...]，按时间序、不含 system、user 开头；
     超出总长上限时从最新往回收，放得下才保留，与 resume_quiz 的截断策略
-    一致。resume_text 非空时附加到 system——简历页的「询问 AI」会话以
-    简历为上下文，普通知识问答会话不带。
+    一致。resume_text 非空时附加到 system。
     """
-    system = load_prompt()
+    system = prompt
     if resume_text:
         system += "\n\n## 简历全文\n\n" + resume_text
     if sum(len(m["content"]) for m in history) <= MAX_HISTORY_CHARS:
@@ -49,3 +51,8 @@ def build_messages(history: list[dict], resume_text: str = "") -> list[dict]:
             tail.append(msg)
         kept = list(reversed(tail))
     return [{"role": "system", "content": system}] + kept
+
+
+def build_messages(history: list[dict], resume_text: str = "") -> list[dict]:
+    """用本能力的提示词组装上下文（普通知识问答不带简历全文）。"""
+    return build_chat_messages(load_prompt(), history, resume_text)
