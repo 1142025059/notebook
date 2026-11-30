@@ -20,10 +20,18 @@
     </div>
   </label>
   <label>上下文窗口
-    <input type="number" name="context_window" min="0" max="10000000" step="1024"
-           value="{{ c.context_window if c and c.context_window else '' }}"
-           placeholder="如 128000；留空不显示占比"
-           title="该模型的上下文窗口大小（tokens），只用于聊天页的上下文占比显示；留空或 0 表示不显示占比">
+    <div class="kinput-row">
+      <select name="context_window" class="cfg-window">
+        <option value="200000" {% if not c or c.window_select == '200000' %}selected{% endif %}>200k（默认）</option>
+        <option value="500000" {% if c and c.window_select == '500000' %}selected{% endif %}>500k</option>
+        <option value="1000000" {% if c and c.window_select == '1000000' %}selected{% endif %}>1M</option>
+        <option value="custom" {% if c and c.window_select == 'custom' %}selected{% endif %}>自定义…</option>
+      </select>
+      <input type="number" class="cfg-window-custom" name="context_window_custom"
+             min="0" max="10000000" step="1024"
+             value="{{ c.window_custom if c else '' }}" placeholder="tokens"
+             {% if not (c and c.window_select == 'custom') %}hidden{% endif %}>
+    </div>
   </label>
   <div class="cfg-row-actions">
     <button type="button" class="icon-btn cfg-up" title="上移（提高优先级）">↑</button>
@@ -211,6 +219,16 @@
     if (e.target.closest('.cfg-test')) testRow(row);
   });
 
+  rows.addEventListener('change', function (e) {
+    var sel = e.target.closest('.cfg-window');
+    if (!sel) return;
+    var custom = sel.closest('.kinput-row').querySelector('.cfg-window-custom');
+    if (custom) {
+      custom.hidden = sel.value !== 'custom';
+      if (!custom.hidden) custom.focus();
+    }
+  });
+
   function testRow(row) {
     var sel = row.querySelector('select[name=provider_id]');
     var modelInput = row.querySelector('.cfg-model');
@@ -253,6 +271,54 @@
   var countEl = document.getElementById('mpick-count');
   var currentRow = null;
   var currentModels = [];
+  var currentContexts = {};
+
+  function fmtWin(n) {
+    if (n >= 1000000) return (n / 1000000) + 'M';
+    if (n >= 1000) return Math.round(n / 1000) + 'k';
+    return String(n);
+  }
+
+  // 按模型声明的最大上下文生成档位：1M 级 → 200k / 500k / 1M；
+  // 提供商没声明时按 1M 估算（可切「自定义」）。
+  function applyTiers(row, maxContext) {
+    var sel = row.querySelector('.cfg-window');
+    var custom = row.querySelector('.cfg-window-custom');
+    if (!sel || !custom) return;
+    var max = maxContext > 0 ? maxContext : 1000000;
+    var tiers;
+    if (max >= 1000000) {
+      tiers = [200000, 500000, 1000000];
+    } else if (max >= 200000) {
+      tiers = [Math.round(max * 0.2 / 10000) * 10000,
+               Math.round(max * 0.5 / 10000) * 10000, max];
+    } else {
+      tiers = [Math.round(max * 0.25 / 1000) * 1000,
+               Math.round(max * 0.5 / 1000) * 1000, max];
+    }
+    tiers = tiers.filter(function (v, i) { return v > 0 && tiers.indexOf(v) === i; });
+    var current = sel.value === 'custom' ? (parseInt(custom.value, 10) || 0)
+                                         : (parseInt(sel.value, 10) || 0);
+    sel.innerHTML = '';
+    tiers.forEach(function (v, i) {
+      var opt = document.createElement('option');
+      opt.value = String(v);
+      opt.textContent = fmtWin(v) + (i === 0 ? '（默认）' : '');
+      sel.appendChild(opt);
+    });
+    var customOpt = document.createElement('option');
+    customOpt.value = 'custom';
+    customOpt.textContent = '自定义…';
+    sel.appendChild(customOpt);
+    if (current && tiers.indexOf(current) === -1) {
+      sel.value = 'custom';
+      custom.value = current;
+      custom.hidden = false;
+    } else {
+      sel.value = String(current || tiers[0]);
+      custom.hidden = true;
+    }
+  }
 
   function renderList(filter) {
     var keyword = (filter || '').trim().toLowerCase();
@@ -277,6 +343,7 @@
         if (target) {
           target.value = m;
           target.dispatchEvent(new Event('input', { bubbles: true }));
+          if (currentRow) applyTiers(currentRow, currentContexts[m] || 0);
         }
         modal.hidden = true;
         if (target) target.focus();
@@ -296,6 +363,7 @@
     }
     currentRow = row;
     currentModels = [];
+    currentContexts = {};
     searchInput.value = '';
     listEl.innerHTML = '';
     countEl.textContent = '正在获取模型列表…';
@@ -309,6 +377,7 @@
           return;
         }
         currentModels = data.models || [];
+        currentContexts = data.contexts || {};
         countEl.textContent = data.note;
         renderList('');
       })

@@ -452,7 +452,7 @@ details.aicap { padding: 0; }
 .cfg-rows { display: flex; flex-direction: column; gap: 10px; }
 .cfg-row {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.35fr) 130px auto;
+  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.35fr) 200px auto;
   gap: 10px;
   align-items: end;
   padding: 10px 12px;
@@ -460,6 +460,7 @@ details.aicap { padding: 0; }
   border-radius: 8px;
   background: var(--surface);
 }
+.cfg-row .cfg-window, .cfg-row .cfg-window-custom { flex: 1; min-width: 0; }
 .cfg-row label { font-size: 12px; }
 .cfg-row input, .cfg-row select { font-size: 13px; }
 .cfg-row-no {

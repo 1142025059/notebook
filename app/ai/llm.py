@@ -16,6 +16,7 @@ from pathlib import Path
 
 from ..db import db
 from .capabilities import get_capability
+from .context import DEFAULT_CONTEXT_BUDGET
 
 REQUIRED_FIELDS = ("base_url", "api_key", "model")
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -89,14 +90,15 @@ def resolve_config(capability: str) -> tuple[str, str, str]:
 
 
 def get_context_window(capability: str) -> int:
-    """该能力第一条（主）配置的上下文窗口；没配置或填 0 返回 0（表示未设置）。"""
+    """该能力实际使用的上下文预算（tokens）：第一条（主）配置的值，未设置按默认 200k。"""
     for config in get_capability_configs(capability):
         if _complete(config):
             try:
-                return max(0, int(config.get("context_window") or 0))
+                value = max(0, int(config.get("context_window") or 0))
             except (TypeError, ValueError):
-                return 0
-    return 0
+                value = 0
+            return value or DEFAULT_CONTEXT_BUDGET
+    return DEFAULT_CONTEXT_BUDGET
 
 
 def load_active_prompt(capability: str) -> str:
@@ -386,11 +388,26 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
     raise _all_failed(len(cfgs), last_err)
 
 
-def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
-    """从接口拉取可用模型列表（GET /models），供 AI 配置页下拉选择。"""
+def list_model_infos(base: str, key: str, timeout: int = 10) -> list[dict]:
+    """从接口拉取模型列表与元数据（部分提供商在 /models 里声明 context_window）。"""
     body = _request(base, key, "/models", None, timeout)
-    ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
-    return [i for i in ids if i]
+    infos = []
+    for item in body.get("data", []):
+        model_id = str(item.get("id", ""))
+        if not model_id:
+            continue
+        raw = item.get("context_window") or item.get("context_length") or 0
+        try:
+            context_window = max(0, int(raw))
+        except (TypeError, ValueError):
+            context_window = 0
+        infos.append({"id": model_id, "context_window": context_window})
+    return sorted(infos, key=lambda m: m["id"])
+
+
+def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
+    """从接口拉取可用模型 id 列表（GET /models），供 AI 配置页下拉选择。"""
+    return [m["id"] for m in list_model_infos(base, key, timeout)]
 
 
 def check_provider(base_url: str, api_key: str, timeout: int = 10) -> tuple[bool, str]:

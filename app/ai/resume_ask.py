@@ -17,6 +17,8 @@ def load_prompt() -> str:
     return load_active_prompt("resume_ask")
 
 
-def build_messages(history: list[dict], resume_text: str) -> list[dict]:
-    """重建完整上下文：system(resume_ask 提示词 + 简历全文) + 历史消息。"""
-    return build_chat_messages(load_prompt(), history, resume_text)
+def build_messages(history: list[dict], resume_text: str,
+                   budget_tokens: int = 0) -> list[dict]:
+    """重建完整上下文：system(resume_ask 提示词 + 简历全文) + 预算内的历史消息。"""
+    return build_chat_messages(load_prompt(), history, resume_text,
+                               budget_tokens=budget_tokens)

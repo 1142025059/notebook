@@ -26,7 +26,7 @@ from .ai.llm import (
     get_context_window,
     get_provider,
     get_providers,
-    list_models,
+    list_model_infos,
     resolve_configs,
     test_chat_model,
 )
@@ -347,6 +347,17 @@ def _render_ai_config_detail(request: Request, capability: str,
                              saved_note: str = "", error: str = ""):
     cap = get_capability(capability)
     configs = get_capability_configs(capability)
+    for config in configs:
+        window = config.get("context_window") or 0
+        if window in CONTEXT_WINDOW_TIERS:
+            config["window_select"] = str(window)
+            config["window_custom"] = ""
+        elif window > 0:
+            config["window_select"] = "custom"
+            config["window_custom"] = window
+        else:
+            config["window_select"] = "200000"   # 未设置：默认 200k
+            config["window_custom"] = ""
     with db() as conn:
         prompts = conn.execute(
             "SELECT id, name, content, is_active, updated_at FROM ai_prompts "
@@ -386,13 +397,18 @@ def ai_config_models(provider_id: int = 0):
         return {"ok": False, "models": [], "fp": "", "provider_id": provider_id,
                 "note": "该全局配置的接口地址 / API Key 不完整"}
     try:
-        models = list_models(base, key)
-        return {"ok": True, "models": models, "fp": fingerprint(base, key),
-                "provider_id": provider_id,
-                "note": f"已按「{provider['name']}」获取 {len(models)} 个可用模型"}
+        infos = list_model_infos(base, key)
+        contexts = {m["id"]: m["context_window"] for m in infos if m["context_window"]}
+        note = f"已按「{provider['name']}」获取 {len(infos)} 个可用模型"
+        if contexts:
+            note += f"，其中 {len(contexts)} 个声明了最大上下文"
+        else:
+            note += "；该提供商未声明模型最大上下文，档位按 1M 估算"
+        return {"ok": True, "models": [m["id"] for m in infos], "contexts": contexts,
+                "fp": fingerprint(base, key), "provider_id": provider_id, "note": note}
     except AIError as exc:
-        return {"ok": False, "models": [], "fp": "", "provider_id": provider_id,
-                "note": str(exc)}
+        return {"ok": False, "models": [], "contexts": {}, "fp": "",
+                "provider_id": provider_id, "note": str(exc)}
 
 
 @app.get("/ai-config/{capability}")
@@ -403,6 +419,7 @@ def ai_config_detail_page(request: Request, capability: str):
 
 
 MAX_CONFIG_ROWS = 10
+CONTEXT_WINDOW_TIERS = (200_000, 500_000, 1_000_000)  # 上下文预算快选档位
 
 
 @app.post("/ai-config/{capability}/configs")
@@ -415,13 +432,20 @@ async def ai_capability_configs_save(capability: str, request: Request):
     provider_ids = form.getlist("provider_id")
     models = form.getlist("model")
     windows = form.getlist("context_window")
-    if not (len(provider_ids) == len(models) == len(windows)):
+    customs = form.getlist("context_window_custom")
+    if not (len(provider_ids) == len(models) == len(windows) == len(customs)):
         return _render_ai_config_detail(request, capability, error="表单数据不完整，请重试")
     rows = []
     for idx in range(len(provider_ids)):
         pid_raw = (provider_ids[idx] or "").strip()
         model = (models[idx] or "").strip()
         window_raw = (windows[idx] or "").strip()
+        if window_raw == "custom":
+            window_raw = (customs[idx] or "").strip()
+            if not window_raw:
+                return _render_ai_config_detail(
+                    request, capability,
+                    error=f"第 {idx + 1} 条配置选择了自定义窗口，请填写 token 数")
         if not (pid_raw or model or window_raw):
             continue   # 整行为空：忽略
         if not pid_raw or not model:
@@ -442,7 +466,7 @@ async def ai_capability_configs_save(capability: str, request: Request):
         if context_window < 0 or context_window > 10_000_000:
             return _render_ai_config_detail(
                 request, capability, error=f"第 {idx + 1} 条配置的上下文窗口超出范围（0 ~ 10,000,000）")
-        rows.append((provider_id, model, context_window))
+        rows.append((provider_id, model, context_window or 200_000))
         if len(rows) > MAX_CONFIG_ROWS:
             return _render_ai_config_detail(
                 request, capability, error=f"最多保存 {MAX_CONFIG_ROWS} 条 API 配置")
@@ -1422,6 +1446,7 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             messages = build_messages(
                 resume["content"],
                 history + [{"role": "user", "content": content}],
+                budget_tokens=get_context_window("resume_quiz"),
             )
         except AIError as exc:
             with db() as conn:
@@ -1562,6 +1587,7 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
             messages = build_resume_ask_messages(
                 history + [{"role": "user", "content": content}],
                 resume_text=resume["content"],
+                budget_tokens=get_context_window("resume_ask"),
             )
         except AIError as exc:
             with db() as conn:
@@ -1827,6 +1853,7 @@ def qa_send(session_id: int, body: QuizSendIn):
             cfgs = resolve_configs("qa_chat")
             messages = build_qa_messages(
                 history + [{"role": "user", "content": content}],
+                budget_tokens=get_context_window("qa_chat"),
             )
         except AIError as exc:
             with db() as conn:
@@ -1952,7 +1979,7 @@ async def qa_context_page(request: Request, session_id: int):
         ]
         usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
     send = history + ([{"role": "user", "content": draft}] if draft else [])
-    messages = build_qa_messages(send)
+    messages = build_qa_messages(send, budget_tokens=get_context_window("qa_chat"))
     return _render_chat_context(
         request, capability="qa_chat", chat_title=session["name"],
         chat_url=f"/qa/{session_id}", messages=messages, history_count=len(history),
@@ -1975,7 +2002,8 @@ async def resume_ask_context_page(request: Request, resume_id: int):
         ]
         usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
     send = history + ([{"role": "user", "content": draft}] if draft else [])
-    messages = build_resume_ask_messages(send, resume_text=resume["content"])
+    messages = build_resume_ask_messages(
+        send, resume_text=resume["content"], budget_tokens=get_context_window("resume_ask"))
     return _render_chat_context(
         request, capability="resume_ask", chat_title=resume["name"],
         chat_url=f"/resumes/{resume_id}/ask", messages=messages,
@@ -1998,7 +2026,8 @@ async def resume_quiz_context_page(request: Request, resume_id: int):
         ]
         usage = _last_chat_usage(conn, "resume_chat_messages", "resume_id", resume_id)
     send = history + ([{"role": "user", "content": draft}] if draft else [])
-    messages = build_messages(resume["content"], send)
+    messages = build_messages(resume["content"], send,
+                              budget_tokens=get_context_window("resume_quiz"))
     return _render_chat_context(
         request, capability="resume_quiz", chat_title=resume["name"],
         chat_url=f"/resumes/{resume_id}/quiz", messages=messages,

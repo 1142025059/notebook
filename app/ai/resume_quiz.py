@@ -9,7 +9,7 @@
 上下文策略：对话 API 无状态，每轮用 system(提示词+简历全文) + 数据库里
 的全部历史消息重建完整上下文——简历是稳定的锚，本地单用户一场对话几十
 轮、总上下文只有几 k token，全量带上比滑窗 / 摘要更可靠（不会忘掉问过
-什么）；仅在超出 MAX_HISTORY_CHARS 时从最旧开始截断兜底。
+什么）；超出上下文预算时先截简历、再从最旧开始丢弃历史消息。
 
 模型看到的简历 = 上传时解析出的纯文本（resumes.content，PDF 用 pypdf
 抽取、HTML 抽可见文本），不传原始文件：当前 OpenAI 兼容对话接口是纯文
@@ -20,6 +20,7 @@
 
 import re
 
+from .context import estimate_tokens, fit_history, truncate_to_tokens, usable_budget
 from .llm import AIError, chat_messages_stream, extract_json_object, load_active_prompt
 
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
@@ -30,13 +31,24 @@ def load_prompt() -> str:
     return load_active_prompt("resume_quiz")
 
 
-def build_messages(resume_text: str, history: list[dict]) -> list[dict]:
-    """重建完整上下文：system(提示词 + 简历全文) + 历史消息。
+def build_messages(resume_text: str, history: list[dict],
+                   budget_tokens: int = 0) -> list[dict]:
+    """重建完整上下文：system(提示词 + 简历全文) + 预算内的历史消息。
 
-    history 是 [{role, content}, ...]，按时间序、不含 system、user 开头；
-    超出总长上限时从最新往回收，放得下才保留。
+    budget_tokens > 0 时按 token 预算截断：先保证提示词，简历过长截简历，
+    再按剩余预算从最新往回保留历史；<=0 时退回旧的字符数截断。
+    history 是 [{role, content}, ...]，按时间序、不含 system、user 开头。
     """
-    system = load_prompt() + "\n\n## 简历全文\n\n" + resume_text
+    prompt = load_prompt()
+    system = prompt + "\n\n## 简历全文\n\n" + resume_text
+    if budget_tokens > 0:
+        usable = usable_budget(budget_tokens)
+        if estimate_tokens(system) > usable:
+            room = max(0, usable - estimate_tokens(prompt) - 128)
+            resume_text = truncate_to_tokens(resume_text, room)
+            system = prompt + "\n\n## 简历全文\n\n" + resume_text
+        remaining = max(0, usable - estimate_tokens(system))
+        return [{"role": "system", "content": system}] + fit_history(history, remaining)
     if sum(len(m["content"]) for m in history) <= MAX_HISTORY_CHARS:
         kept = list(history)
     else:

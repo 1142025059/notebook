@@ -17,6 +17,7 @@ SayExtractor 增量解出逐段下发，流结束后按约定 JSON 解析出 que
 可多份、一份激活）。
 """
 
+from .context import estimate_tokens, fit_history, truncate_to_tokens, usable_budget
 from .llm import load_active_prompt
 from .resume_quiz import MAX_HISTORY_CHARS
 
@@ -25,17 +26,27 @@ def load_prompt() -> str:
     return load_active_prompt("qa_chat")
 
 
-def build_chat_messages(prompt: str, history: list[dict], resume_text: str = "") -> list[dict]:
+def build_chat_messages(prompt: str, history: list[dict], resume_text: str = "",
+                        budget_tokens: int = 0) -> list[dict]:
     """组装多轮上下文（qa_chat 与 resume_ask 共用）：system(prompt，可附
-    简历全文) + 截断后的历史消息。
+    简历全文) + 预算内的历史消息。
 
-    history 是 [{role, content}, ...]，按时间序、不含 system、user 开头；
-    超出总长上限时从最新往回收，放得下才保留，与 resume_quiz 的截断策略
-    一致。resume_text 非空时附加到 system。
+    history 是 [{role, content}, ...]，按时间序、不含 system、user 开头。
+    budget_tokens > 0 时按 token 预算截断：先保证提示词，简历过长截简历，
+    再按剩余预算从最新往回保留历史；<=0 时退回旧的字符数截断。
+    resume_text 非空时附加到 system。
     """
     system = prompt
     if resume_text:
         system += "\n\n## 简历全文\n\n" + resume_text
+    if budget_tokens > 0:
+        usable = usable_budget(budget_tokens)
+        if estimate_tokens(system) > usable:
+            room = max(0, usable - estimate_tokens(prompt) - 128)
+            resume_text = truncate_to_tokens(resume_text, room)
+            system = prompt + ("\n\n## 简历全文\n\n" + resume_text if resume_text else "")
+        remaining = max(0, usable - estimate_tokens(system))
+        return [{"role": "system", "content": system}] + fit_history(history, remaining)
     if sum(len(m["content"]) for m in history) <= MAX_HISTORY_CHARS:
         kept = list(history)
     else:
@@ -50,6 +61,8 @@ def build_chat_messages(prompt: str, history: list[dict], resume_text: str = "")
     return [{"role": "system", "content": system}] + kept
 
 
-def build_messages(history: list[dict], resume_text: str = "") -> list[dict]:
+def build_messages(history: list[dict], resume_text: str = "",
+                   budget_tokens: int = 0) -> list[dict]:
     """用本能力的提示词组装上下文（普通知识问答不带简历全文）。"""
-    return build_chat_messages(load_prompt(), history, resume_text)
+    return build_chat_messages(load_prompt(), history, resume_text,
+                               budget_tokens=budget_tokens)
