@@ -30,8 +30,9 @@
   <label>面经图片（可选，最多 5 张）
     <input type="file" name="images" multiple
            accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
-    <span class="muted">支持 png / jpg / jpeg / webp，单张不超过 10MB。图片先由视觉模型识别为文字，再和上面的文本一起拆题；解析失败时图片需要重新选择。</span>
+    <span class="muted" id="paste-hint">支持 png / jpg / jpeg / webp，单张不超过 10MB；可直接在页面内 Ctrl+V 粘贴截图，或点击选择文件。解析失败后图片需要重新附加。</span>
   </label>
+  <div class="paste-thumbs" id="paste-thumbs" hidden></div>
   <div class="ai-status" id="ai-status">
     <span class="spin"></span>
     <span id="ai-status-text">已发送解析请求，正在调用模型拆题… 已等待 0 秒</span>
@@ -46,18 +47,123 @@
 // 同步表单整页提交，模型解析期间页面原地不动：提交瞬间进入「解析中」
 // 状态（按钮禁用 + 转圈计时行），响应回来后浏览器跳走，状态自然消失；
 // 出错时服务端重渲染本页，状态同样复位。
+//
+// 图片两种附加方式：文件选择 + 页面内 Ctrl+V 粘贴（剪贴板截图），
+// 共用一个 File 列表，统一写回 input[type=file] 随表单 multipart 提交。
 (function () {
   var form = document.querySelector('form.stack');
   var btn = form.querySelector('button[type="submit"]');
   var status = document.getElementById('ai-status');
   var statusText = document.getElementById('ai-status-text');
   var fileInput = form.querySelector('input[type="file"]');
+  var thumbs = document.getElementById('paste-thumbs');
+  var hint = document.getElementById('paste-hint');
+  var hintDefault = hint.textContent;
+
+  // 与后端 importer_vision 的 IMAGE_EXTS / MAX_IMAGE_BYTES / MAX_IMAGES 保持一致
+  var ALLOWED = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
+  var MAX_IMAGES = 5;
+  var MAX_BYTES = 10 * 1024 * 1024;
+
+  var picked = [];   // 已附加的 File（带服务端可识别的扩展名）
+  var urls = [];     // 预览用的 object URL，重渲染时统一回收
+
+  function warn(msg) {
+    hint.textContent = msg || hintDefault;
+    hint.classList.toggle('k-err', !!msg);
+  }
+
+  function addFile(file) {
+    var mime = (file.type || '').toLowerCase();
+    var ext = ALLOWED[mime];
+    if (!ext) {
+      warn('仅支持 png / jpg / jpeg / webp 图片，已忽略「' + (file.name || '剪贴板图片') + '」');
+      return;
+    }
+    if (picked.length >= MAX_IMAGES) {
+      warn('最多附加 ' + MAX_IMAGES + ' 张图片');
+      return;
+    }
+    if (file.size > MAX_BYTES) {
+      warn('「' + (file.name || '图片') + '」超过 10MB，已忽略');
+      return;
+    }
+    if (picked.some(function (f) {
+      return f.name === file.name && f.size === file.size && f.lastModified === file.lastModified;
+    })) return;
+    // 剪贴板的文件可能没有可用扩展名：服务端按扩展名校验，这里按 MIME 统一命名
+    var name = /\.(png|jpe?g|webp)$/i.test(file.name || '')
+      ? file.name
+      : 'pasted-' + (picked.length + 1) + ext;
+    picked.push(new File([file], name, { type: mime, lastModified: file.lastModified || Date.now() }));
+    warn('');
+  }
+
+  function render() {
+    urls.forEach(function (u) { URL.revokeObjectURL(u); });
+    urls = [];
+    thumbs.innerHTML = '';
+    picked.forEach(function (file, idx) {
+      var url = URL.createObjectURL(file);
+      urls.push(url);
+      var box = document.createElement('div');
+      box.className = 'paste-thumb';
+      var img = document.createElement('img');
+      img.src = url;
+      img.alt = file.name;
+      var name = document.createElement('div');
+      name.className = 'paste-thumb-name';
+      name.textContent = file.name + ' · ' + Math.max(1, Math.round(file.size / 1024)) + 'KB';
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'paste-thumb-del';
+      del.title = '移除';
+      del.textContent = '×';
+      del.addEventListener('click', function () {
+        picked.splice(idx, 1);
+        sync();
+      });
+      box.appendChild(img);
+      box.appendChild(name);
+      box.appendChild(del);
+      thumbs.appendChild(box);
+    });
+    thumbs.hidden = picked.length === 0;
+  }
+
+  function sync() {
+    var bag = new DataTransfer();
+    picked.forEach(function (f) { bag.items.add(f); });
+    fileInput.files = bag.files;
+    render();
+  }
+
+  fileInput.addEventListener('change', function () {
+    Array.prototype.forEach.call(fileInput.files, addFile);
+    sync();
+  });
+
+  document.addEventListener('paste', function (ev) {
+    var items = (ev.clipboardData && ev.clipboardData.items) || [];
+    var files = [];
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].kind === 'file') {
+        var f = items[i].getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (!files.length) return;   // 普通文本粘贴不拦截
+    ev.preventDefault();
+    files.forEach(addFile);
+    sync();
+  });
+
   form.addEventListener('submit', function () {
     if (btn.disabled) return;   // 防重复提交
     btn.disabled = true;
     btn.textContent = '解析中…';
     status.classList.add('on');
-    var what = fileInput && fileInput.files.length ? '先识别图片文字、再拆题' : '拆题';
+    var what = picked.length ? '先识别图片文字、再拆题' : '拆题';
     var start = Date.now();
     var tick = function () {
       statusText.textContent = '已发送解析请求，正在调用模型' + what + '… 已等待 ' +

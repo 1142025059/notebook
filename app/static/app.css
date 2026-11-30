@@ -643,6 +643,54 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 }
 @keyframes ai-spin { to { transform: rotate(360deg); } }
 
+/* AI 一键导入：已附加图片的缩略图预览（文件选择与剪贴板粘贴共用一个列表） */
+.paste-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.paste-thumb {
+  position: relative;
+  width: 132px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.paste-thumb img {
+  display: block;
+  width: 122px;
+  height: 82px;
+  object-fit: cover;
+  border-radius: 5px;
+  background: var(--bg);
+}
+.paste-thumb-name {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.paste-thumb-del {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.paste-thumb-del:hover { color: var(--bad); border-color: var(--bad); }
+
 /* Markdown 气泡（知识问答的 AI 回答）：内容是渲染后的 HTML，取消 pre-wrap
    并收敛块级间距，代码块横向滚动不出格 */
 .chat-msg.md-bubble { white-space: normal; }
