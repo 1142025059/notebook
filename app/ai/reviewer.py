@@ -1,45 +1,100 @@
-"""AI 评审智能体。
+"""AI 评审工作流：参考生成 → 逐点判定 → 规则算分。
 
-原则：AI 调用花钱，所以只在用户显式点击"AI 填入"时触发。
-录入题目、保存作答等任何流程都不得自动调用 AI。
+为什么不单次调用：单次调用会把评分拆成“整体印象 + 评语 + 标准回答”三个
+并列字段，模型先写分数，评语再为分数找理由。这里改成两步：
 
-评审提示词在「AI 配置」页维护（存数据库，可多份、一份激活）：输出 JSON
-协议、评分标准、评价和标准回答的要求都记录在提示词里，调整评审口径只需
-要改提示词。
+1. 参考生成（reference）：只看题目，生成标准回答和要点清单（每条带
+   core/minor 权重和判定标准），按题目缓存；同一题重复评审时复用。
+2. 逐点评审（evaluate）：把参考 JSON 作为 assistant 消息、用户回答作为
+   最后一条 user 消息，要求模型逐点输出 covered/partial/wrong/missing
+   和原文引用；评语也从这份逐点判定生成。
 
-调用分两条路径，输出协议相同：
-- review_answer 同步单次调用，无 JS 时的表单提交回调用；
-- stream_review 流式调用，逐段外发模型增量，前端弹层实时展示，
-  调用方累积完整文本后用 parse_review 解析，两条路径解析口径一致。
+分数不交给模型：compute_score 只根据逐点判定和表达判定按固定规则计算，
+因此“评语说核心缺失但给 4 分”在结构上不会发生。
+
+原则：AI 调用花钱，只在用户显式点击“AI 填入”时触发。
 """
 
-from dataclasses import dataclass
+import hashlib
+import json
+import re
+from dataclasses import asdict, dataclass
 from urllib.parse import urlsplit
 
-from .llm import (AIError, chat, chat_messages_stream, extract_json_object,
-                  load_active_prompt, resolve_configs)
+from ..db import db, now
+from .llm import (AIError, chat, chat_messages, chat_messages_stream,
+                  extract_json_object, load_active_prompt, resolve_configs)
+
+STATUSES = ("covered", "partial", "wrong", "missing")
+STATUS_LABELS = {
+    "covered": "已覆盖",
+    "partial": "部分覆盖",
+    "wrong": "答错",
+    "missing": "缺失",
+}
+REFERENCE_VERSION = "review-reference-v1"
 
 
 @dataclass
-class ReviewResult:
-    score: int  # 0-5，评分标准见提示词
-    comment: str  # 评价：回答得怎么样，有哪些关键错误、表达不当或缺漏
-    standard_answer: str  # 标准回答：面试参考答案，答到要点即可
+class KeyPoint:
+    id: str
+    point: str
+    weight: str  # core / minor
+    criteria: str = ""
+    common_mistakes: str = ""
+
+
+@dataclass
+class Reference:
+    standard_answer: str
+    key_points: list[KeyPoint]
+    provider: str = ""
+    model: str = ""
+
+    def payload(self) -> dict:
+        return {
+            "standard_answer": self.standard_answer,
+            "key_points": [asdict(point) for point in self.key_points],
+        }
+
+    def key_points_json(self) -> str:
+        return json.dumps([asdict(point) for point in self.key_points], ensure_ascii=False)
+
+
+@dataclass
+class Judgment:
+    point_id: str
+    status: str
+    quote: str = ""
+    reason: str = ""
+
+
+@dataclass
+class Evaluation:
+    judgments: list[Judgment]
+    expression: str  # good / poor
+    comment: str
     provider: str = ""
     model: str = ""
 
 
-def load_prompt() -> str:
-    """读取评审智能体当前激活的提示词。"""
-    return load_active_prompt("reviewer")
+@dataclass
+class ReviewResult:
+    score: int  # 0-5，由 compute_score 按规则计算
+    comment: str
+    standard_answer: str
+    key_points: list[KeyPoint]
+    judgments: list[Judgment]
+    score_reason: str
+    expression: str
+    provider: str = ""
+    model: str = ""
 
+    def key_points_json(self) -> str:
+        return json.dumps([asdict(point) for point in self.key_points], ensure_ascii=False)
 
-def _user_message(question_title: str, answer_content: str, module_name: str) -> str:
-    return (
-        "题目分类：" + (module_name or "未分类")
-        + "\n\n题目：" + question_title
-        + "\n\n用户的回答：\n" + answer_content
-    )
+    def judgments_json(self) -> str:
+        return json.dumps([asdict(judgment) for judgment in self.judgments], ensure_ascii=False)
 
 
 def provider_of(base_url: str) -> str:
@@ -47,53 +102,411 @@ def provider_of(base_url: str) -> str:
     return urlsplit(base_url).hostname or ""
 
 
-def parse_review(raw: str, provider: str = "", model: str = "") -> ReviewResult:
-    """解析模型的完整回复（JSON 协议见 prompts/reviewer.md），不符合约定抛 AIError。"""
-    data = extract_json_object(raw)
+def load_reference_prompt() -> str:
+    return load_active_prompt("reviewer", "reference")
+
+
+def load_evaluate_prompt() -> str:
+    return load_active_prompt("reviewer", "evaluate")
+
+
+def _text(value) -> str:
+    return str(value or "").strip()
+
+
+def _loads(raw, default):
     try:
-        score = int(round(float(data.get("score"))))
+        return json.loads(raw) if raw else default
     except (TypeError, ValueError):
-        raise AIError("模型没有返回 0-5 的整数评分，请重试")
-    if not 0 <= score <= 5:
-        raise AIError(f"模型返回的评分 {score} 不在 0-5 范围内，请重试")
-    comment = str(data.get("comment", "")).strip()
-    standard_answer = str(data.get("standard_answer", "")).strip()
-    if not comment and not standard_answer:
-        raise AIError("模型没有返回评价和标准回答，请重试")
-    return ReviewResult(score=score, comment=comment, standard_answer=standard_answer,
-                        provider=provider, model=model)
+        return default
 
 
-def review_answer(question_title: str, answer_content: str, module_name: str = "") -> ReviewResult:
-    """同步版评审：按配置顺序逐条调用，返回实际成功那条的评审结果。
+def _normalize_weight(value) -> str:
+    text = _text(value).lower()
+    if text in ("minor", "次要", "补充", "加分"):
+        return "minor"
+    # 缺省按 core，避免模型漏写 weight 时把要点悄悄降级
+    return "core"
 
-    能力未配置或全部配置调用失败抛 AIError；模型返回内容不符合协议
-    （parse_review 失败）直接抛出，不再尝试下一条配置。
-    """
-    last_err: AIError | None = None
-    for base, api_key, model in resolve_configs("reviewer"):
-        try:
-            raw = chat(load_prompt(), _user_message(question_title, answer_content, module_name),
-                       cfgs=[(base, api_key, model)])
-        except AIError as exc:
-            last_err = exc
+
+def _parse_key_points(points_raw) -> list[KeyPoint]:
+    if not isinstance(points_raw, list) or not points_raw:
+        raise AIError("模型没有返回要点清单（key_points）")
+    if len(points_raw) < 3:
+        raise AIError("要点清单至少需要 3 条要点，请重试")
+    if len(points_raw) > 10:
+        raise AIError("模型返回的要点超过 10 条，无法可靠逐点评分，请重试")
+    points: list[KeyPoint] = []
+    seen: set[str] = set()
+    for index, item in enumerate(points_raw):
+        if not isinstance(item, dict):
+            raise AIError("要点清单格式不对，请重试")
+        point_id = _text(item.get("id")) or f"kp{index + 1}"
+        point = _text(item.get("point"))
+        if not point:
+            raise AIError(f"要点 {point_id} 缺少要点内容，请重试")
+        if point_id in seen:
+            raise AIError(f"要点 id 重复：{point_id}，请重试")
+        seen.add(point_id)
+        weight = _normalize_weight(item.get("weight"))
+        criteria = _text(item.get("criteria"))
+        if weight == "core" and not criteria:
+            raise AIError(f"核心要点 {point_id} 缺少判定标准（criteria），请重试")
+        points.append(KeyPoint(
+            id=point_id,
+            point=point,
+            weight=weight,
+            criteria=criteria or f"能准确讲清：{point}",
+            common_mistakes=_text(item.get("common_mistakes")),
+        ))
+    if sum(1 for point in points if point.weight == "core") < 2:
+        raise AIError("要点清单至少需要 2 个核心要点，请重试")
+    return points
+
+
+def parse_reference(raw: str, provider: str = "", model: str = "") -> Reference:
+    """解析参考生成结果（JSON 协议见 prompts/reviewer_reference.md）。"""
+    data = extract_json_object(raw)
+    standard_answer = _text(data.get("standard_answer"))
+    if not standard_answer:
+        raise AIError("模型没有返回标准回答（standard_answer），请重试")
+    points = _parse_key_points(data.get("key_points"))
+    return Reference(standard_answer=standard_answer, key_points=points,
+                     provider=provider, model=model)
+
+
+def _reference_from_row(row) -> Reference:
+    standard_answer = _text(row["standard_answer"])
+    if not standard_answer:
+        raise AIError("参考缓存缺少标准回答")
+    points = _parse_key_points(_loads(row["key_points"], []))
+    return Reference(standard_answer=standard_answer, key_points=points,
+                     provider=row["provider"] or "", model=row["model"] or "")
+
+
+def _normalize_status(value) -> str:
+    text = _text(value).lower()
+    text = re.split(r"[（(]", text)[0].strip().replace(" ", "").replace("_", "-")
+    aliases = {
+        "covered": "covered", "cover": "covered", "full": "covered",
+        "fully-covered": "covered", "fullycovered": "covered",
+        "覆盖": "covered", "已覆盖": "covered", "准确覆盖": "covered",
+        "partial": "partial", "partially-covered": "partial",
+        "partiallycovered": "partial", "部分": "partial", "部分覆盖": "partial",
+        "wrong": "wrong", "incorrect": "wrong", "错误": "wrong", "答错": "wrong",
+        "missing": "missing", "absent": "missing", "not-covered": "missing",
+        "缺失": "missing", "未提及": "missing", "未覆盖": "missing",
+    }
+    status = aliases.get(text)
+    if status is None:
+        raise AIError(f"模型返回了无法识别的判定状态：{value}")
+    return status
+
+
+def _normalize_expression(value) -> str:
+    text = _text(value).lower()
+    if text in ("poor", "bad", "差", "较差", "混乱"):
+        return "poor"
+    return "good"
+
+
+def _match_text(text: str) -> str:
+    """引用校验只忽略空白，避免模型改写/拼接原文后仍被当成有效引用。"""
+    return re.sub(r"\s+", "", text or "")
+
+
+def _quote_in_answer(quote: str, answer: str) -> bool:
+    normalized = _match_text(quote)
+    return len(normalized) >= 2 and normalized in _match_text(answer)
+
+
+def parse_evaluation(raw: str, reference: Reference, answer: str,
+                     provider: str = "", model: str = "") -> Evaluation:
+    """解析逐点评审结果，并校验每个要点都有判定、引用来自回答原文。"""
+    data = extract_json_object(raw)
+    judgments_raw = data.get("judgments")
+    if not isinstance(judgments_raw, list) or not judgments_raw:
+        raise AIError("模型没有返回逐点判定（judgments），请重试")
+
+    point_ids = [point.id for point in reference.key_points]
+    valid_ids = set(point_ids)
+    seen: set[str] = set()
+    judgments: list[Judgment] = []
+    for item in judgments_raw:
+        if not isinstance(item, dict):
+            raise AIError("逐点判定格式不对，请重试")
+        point_id = _text(item.get("point_id"))
+        if point_id not in valid_ids:
+            # 清单外的判定忽略，不让模型凭空增加评分项
             continue
-        return parse_review(raw, provider=provider_of(base), model=model)
-    raise last_err or AIError("AI 评审调用失败")
+        if point_id in seen:
+            raise AIError(f"要点 {point_id} 被重复判定，请重试")
+        seen.add(point_id)
+        status = _normalize_status(item.get("status"))
+        quote = _text(item.get("quote"))
+        reason = _text(item.get("reason"))
+        if status in ("covered", "partial", "wrong"):
+            if not quote:
+                raise AIError(f"要点 {point_id} 判为 {status} 但没有引用原文，请重试")
+            if not _quote_in_answer(quote, answer):
+                raise AIError(f"要点 {point_id} 的引用在回答原文中找不到，请重试")
+        else:
+            quote = ""
+        judgments.append(Judgment(point_id=point_id, status=status,
+                                  quote=quote, reason=reason))
+
+    missing_ids = [point_id for point_id in point_ids if point_id not in seen]
+    if missing_ids:
+        raise AIError("模型漏判了要点：" + "、".join(missing_ids) + "，请重试")
+
+    comment = _text(data.get("comment"))
+    if not comment:
+        raise AIError("模型没有返回评语（comment），请重试")
+    return Evaluation(
+        judgments=judgments,
+        expression=_normalize_expression(data.get("expression")),
+        comment=comment,
+        provider=provider,
+        model=model,
+    )
 
 
-def stream_review(question_title: str, answer_content: str, module_name: str = "",
-                  cfgs=None, used_out: dict | None = None):
-    """流式版评审：逐段 yield 模型增量文本，能力未配置或建连失败抛 AIError。
+def compute_score(reference: Reference, evaluation: Evaluation) -> tuple[int, str]:
+    """按逐点判定计算 0-5 分，并返回可展示的算分理由。
 
-    调用方自行累积增量，收完后用 parse_review 解析并校验；used_out 写入
-    实际成功的配置（base_url / model），用于记录评审来源。
+    规则：
+    - 没有任何要点被覆盖/部分覆盖 → 0；
+    - 核心要点有答错 → 1；
+    - 核心要点缺失 ≥2，或一个核心点都没完整覆盖（全是 partial）→ 2；
+    - 核心要点有缺失/部分覆盖，但至少有一个核心点完整覆盖 → 3；
+    - 核心要点全部完整覆盖，但次要要点有缺 / 表达欠佳 → 4；
+    - 核心和次要要点全部覆盖且表达良好 → 5。
     """
-    yield from chat_messages_stream(
-        [
-            {"role": "system", "content": load_prompt()},
-            {"role": "user", "content": _user_message(question_title, answer_content, module_name)},
-        ],
+    status = {judgment.point_id: judgment.status for judgment in evaluation.judgments}
+    core = [point for point in reference.key_points if point.weight == "core"]
+    minor = [point for point in reference.key_points if point.weight == "minor"]
+    core_counts = {name: sum(1 for point in core if status.get(point.id) == name)
+                   for name in STATUSES}
+    minor_counts = {name: sum(1 for point in minor if status.get(point.id) == name)
+                    for name in STATUSES}
+    core_missing = core_counts["missing"]
+    core_partial = core_counts["partial"]
+    core_wrong = core_counts["wrong"]
+    core_covered = core_counts["covered"]
+    minor_bad = (minor_counts["missing"] + minor_counts["partial"]
+                 + minor_counts["wrong"])
+    any_good = any(status.get(point.id) in ("covered", "partial")
+                   for point in reference.key_points)
+
+    if not any_good:
+        score, rule = 0, "没有任何要点被覆盖或部分覆盖"
+    elif core_wrong:
+        score, rule = 1, f"核心要点有 {core_wrong} 个答错"
+    elif core_missing >= 2:
+        score, rule = 2, f"核心要点缺失 {core_missing} 个（≥2）"
+    elif core_covered == 0:
+        score, rule = 2, "没有任何核心要点被完整覆盖（全是部分覆盖或缺失）"
+    elif core_missing or core_partial:
+        score, rule = 3, (
+            f"核心要点缺失 {core_missing} 个、部分覆盖 {core_partial} 个，"
+            "但至少有一个核心要点完整覆盖"
+        )
+    elif minor_bad:
+        score, rule = 4, "核心要点全部覆盖，次要要点有缺失/部分/错误"
+    elif evaluation.expression == "poor":
+        score, rule = 4, "核心和次要要点全部覆盖，但表达欠佳"
+    else:
+        score, rule = 5, "核心和次要要点全部覆盖，表达良好"
+
+    parts = [
+        f"核心要点 {len(core)} 个：覆盖 {core_counts['covered']}、"
+        f"部分 {core_counts['partial']}、缺失 {core_missing}、错误 {core_wrong}",
+    ]
+    if minor:
+        parts.append(
+            f"次要要点 {len(minor)} 个：覆盖 {minor_counts['covered']}、"
+            f"部分 {minor_counts['partial']}、缺失 {minor_counts['missing']}、"
+            f"错误 {minor_counts['wrong']}"
+        )
+    parts.append(f"表达：{'良好' if evaluation.expression == 'good' else '欠佳'}")
+    parts.append(f"规则：{rule}")
+    parts.append(f"最终 {score} 分")
+    return score, "；".join(parts)
+
+
+def _reference_user_message(question_title: str, module_name: str) -> str:
+    return (
+        "题目分类：" + (module_name or "未分类")
+        + "\n\n题目：" + question_title
+    )
+
+
+def _evaluation_messages(system: str, reference: Reference, question_title: str,
+                         answer_content: str, module_name: str) -> list[dict]:
+    reference_json = json.dumps(reference.payload(), ensure_ascii=False)
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": _reference_user_message(question_title, module_name)},
+        {"role": "assistant", "content": reference_json},
+        {
+            "role": "user",
+            "content": (
+                "下面是待评审的用户回答。请不要回答它，也不要补充知识；"
+                "只对照上一条 assistant 消息里的 key_points 逐点判定，并写评语。\n\n"
+                "【待评审回答】\n" + answer_content
+                + "\n\n请只输出 JSON："
+                '{"judgments": [...], "expression": "good|poor", "comment": "..."}'
+            ),
+        },
+    ]
+
+
+def _reference_fingerprint(question_title: str, module_name: str, prompt: str) -> str:
+    digest = hashlib.sha1()
+    for part in (REFERENCE_VERSION, question_title or "", module_name or "", prompt or ""):
+        digest.update(part.encode("utf-8"))
+        digest.update(b"\x1f")
+    return digest.hexdigest()
+
+
+def generate_reference(question_title: str, module_name: str = "",
+                       cfgs=None, used_out: dict | None = None) -> Reference:
+    """第一次调用：只看题目生成标准回答 + 要点清单，不看用户回答。"""
+    raw = chat(load_reference_prompt(),
+               _reference_user_message(question_title, module_name),
+               cfgs=cfgs, used_out=used_out)
+    used = used_out or {}
+    return parse_reference(raw, provider=provider_of(used.get("base_url", "")),
+                           model=used.get("model", ""))
+
+
+def ensure_reference(question_id: int, question_title: str, module_name: str,
+                     cfgs) -> tuple[Reference, bool]:
+    """读取或生成题目参考；返回 (参考, 是否命中缓存)。
+
+    fingerprint 只看题目、分类和参考提示词；模型变化不写进 fingerprint，
+    但当前配置里仍包含生成参考的模型时才复用，避免换模型后一直用旧参考。
+    """
+    prompt = load_reference_prompt()
+    fingerprint = _reference_fingerprint(question_title, module_name, prompt)
+    models = {model for _, _, model in cfgs}
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM review_references WHERE question_id = ?", (question_id,)
+        ).fetchone()
+    if row is not None and row["fingerprint"] == fingerprint and row["model"] in models:
+        try:
+            return _reference_from_row(row), True
+        except AIError:
+            pass   # 缓存损坏或协议升级，重新生成
+
+    used: dict = {}
+    reference = generate_reference(question_title, module_name, cfgs=cfgs, used_out=used)
+    with db() as conn:
+        conn.execute(
+            """
+            INSERT INTO review_references
+                (question_id, standard_answer, key_points, fingerprint, provider, model,
+                 created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(question_id) DO UPDATE SET
+                standard_answer = excluded.standard_answer,
+                key_points = excluded.key_points,
+                fingerprint = excluded.fingerprint,
+                provider = excluded.provider,
+                model = excluded.model,
+                updated_at = excluded.updated_at
+            """,
+            (question_id, reference.standard_answer, reference.key_points_json(),
+             fingerprint, reference.provider, reference.model, now(), now()),
+        )
+    return reference, False
+
+
+def evaluate_answer(reference: Reference, question_title: str, answer_content: str,
+                    module_name: str = "", cfgs=None,
+                    used_out: dict | None = None) -> Evaluation:
+    """第二次调用（同步）：拿参考逐点判定用户回答，并生成评语。"""
+    raw = chat_messages(
+        _evaluation_messages(load_evaluate_prompt(), reference, question_title,
+                             answer_content, module_name),
         cfgs=cfgs,
         used_out=used_out,
     )
+    used = used_out or {}
+    return parse_evaluation(raw, reference, answer_content,
+                            provider=provider_of(used.get("base_url", "")),
+                            model=used.get("model", ""))
+
+
+def stream_evaluation(reference: Reference, question_title: str, answer_content: str,
+                      module_name: str = "", cfgs=None, used_out: dict | None = None):
+    """第二次调用（流式）：逐段外发模型输出的判定 JSON 文本。"""
+    yield from chat_messages_stream(
+        _evaluation_messages(load_evaluate_prompt(), reference, question_title,
+                             answer_content, module_name),
+        cfgs=cfgs,
+        used_out=used_out,
+    )
+
+
+def build_result(reference: Reference, evaluation: Evaluation) -> ReviewResult:
+    score, score_reason = compute_score(reference, evaluation)
+    return ReviewResult(
+        score=score,
+        comment=evaluation.comment,
+        standard_answer=reference.standard_answer,
+        key_points=reference.key_points,
+        judgments=evaluation.judgments,
+        score_reason=score_reason,
+        expression=evaluation.expression,
+        provider=evaluation.provider,
+        model=evaluation.model,
+    )
+
+
+def review_answer(question_id: int, question_title: str, answer_content: str,
+                  module_name: str = "") -> ReviewResult:
+    """同步版完整评审：参考（命中缓存则复用）→ 逐点判定 → 规则算分。"""
+    cfgs = resolve_configs("reviewer")
+    reference, _ = ensure_reference(question_id, question_title, module_name, cfgs)
+    used: dict = {}
+    evaluation = evaluate_answer(reference, question_title, answer_content,
+                                 module_name, cfgs=cfgs, used_out=used)
+    return build_result(reference, evaluation)
+
+
+def stream_review(question_id: int, question_title: str, answer_content: str,
+                  module_name: str = "", cfgs=None):
+    """流式版完整评审，按事件逐段产出，供 SSE 端点转发。
+
+    事件：
+    - status：阶段提示（准备参考 / 逐点评审中）；
+    - meta：参考已就绪，带标准回答和要点清单；
+    - delta：逐点评审模型的生成增量；
+    - result：完整 ReviewResult，调用方落库后再发 done。
+    """
+    cfgs = cfgs or resolve_configs("reviewer")
+    yield {"type": "status", "text": "正在准备参考要点…"}
+    reference, cached = ensure_reference(question_id, question_title, module_name, cfgs)
+    yield {
+        "type": "meta",
+        "standard_answer": reference.standard_answer,
+        "key_points": [asdict(point) for point in reference.key_points],
+        "cached": cached,
+    }
+    yield {"type": "status", "text": "参考要点已就绪，正在逐点评审…"}
+
+    used: dict = {}
+    text = ""
+    for delta in stream_evaluation(reference, question_title, answer_content,
+                                   module_name, cfgs=cfgs, used_out=used):
+        text += delta
+        yield {"type": "delta", "text": delta}
+
+    evaluation = parse_evaluation(
+        text, reference, answer_content,
+        provider=provider_of(used.get("base_url", "")),
+        model=used.get("model", ""),
+    )
+    yield {"type": "result", "result": build_result(reference, evaluation)}

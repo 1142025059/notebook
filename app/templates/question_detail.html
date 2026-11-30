@@ -105,7 +105,7 @@
       <div class="btn-group">
         {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
                 data-ai-review="{{ answer.id }}"
-                onclick="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
+                onclick="return confirm('将调用 AI 生成参考要点并逐点评审（两次模型调用），覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
         <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
@@ -120,17 +120,38 @@
       <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
     </div>
     {% if review.comment %}<h4>评价</h4><div class="md">{{ review.comment|md }}</div>{% endif %}
+    {% if review.score_reason or review_evidence %}
+    <details class="review-evidence">
+      <summary>评分依据（AI 逐点判定）</summary>
+      {% if review.score_reason %}<p class="muted kp-reason">{{ review.score_reason }}</p>{% endif %}
+      {% if review_evidence %}
+      <ul class="kp-list">
+        {% for e in review_evidence %}
+        <li class="kp-item">
+          <div class="kp-head">
+            {% if e.status %}<span class="badge {{ review_status_badges.get(e.status, '') }}">{{ review_status_labels.get(e.status, e.status) }}</span>{% endif %}
+            {% if e.weight %}<span class="kp-weight">{{ '核心' if e.weight == 'core' else '次要' }}</span>{% endif %}
+            <span class="kp-point"{% if e.criteria %} title="{{ e.criteria }}"{% endif %}>{{ e.point }}</span>
+          </div>
+          {% if e.quote %}<blockquote class="kp-quote">{{ e.quote }}</blockquote>{% endif %}
+          {% if e.reason %}<div class="kp-reason muted">{{ e.reason }}</div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+    </details>
+    {% endif %}
     {% if review.standard_answer %}<h4>标准回答</h4><div class="md">{{ review.standard_answer|md }}</div>{% endif %}
     {% else %}
     <p class="muted">暂无评审。可以先填写标准回答{% if answer %}，或写完回答后让 AI 填入{% endif %}。</p>
     {% endif %}
   </div>
   <div class="form-actions">
-    <span class="muted">评分 0-5，标准见提示词文件</span>
+    <span class="muted">评分 0-5，由 AI 逐点判定后按规则计算，可人工修改</span>
     <div class="btn-group">
       {% if answer %}
       <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
-            onsubmit="return confirm('将调用 AI 填入评分、评价和标准回答，覆盖当前内容，会产生模型费用。继续吗？')">
+            onsubmit="return confirm('将调用 AI 生成参考要点并逐点评审（两次模型调用），覆盖当前内容，会产生模型费用。继续吗？')">
         <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}">AI 填入</button>
       </form>
       {% endif %}
@@ -173,6 +194,7 @@
     mask.innerHTML =
       '<div class="stream-panel card">' +
       '<div class="stream-head"><span class="stream-title">正在连接模型…</span><span class="stream-stat"></span></div>' +
+      '<div class="stream-sec" data-sec="judgments" hidden><h4>逐点判定</h4><div class="stream-judgments"></div></div>' +
       '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
       '<div class="stream-sec" data-sec="comment" hidden><h4>评价</h4><pre class="stream-text"></pre></div>' +
       '<div class="stream-sec" data-sec="answer" hidden><h4>标准回答</h4><pre class="stream-text"></pre></div>' +
@@ -202,18 +224,51 @@
 
     return {
       live: function () { live = true; title.textContent = 'AI 评审生成中…'; },
+      status: function (text) {
+        live = true;
+        title.textContent = text || 'AI 评审生成中…';
+      },
+      meta: function (data) {
+        live = true;
+        var points = data.key_points || [];
+        var box = sec('judgments');
+        box.hidden = false;
+        box.querySelector('.stream-judgments').textContent =
+          '参考要点 ' + points.length + ' 条' +
+          (data.cached ? '（已缓存）' : '') + '，正在逐点判定…';
+        if (data.standard_answer) {
+          var answer = sec('answer');
+          answer.hidden = false;
+          answer.querySelector('.stream-text').textContent = data.standard_answer;
+        }
+        panel.scrollTop = panel.scrollHeight;
+      },
       update: function (text) {
         raw = text;
-        var m = raw.match(/"score"\s*:\s*(\d+)/);
-        if (m) { sec('score').hidden = false; sec('score').querySelector('.stream-score').textContent = m[1] + ' / 5'; }
-        ['comment', 'answer'].forEach(function (name, i) {
-          var key = i === 0 ? 'comment' : 'standard_answer';
-          if (!hasField(raw, key)) return;
-          var box = sec(name);
+        var count = (raw.match(/"point_id"\s*:/g) || []).length;
+        if (count) {
+          var judgments = sec('judgments');
+          judgments.hidden = false;
+          judgments.querySelector('.stream-judgments').textContent =
+            '已判定 ' + count + ' 个要点…';
+        }
+        if (hasField(raw, 'comment')) {
+          var box = sec('comment');
           box.hidden = false;
-          box.querySelector('.stream-text').textContent = fieldOf(raw, key);
-        });
+          box.querySelector('.stream-text').textContent = fieldOf(raw, 'comment');
+        }
         panel.scrollTop = panel.scrollHeight;
+      },
+      done: function (data) {
+        done = true;
+        clearInterval(timer);
+        if (typeof data.score === 'number') {
+          var score = sec('score');
+          score.hidden = false;
+          score.querySelector('.stream-score').textContent = data.score + ' / 5';
+        }
+        title.textContent = '评审已保存，正在跳转…';
+        stat.textContent = '';
       },
       fail: function (msg) {
         if (done) return;
@@ -222,12 +277,6 @@
         title.textContent = 'AI 评审失败';
         err.textContent = msg;
         err.hidden = false;
-      },
-      finish: function () {
-        done = true;
-        clearInterval(timer);
-        title.textContent = '评审已保存，正在跳转…';
-        stat.textContent = '';
       }
     };
   }
@@ -266,13 +315,19 @@
           if (!dataStr) return;
           var data;
           try { data = JSON.parse(dataStr); } catch (_) { return; }
-          if (ev === 'delta') {
+          if (ev === 'status') {
+            if (first) { panel.live(); first = false; }
+            panel.status(data.text);
+          } else if (ev === 'meta') {
+            if (first) { panel.live(); first = false; }
+            panel.meta(data);
+          } else if (ev === 'delta') {
             if (first) { panel.live(); first = false; }
             raw += data.t;
             panel.update(raw);
           } else if (ev === 'done') {
-            panel.finish();
-            setTimeout(function () { location.href = data.redirect; }, 400);
+            panel.done(data);
+            setTimeout(function () { location.href = data.redirect; }, 600);
           } else if (ev === 'error') {
             throw new Error(data.error || '调用失败，请重试');
           }

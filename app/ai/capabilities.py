@@ -2,8 +2,10 @@
 
 页内叫「AI 配置」：每个能力独立配置调用地址 / API Key / 模型，能力之间
 互不继承、没有全局默认；kind 描述该能力的形态——LLM 调用、工作流还是
-智能体，页面上据此展示，代码实现上也按形态组织（当前已接通的能力都是
-单次 LLM 调用）。
+智能体，页面上据此展示，代码实现上也按形态组织。
+
+能力的提示词按 role 分组：单次调用能力只有 default 一份；工作流能力可以
+有多份（如 AI 评审的参考生成 / 逐点评审），每个角色各自有一个激活提示词。
 
 新增 AI 能力 = 在 CAPABILITIES 里加一项 + ai/ 下实现对应模块，
 然后到「AI 配置」页点进该能力完成配置，才能使用。
@@ -25,8 +27,20 @@ CAPABILITIES = [
     {
         "key": "reviewer",
         "name": "AI 评审填入",
-        "kind": "LLM 调用",
-        "desc": "对用户的回答评分，给出评价和标准回答，一键填入并保存评审。",
+        "kind": "工作流",
+        "desc": "两步评审：先生成标准回答和要点清单，再逐点判定用户回答，按规则算分并写评语。",
+        "prompt_roles": [
+            {
+                "key": "reference",
+                "name": "参考生成",
+                "desc": "只看题目，生成标准回答和要点清单；结果按题目缓存，同一题重复评审时复用。",
+            },
+            {
+                "key": "evaluate",
+                "name": "逐点评审",
+                "desc": "拿参考要点清单逐条判定用户回答，输出判定和评语；分数由代码按规则计算。",
+            },
+        ],
     },
     {
         "key": "resume_quiz",
@@ -55,8 +69,29 @@ KIND_LABELS = {
 }
 
 
+DEFAULT_PROMPT_ROLE = "default"
+
+
 def get_capability(key: str):
     for item in CAPABILITIES:
         if item["key"] == key:
+            return item
+    return None
+
+
+def get_prompt_roles(key: str) -> list[dict]:
+    """该能力的提示词角色；单次调用能力默认只有一份 default。"""
+    cap = get_capability(key)
+    if cap is None:
+        return []
+    roles = cap.get("prompt_roles")
+    if roles:
+        return roles
+    return [{"key": DEFAULT_PROMPT_ROLE, "name": "提示词", "desc": ""}]
+
+
+def get_prompt_role(key: str, role: str):
+    for item in get_prompt_roles(key):
+        if item["key"] == role:
             return item
     return None

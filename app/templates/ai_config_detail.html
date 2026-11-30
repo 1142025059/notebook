@@ -97,66 +97,80 @@
   </div>
 </details>
 
-{# 提示词：多份，一份激活；默认折叠，激活项高亮 #}
+{# 提示词：按角色分组，每个角色一份激活；默认折叠，激活项高亮 #}
 <details class="card aicap">
   <summary>
     <span class="aicap-sum-name">提示词</span>
-    {% if active_prompt_name %}
-    <span class="badge badge-mastered">当前激活：{{ active_prompt_name }}</span>
+    {% if prompt_summary %}
+    <span class="badge badge-mastered">{{ prompt_summary }}</span>
     {% else %}
     <span class="badge badge-mid">还没有提示词</span>
     {% endif %}
   </summary>
   <div class="aicap-body">
-    <p class="muted">同一能力的多份提示词共用 API 配置；只有「当前激活」的那份会在调用时使用，点「激活这份」即时切换。内容不超过 5 万字符。</p>
-    <div class="prompt-list">
-      {% for p in prompts %}
-      <details class="prompt-item {% if p.is_active %}active{% endif %}">
-        <summary>
-          <span class="prompt-name">{{ p.name }}</span>
-          {% if p.is_active %}<span class="badge badge-mastered">当前激活</span>{% endif %}
-          <span class="muted">{{ p.updated_at[:16] }}</span>
-        </summary>
-        <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/update">
-          <label>名称
-            <input type="text" name="name" value="{{ p.name }}" maxlength="40" required>
-          </label>
-          <label>提示词内容
-            <textarea name="content" rows="14" spellcheck="false" required>{{ p.content }}</textarea>
-          </label>
-          <div class="aicap-actions">
-            <button class="btn primary small" type="submit">保存</button>
+    <p class="muted">同一能力的多份提示词共用 API 配置；每个角色只有「当前激活」的那份会在调用时使用，点「激活这份」即时切换。内容不超过 5 万字符。</p>
+    {% for group in prompt_groups %}
+    <section class="prompt-group">
+      <div class="prompt-group-head">
+        <strong>{{ group.role.name }}</strong>
+        {% if group.active_name %}
+        <span class="badge badge-mastered">当前激活：{{ group.active_name }}</span>
+        {% else %}
+        <span class="badge badge-mid">未配置</span>
+        {% endif %}
+      </div>
+      {% if group.role.desc %}<p class="muted">{{ group.role.desc }}</p>{% endif %}
+      <div class="prompt-list">
+        {% for p in group.prompts %}
+        <details class="prompt-item {% if p.is_active %}active{% endif %}">
+          <summary>
+            <span class="prompt-name">{{ p.name }}</span>
+            {% if p.is_active %}<span class="badge badge-mastered">当前激活</span>{% endif %}
+            <span class="muted">{{ p.updated_at[:16] }}</span>
+          </summary>
+          <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/update">
+            <label>名称
+              <input type="text" name="name" value="{{ p.name }}" maxlength="40" required>
+            </label>
+            <label>提示词内容
+              <textarea name="content" rows="14" spellcheck="false" required>{{ p.content }}</textarea>
+            </label>
+            <div class="aicap-actions">
+              <button class="btn primary small" type="submit">保存</button>
+            </div>
+          </form>
+          <div class="prompt-actions">
+            {% if not p.is_active %}
+            <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/activate">
+              <button class="btn small" type="submit">激活这份</button>
+            </form>
+            {% endif %}
+            <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/delete"
+                  onsubmit="return confirm('确定删除提示词「{{ p.name }}」？')">
+              <button class="btn small danger" type="submit">删除</button>
+            </form>
           </div>
-        </form>
-        <div class="prompt-actions">
-          {% if not p.is_active %}
-          <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/activate">
-            <button class="btn small" type="submit">激活这份</button>
-          </form>
-          {% endif %}
-          <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/delete"
-                onsubmit="return confirm('确定删除提示词「{{ p.name }}」？')">
-            <button class="btn small danger" type="submit">删除</button>
-          </form>
-        </div>
-      </details>
-      {% endfor %}
+        </details>
+        {% endfor %}
 
-      <details class="prompt-item prompt-new">
-        <summary>＋ 新建提示词</summary>
-        <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts">
-          <label>名称
-            <input type="text" name="name" maxlength="40" placeholder="如 简洁版 / 严格版" required>
-          </label>
-          <label>提示词内容
-            <textarea name="content" rows="14" spellcheck="false" required></textarea>
-          </label>
-          <div class="aicap-actions">
-            <button class="btn primary small" type="submit">创建</button>
-          </div>
-        </form>
-      </details>
-    </div>
+        <details class="prompt-item prompt-new">
+          <summary>{% if group.role.key == 'default' %}＋ 新建提示词{% else %}＋ 新建{{ group.role.name }}提示词{% endif %}</summary>
+          <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts">
+            <input type="hidden" name="role" value="{{ group.role.key }}">
+            <label>名称
+              <input type="text" name="name" maxlength="40" placeholder="如 简洁版 / 严格版" required>
+            </label>
+            <label>提示词内容
+              <textarea name="content" rows="14" spellcheck="false" required></textarea>
+            </label>
+            <div class="aicap-actions">
+              <button class="btn primary small" type="submit">创建</button>
+            </div>
+          </form>
+        </details>
+      </div>
+    </section>
+    {% endfor %}
   </div>
 </details>
 

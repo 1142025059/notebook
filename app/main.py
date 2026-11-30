@@ -15,7 +15,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
-from .ai.capabilities import CAPABILITIES, get_capability
+from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
+                              get_prompt_role, get_prompt_roles)
 from .ai.importer import parse_questions
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
@@ -33,7 +34,8 @@ from .ai.llm import (
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
 from .ai.resume_ask import build_messages as build_resume_ask_messages
-from .ai.reviewer import parse_review, provider_of, review_answer, stream_review
+from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
+                          stream_review)
 from .db import backup_to, db, init_db, now, ROOT
 from .knowledge import (
     KnowledgeError,
@@ -85,7 +87,7 @@ templates.env.filters["fromjson"] = _fromjson
 STATUS_LABELS = {"normal": "待解决", "mastered": "已掌握", "wrong": "错题"}
 TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
-# 评审评分档位，提示词里的完整标准见 app/prompts/reviewer.md
+# 评审评分档位；AI 评分由 ai/reviewer.py 的逐点判定规则计算，人工可改
 SCORE_LABELS = {
     0: "0 · 完全错误",
     1: "1 · 明显错误，但部分正确",
@@ -93,6 +95,13 @@ SCORE_LABELS = {
     3: "3 · 覆盖大部分要点，少量遗漏",
     4: "4 · 基本正确，表达有所欠缺",
     5: "5 · 完全正确且表达良好",
+}
+
+REVIEW_STATUS_BADGES = {
+    "covered": "badge-mastered",
+    "partial": "badge-mid",
+    "wrong": "badge-wrong",
+    "missing": "badge-wrong",
 }
 
 
@@ -360,10 +369,22 @@ def _render_ai_config_detail(request: Request, capability: str,
             config["window_custom"] = ""
     with db() as conn:
         prompts = conn.execute(
-            "SELECT id, name, content, is_active, updated_at FROM ai_prompts "
-            "WHERE capability = ? ORDER BY is_active DESC, id",
+            "SELECT id, capability, role, name, content, is_active, updated_at "
+            "FROM ai_prompts WHERE capability = ? ORDER BY role, is_active DESC, id",
             (capability,),
         ).fetchall()
+    prompt_groups = []
+    for role in get_prompt_roles(capability):
+        items = [p for p in prompts if p["role"] == role["key"]]
+        prompt_groups.append({
+            "role": role,
+            "prompts": items,
+            "active_name": next((p["name"] for p in items if p["is_active"]), ""),
+        })
+    prompt_summary = " · ".join(
+        f"{group['role']['name']}：{group['active_name'] or '未配置'}"
+        for group in prompt_groups
+    )
     complete = [
         c for c in configs
         if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
@@ -371,10 +392,10 @@ def _render_ai_config_detail(request: Request, capability: str,
     ]
     return page(
         request, "ai_config_detail.html",
-        cap=cap, providers=get_providers(), configs=configs, prompts=prompts,
+        cap=cap, providers=get_providers(), configs=configs,
+        prompt_groups=prompt_groups, prompt_summary=prompt_summary,
         configured=bool(complete), config_count=len(complete),
         primary_model=complete[0]["model"] if complete else "",
-        active_prompt_name=next((p["name"] for p in prompts if p["is_active"]), ""),
         saved_note=saved_note, error=error,
     )
 
@@ -487,7 +508,7 @@ async def ai_capability_configs_save(capability: str, request: Request):
 
 def _prompt_row(conn, capability: str, prompt_id: int):
     return conn.execute(
-        "SELECT id, capability, name, content, is_active FROM ai_prompts "
+        "SELECT id, capability, role, name, content, is_active FROM ai_prompts "
         "WHERE id = ? AND capability = ?",
         (prompt_id, capability),
     ).fetchone()
@@ -510,12 +531,26 @@ def _validate_prompt(name: str, content: str) -> str:
     return ""
 
 
+def _prompt_role_from_form(form, capability: str):
+    role = (form.get("role") or "").strip() or DEFAULT_PROMPT_ROLE
+    return role if get_prompt_role(capability, role) is not None else None
+
+
+def _prompt_role_label(capability: str, role: str) -> str:
+    info = get_prompt_role(capability, role)
+    name = info["name"] if info else role
+    return f"「{name}」" if len(get_prompt_roles(capability)) > 1 else ""
+
+
 @app.post("/ai-config/{capability}/prompts")
 async def ai_prompt_create(capability: str, request: Request):
-    """新建一份提示词；该能力还没有激活提示词时，新建的这份自动激活。"""
+    """新建一份提示词；该角色还没有激活提示词时，新建的这份自动激活。"""
     if get_capability(capability) is None:
         return redirect("/ai-config")
     form = await request.form()
+    role = _prompt_role_from_form(form, capability)
+    if role is None:
+        return _render_ai_config_detail(request, capability, error="提示词角色不存在")
     name, content = _prompt_form_values(form)
     error = _validate_prompt(name, content)
     if error:
@@ -523,19 +558,24 @@ async def ai_prompt_create(capability: str, request: Request):
     ts = now()
     with db() as conn:
         if conn.execute(
-            "SELECT 1 FROM ai_prompts WHERE capability = ? AND name = ?",
-            (capability, name),
+            "SELECT 1 FROM ai_prompts WHERE capability = ? AND role = ? AND name = ?",
+            (capability, role, name),
         ).fetchone():
-            return _render_ai_config_detail(request, capability, error=f"已存在名为「{name}」的提示词")
+            return _render_ai_config_detail(
+                request, capability, error=f"该角色下已存在名为「{name}」的提示词")
         active = conn.execute(
-            "SELECT 1 FROM ai_prompts WHERE capability = ? AND is_active = 1", (capability,)
+            "SELECT 1 FROM ai_prompts "
+            "WHERE capability = ? AND role = ? AND is_active = 1",
+            (capability, role),
         ).fetchone()
         conn.execute(
-            "INSERT INTO ai_prompts (capability, name, content, is_active, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (capability, name, content, 0 if active else 1, ts, ts),
+            "INSERT INTO ai_prompts "
+            "(capability, role, name, content, is_active, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (capability, role, name, content, 0 if active else 1, ts, ts),
         )
-    note = f"已新建提示词「{name}」" + ("" if active else "，并设为当前激活")
+    label = _prompt_role_label(capability, role)
+    note = f"已新建{label}提示词「{name}」" + ("" if active else "，并设为当前激活")
     return _render_ai_config_detail(request, capability, saved_note=note)
 
 
@@ -549,13 +589,19 @@ async def ai_prompt_update(capability: str, prompt_id: int, request: Request):
     if error:
         return _render_ai_config_detail(request, capability, error=error)
     with db() as conn:
-        if _prompt_row(conn, capability, prompt_id) is None:
+        row = _prompt_row(conn, capability, prompt_id)
+        if row is None:
             return _render_ai_config_detail(request, capability, error="提示词不存在")
+        if get_prompt_role(capability, row["role"]) is None:
+            return _render_ai_config_detail(
+                request, capability, error="这份提示词属于已停用的旧角色，不能再编辑")
         if conn.execute(
-            "SELECT 1 FROM ai_prompts WHERE capability = ? AND name = ? AND id != ?",
-            (capability, name, prompt_id),
+            "SELECT 1 FROM ai_prompts "
+            "WHERE capability = ? AND role = ? AND name = ? AND id != ?",
+            (capability, row["role"], name, prompt_id),
         ).fetchone():
-            return _render_ai_config_detail(request, capability, error=f"已存在名为「{name}」的提示词")
+            return _render_ai_config_detail(
+                request, capability, error=f"该角色下已存在名为「{name}」的提示词")
         conn.execute(
             "UPDATE ai_prompts SET name = ?, content = ?, updated_at = ? WHERE id = ?",
             (name, content, now(), prompt_id),
@@ -572,7 +618,13 @@ def ai_prompt_activate(capability: str, prompt_id: int, request: Request):
         row = _prompt_row(conn, capability, prompt_id)
         if row is None:
             return _render_ai_config_detail(request, capability, error="提示词不存在")
-        conn.execute("UPDATE ai_prompts SET is_active = 0 WHERE capability = ?", (capability,))
+        if get_prompt_role(capability, row["role"]) is None:
+            return _render_ai_config_detail(
+                request, capability, error="这份提示词属于已停用的旧角色，不能激活")
+        conn.execute(
+            "UPDATE ai_prompts SET is_active = 0 WHERE capability = ? AND role = ?",
+            (capability, row["role"]),
+        )
         conn.execute("UPDATE ai_prompts SET is_active = 1, updated_at = ? WHERE id = ?",
                      (now(), prompt_id))
     return _render_ai_config_detail(
@@ -587,17 +639,22 @@ def ai_prompt_delete(capability: str, prompt_id: int, request: Request):
         row = _prompt_row(conn, capability, prompt_id)
         if row is None:
             return _render_ai_config_detail(request, capability, error="提示词不存在")
+        if get_prompt_role(capability, row["role"]) is None:
+            return _render_ai_config_detail(
+                request, capability, error="这份提示词属于已停用的旧角色，不能删除")
         count = conn.execute(
-            "SELECT COUNT(*) AS c FROM ai_prompts WHERE capability = ?", (capability,)
+            "SELECT COUNT(*) AS c FROM ai_prompts WHERE capability = ? AND role = ?",
+            (capability, row["role"]),
         ).fetchone()["c"]
         if count <= 1:
+            label = _prompt_role_label(capability, row["role"]) or "该角色"
             return _render_ai_config_detail(
-                request, capability, error="至少保留一份提示词，不能全部删掉")
+                request, capability, error=f"{label}至少保留一份提示词，不能全部删掉")
         conn.execute("DELETE FROM ai_prompts WHERE id = ?", (prompt_id,))
         if row["is_active"]:
             nxt = conn.execute(
-                "SELECT id FROM ai_prompts WHERE capability = ? ORDER BY id LIMIT 1",
-                (capability,),
+                "SELECT id FROM ai_prompts WHERE capability = ? AND role = ? ORDER BY id LIMIT 1",
+                (capability, row["role"]),
             ).fetchone()
             conn.execute("UPDATE ai_prompts SET is_active = 1 WHERE id = ?", (nxt["id"],))
     return _render_ai_config_detail(request, capability, saved_note=f"已删除提示词「{row['name']}」")
@@ -1024,6 +1081,38 @@ def question_delete(question_id: int, back: str = Form("")):
 
 # ---------- 题目详情 / 回答 ----------
 
+def _review_evidence(review) -> list[dict]:
+    """把评审里存的要点清单和逐点判定合并成模板可遍历的证据列表。"""
+    if review is None:
+        return []
+    key_points = _fromjson(review["key_points"])
+    judgments = _fromjson(review["judgments"])
+    if not isinstance(key_points, list) or not isinstance(judgments, list):
+        return []
+    judged = {
+        str(item.get("point_id") or ""): item
+        for item in judgments
+        if isinstance(item, dict)
+    }
+    evidence = []
+    for item in key_points:
+        if not isinstance(item, dict):
+            continue
+        point_id = str(item.get("id") or "")
+        judgment = judged.get(point_id, {})
+        status = str(judgment.get("status") or "")
+        evidence.append({
+            "id": point_id,
+            "point": item.get("point") or "",
+            "weight": item.get("weight") or "",
+            "criteria": item.get("criteria") or "",
+            "status": status if status in REVIEW_STATUS_LABELS else "",
+            "quote": judgment.get("quote") or "",
+            "reason": judgment.get("reason") or "",
+        })
+    return evidence
+
+
 @app.get("/questions/{question_id}")
 def question_detail(request: Request, question_id: int):
     with db() as conn:
@@ -1043,6 +1132,9 @@ def question_detail(request: Request, question_id: int):
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
                 question_set=question_set, answer=answer, review=review,
+                review_evidence=_review_evidence(review),
+                review_status_labels=REVIEW_STATUS_LABELS,
+                review_status_badges=REVIEW_STATUS_BADGES,
                 edit_answer=edit == "answer", edit_review=edit == "review",
                 ai_error=request.query_params.get("ai_error", ""),
                 ai_done=request.query_params.get("ai_done", ""))
@@ -1075,19 +1167,26 @@ def answer_save(question_id: int, content: str = Form("")):
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
 
 def _upsert_review(conn, question_id: int, score: int, comment: str, standard_answer: str,
-                   reviewed_answer_updated_at: str, provider: str = "", model: str = "") -> None:
+                   reviewed_answer_updated_at: str, provider: str = "", model: str = "",
+                   key_points: str = "", judgments: str = "", score_reason: str = "",
+                   expression: str = "") -> None:
     conn.execute(
         """
         INSERT INTO reviews (question_id, score, comment, standard_answer,
+                             key_points, judgments, score_reason, expression,
                              reviewed_answer_updated_at, provider, model, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(question_id) DO UPDATE SET
             score = excluded.score, comment = excluded.comment,
             standard_answer = excluded.standard_answer,
+            key_points = excluded.key_points, judgments = excluded.judgments,
+            score_reason = excluded.score_reason, expression = excluded.expression,
             reviewed_answer_updated_at = excluded.reviewed_answer_updated_at,
-            provider = excluded.provider, model = excluded.model, created_at = excluded.created_at
+            provider = excluded.provider, model = excluded.model,
+            created_at = excluded.created_at
         """,
-        (question_id, score, comment, standard_answer, reviewed_answer_updated_at, provider, model, now()),
+        (question_id, score, comment, standard_answer, key_points, judgments,
+         score_reason, expression, reviewed_answer_updated_at, provider, model, now()),
     )
 
 
@@ -1107,9 +1206,23 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
             return redirect("/")
         answer = conn.execute("SELECT updated_at FROM answers WHERE question_id = ?",
                               (question_id,)).fetchone()
-        _upsert_review(conn, question_id, score, clean_empty_headings(comment.strip()),
-                       clean_empty_headings(standard_answer.strip()),
-                       answer["updated_at"] if answer else "")
+        # 人工保存：分数没改则保留 AI 逐点判定供对照；分数改了就清掉证据，
+        # 避免“人工给 5 分、评分依据却写着 AI 算出 3 分”的矛盾。
+        existing = conn.execute(
+            "SELECT score, key_points, judgments, score_reason, expression FROM reviews "
+            "WHERE question_id = ?",
+            (question_id,),
+        ).fetchone()
+        keep_evidence = bool(existing and existing["score"] == score)
+        _upsert_review(
+            conn, question_id, score, clean_empty_headings(comment.strip()),
+            clean_empty_headings(standard_answer.strip()),
+            answer["updated_at"] if answer else "",
+            key_points=existing["key_points"] if keep_evidence else "",
+            judgments=existing["judgments"] if keep_evidence else "",
+            score_reason=existing["score_reason"] if keep_evidence else "",
+            expression=existing["expression"] if keep_evidence else "",
+        )
     return redirect(f"/questions/{question_id}")
 
 
@@ -1138,14 +1251,21 @@ def answer_review(answer_id: int, back: str = Form("")):
         question_id = row["question_id"]
 
     try:
-        result = review_answer(row["title"], row["content"], row["category_name"])
+        result = review_answer(question_id, row["title"], row["content"],
+                               row["category_name"])
     except AIError as exc:
         # 失败原因带回页面顶部提示（未配置 AI、调用失败、返回不符合约定等），不再静默
         return redirect(_review_back(back, question_id, ai_error=str(exc)))
 
     with db() as conn:
-        _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
-                       row["updated_at"], result.provider, result.model)
+        _upsert_review(
+            conn, question_id, result.score, result.comment, result.standard_answer,
+            row["updated_at"], result.provider, result.model,
+            key_points=result.key_points_json(),
+            judgments=result.judgments_json(),
+            score_reason=result.score_reason,
+            expression=result.expression,
+        )
     return redirect(_review_back(back, question_id, ai_done="1"))
 
 
@@ -1171,25 +1291,38 @@ def answer_review_stream(answer_id: int, back: str = Form("")):
 
     def sse():
         try:
-            cfgs = resolve_configs("reviewer")
-            used: dict = {}
-            text = ""
-            for delta in stream_review(row["title"], row["content"], row["category_name"],
-                                       cfgs, used_out=used):
-                text += delta
-                yield _sse_event("delta", {"t": delta})
-            # 记录实际成功的那条配置（降级时可能不是第一条）
-            base = used.get("base_url") or cfgs[0][0]
-            model = used.get("model") or cfgs[0][2]
-            result = parse_review(text, provider=provider_of(base), model=model)
+            for event in stream_review(question_id, row["title"], row["content"],
+                                       row["category_name"]):
+                kind = event["type"]
+                if kind == "status":
+                    yield _sse_event("status", {"text": event["text"]})
+                elif kind == "meta":
+                    yield _sse_event("meta", {
+                        "standard_answer": event["standard_answer"],
+                        "key_points": event["key_points"],
+                        "cached": event["cached"],
+                    })
+                elif kind == "delta":
+                    yield _sse_event("delta", {"t": event["text"]})
+                elif kind == "result":
+                    result = event["result"]
+                    with db() as conn:
+                        _upsert_review(
+                            conn, question_id, result.score, result.comment,
+                            result.standard_answer, row["updated_at"],
+                            result.provider, result.model,
+                            key_points=result.key_points_json(),
+                            judgments=result.judgments_json(),
+                            score_reason=result.score_reason,
+                            expression=result.expression,
+                        )
+                    yield _sse_event("done", {
+                        "redirect": _review_back(back, question_id, ai_done="1"),
+                        "score": result.score,
+                        "score_reason": result.score_reason,
+                    })
         except AIError as exc:
             yield _sse_event("error", {"error": str(exc)})
-            return
-
-        with db() as conn:
-            _upsert_review(conn, question_id, result.score, result.comment, result.standard_answer,
-                           row["updated_at"], result.provider, result.model)
-        yield _sse_event("done", {"redirect": _review_back(back, question_id, ai_done="1")})
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",

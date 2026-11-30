@@ -317,6 +317,15 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review-head .score { font-size: 15px; }
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
+.review-evidence { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border); }
+.review-evidence > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.kp-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.kp-item { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.kp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.kp-weight { font-size: 12px; color: var(--muted); }
+.kp-point { font-size: 13.5px; }
+.kp-quote { margin: 6px 0 0; padding: 5px 10px; border-left: 2px solid var(--border); background: var(--bg); border-radius: 0 6px 6px 0; color: var(--muted); font-size: 13px; }
+.kp-reason { margin: 6px 0 0; font-size: 13px; }
 .stale-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--mid); background: var(--mid-soft); border-radius: var(--radius); }
 .models-bar {
   display: flex;
@@ -482,6 +491,9 @@ details.aicap { padding: 0; }
 .cfg-test-note.err { color: var(--bad); }
 
 /* 提示词：多份列表，激活项高亮 */
+.prompt-group { margin-top: 16px; }
+.prompt-group:first-of-type { margin-top: 8px; }
+.prompt-group-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .prompt-list { display: flex; flex-direction: column; gap: 8px; }
 .prompt-item {
   padding: 8px 12px;
@@ -899,6 +911,7 @@ details.aicap { padding: 0; }
 .stream-stat { font-size: 12.5px; color: var(--muted); }
 .stream-sec h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
 .stream-score { font-weight: 600; color: var(--ai); }
+.stream-judgments { font-size: 13px; color: var(--muted); }
 .stream-text {
   margin: 0;
   font: inherit;

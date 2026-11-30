@@ -15,7 +15,7 @@ import urllib.request
 from pathlib import Path
 
 from ..db import db
-from .capabilities import get_capability
+from .capabilities import get_capability, get_prompt_role, get_prompt_roles
 from .context import DEFAULT_CONTEXT_BUDGET
 
 REQUIRED_FIELDS = ("base_url", "api_key", "model")
@@ -101,16 +101,26 @@ def get_context_window(capability: str) -> int:
     return DEFAULT_CONTEXT_BUDGET
 
 
-def load_active_prompt(capability: str) -> str:
-    """该能力当前激活的提示词：优先数据库，旧提示词文件仅作迁移种子/兜底。"""
+def _prompt_file(capability: str, role: str) -> Path:
+    """角色 → 兜底提示词文件：评审参考和逐点评审各用一份，其余能力一份。"""
+    if capability == "reviewer":
+        return PROMPTS_DIR / (
+            "reviewer_reference.md" if role == "reference" else "reviewer.md"
+        )
+    return PROMPTS_DIR / f"{capability}.md"
+
+
+def load_active_prompt(capability: str, role: str = "default") -> str:
+    """该能力当前角色激活的提示词：优先数据库，旧提示词文件仅作迁移种子/兜底。"""
     with db() as conn:
         row = conn.execute(
-            "SELECT content FROM ai_prompts WHERE capability = ? AND is_active = 1",
-            (capability,),
+            "SELECT content FROM ai_prompts "
+            "WHERE capability = ? AND role = ? AND is_active = 1",
+            (capability, role),
         ).fetchone()
     if row is not None and (row["content"] or "").strip():
         return row["content"]
-    path = PROMPTS_DIR / f"{capability}.md"
+    path = _prompt_file(capability, role)
     if path.is_file():
         try:
             text = path.read_text(encoding="utf-8").strip()
@@ -120,7 +130,13 @@ def load_active_prompt(capability: str) -> str:
             return text
     cap = get_capability(capability)
     name = cap["name"] if cap else capability
-    raise AIError(f"AI 能力「{name}」还没有可用的提示词，请到「AI 配置」页新建或激活一份")
+    role_info = get_prompt_role(capability, role)
+    role_name = role_info["name"] if role_info else role
+    roles = get_prompt_roles(capability)
+    prefix = f"「{role_name}」" if len(roles) > 1 else ""
+    raise AIError(
+        f"AI 能力「{name}」{prefix}还没有可用的提示词，请到「AI 配置」页新建或激活一份"
+    )
 
 
 def fingerprint(base_url: str, api_key: str) -> str:
@@ -189,12 +205,14 @@ def _all_failed(count: int, last_err: AIError | None) -> AIError:
     return AIError(detail)
 
 
-def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
-         timeout: int = 90) -> str:
-    """单轮对话：按配置顺序尝试，返回第一条成功配置的回复文本。
+def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
+                  timeout: int = 90, temperature: float = 0.2,
+                  used_out: dict | None = None) -> str:
+    """多消息对话：按配置顺序尝试，返回第一条成功配置的回复文本。
 
     cfgs 为某 AI 能力经 resolve_configs 解析出的有序配置列表；某条调用失败
     （建连 / HTTP / 空回复）自动换下一条，全部失败抛最后一条错误。
+    used_out 传入 dict 时写入实际成功的那条配置（base_url / model）。
     """
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
@@ -202,11 +220,8 @@ def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
     for base, key, model in cfgs:
         payload = json.dumps({
             "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": 0.2,
+            "messages": messages,
+            "temperature": temperature,
         }).encode("utf-8")
         try:
             body = _request(base, key, "/chat/completions", payload, timeout)
@@ -217,8 +232,25 @@ def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
         if not isinstance(content, str) or not content.strip():
             last_err = AIError("模型返回了空内容")
             continue
+        if used_out is not None:
+            used_out.clear()
+            used_out.update({"base_url": base, "model": model})
         return content
     raise _all_failed(len(cfgs), last_err)
+
+
+def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
+         timeout: int = 90, used_out: dict | None = None) -> str:
+    """单轮对话：system + user，按配置顺序尝试并返回第一条成功回复。"""
+    return chat_messages(
+        [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        cfgs,
+        timeout=timeout,
+        used_out=used_out,
+    )
 
 
 def chat_vision(system: str, user: str, image_urls: list[str],
