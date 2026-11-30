@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+
+{% block title %}全局配置 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>全局配置</h1>
+    <p class="muted">每个全局配置只保存名称、接口地址和 API Key（不含模型）；各 AI 能力引用它们，自己选模型并按顺序降级。</p>
+  </div>
+  <a class="btn" href="/ai-config">返回 AI 配置</a>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="cat-grid prov-grid">
+  {% for p in providers %}
+  <div class="cat-card prov-card">
+    <div class="cat-open">
+      <div class="cat-name">{{ p.name }}</div>
+      <div>
+        <div class="prov-url">{{ p.base_url }}</div>
+        <div class="prov-key">API Key：{% if p.api_key|length > 4 %}••••{{ p.api_key[-4:] }}{% else %}••••{% endif %}</div>
+      </div>
+      <div class="cat-bottom">
+        <div class="cat-count">{{ refs.get(p.id, 0) }} 处能力引用</div>
+      </div>
+    </div>
+
+    <div class="cat-actions">
+      <button type="button" class="icon-btn cat-edit" title="编辑">✎</button>
+      <form method="post" action="/ai-config/providers/{{ p.id }}/delete"
+            onsubmit="return confirm('确定删除全局配置「{{ p.name }}」？被能力引用时无法删除。')">
+        <button type="submit" class="icon-btn danger" title="删除">✕</button>
+      </form>
+    </div>
+
+    <form class="cat-panel prov-panel cat-edit-form" method="post"
+          action="/ai-config/providers/{{ p.id }}/update" hidden>
+      <label>名称
+        <input type="text" name="name" value="{{ p.name }}" maxlength="40" required>
+      </label>
+      <label>接口地址
+        <input type="text" name="base_url" value="{{ p.base_url }}"
+               placeholder="https://api.deepseek.com/v1" required>
+      </label>
+      <label>API Key
+        <div class="kinput-row">
+          <input type="password" class="prov-key-input" name="api_key" value="{{ p.api_key }}"
+                 autocomplete="off" required>
+          <button type="button" class="btn small prov-key-toggle">显示</button>
+        </div>
+      </label>
+      <div class="cat-panel-actions">
+        <button class="btn small primary" type="submit">保存</button>
+        <button class="btn small cat-cancel" type="button">取消</button>
+      </div>
+    </form>
+  </div>
+  {% endfor %}
+
+  <div class="cat-card cat-new prov-card">
+    <button type="button" class="cat-new-open">＋ 新建全局配置</button>
+    <form class="cat-panel prov-panel cat-new-form" method="post"
+          action="/ai-config/providers" hidden>
+      <label>名称
+        <input type="text" name="name" placeholder="如 千问 / DeepSeek 官方" maxlength="40" required>
+      </label>
+      <label>接口地址
+        <input type="text" name="base_url" placeholder="https://api.deepseek.com/v1" required>
+      </label>
+      <label>API Key
+        <input type="password" name="api_key" placeholder="sk-…" autocomplete="off" required>
+      </label>
+      <div class="cat-panel-actions">
+        <button class="btn small primary" type="submit">创建</button>
+        <button class="btn small cat-cancel" type="button">取消</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+(function () {
+  function close(card) {
+    card.classList.remove('editing');
+    card.querySelectorAll('.cat-panel').forEach(function (p) { p.hidden = true; });
+  }
+
+  document.addEventListener('click', function (e) {
+    var edit = e.target.closest('.cat-edit');
+    if (edit) {
+      var card = edit.closest('.cat-card');
+      card.classList.add('editing');
+      var panel = card.querySelector('.cat-edit-form');
+      panel.hidden = false;
+      var input = panel.querySelector('input[name=name]');
+      input.focus();
+      input.select();
+      return;
+    }
+
+    var open = e.target.closest('.cat-new-open');
+    if (open) {
+      var newCard = open.closest('.cat-card');
+      newCard.classList.add('editing');
+      var form = newCard.querySelector('.cat-new-form');
+      form.hidden = false;
+      form.querySelector('input[name=name]').focus();
+      return;
+    }
+
+    var toggle = e.target.closest('.prov-key-toggle');
+    if (toggle) {
+      var keyInput = toggle.closest('.kinput-row').querySelector('.prov-key-input');
+      var show = keyInput.type === 'password';
+      keyInput.type = show ? 'text' : 'password';
+      toggle.textContent = show ? '隐藏' : '显示';
+      return;
+    }
+
+    var cancel = e.target.closest('.cat-cancel');
+    if (cancel) close(cancel.closest('.cat-card'));
+  });
+})();
+</script>
+{% endblock %}

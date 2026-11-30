@@ -12,55 +12,113 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from ..db import db
 from .capabilities import get_capability
 
 REQUIRED_FIELDS = ("base_url", "api_key", "model")
+PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
 
 class AIError(Exception):
     """AI 调用失败的基类（配置缺失、请求失败、返回不符合约定）。"""
 
 
-def get_stored_config(capability: str) -> dict | None:
-    """该能力在数据库里保存的独立配置行（可能不存在）。"""
+def get_providers() -> list[dict]:
+    """所有全局配置（提供商），按创建顺序。"""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT id, name, base_url, api_key, created_at, updated_at "
+            "FROM ai_providers ORDER BY id"
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_provider(provider_id: int) -> dict | None:
+    """单个全局配置（提供商）。"""
     with db() as conn:
         row = conn.execute(
-            "SELECT base_url, api_key, model, context_window FROM ai_configs WHERE capability = ?",
-            (capability,),
+            "SELECT id, name, base_url, api_key FROM ai_providers WHERE id = ?",
+            (provider_id,),
         ).fetchone()
-    if row is None:
-        return None
-    return {"base_url": row["base_url"], "api_key": row["api_key"], "model": row["model"],
-            "context_window": row["context_window"]}
+    return dict(row) if row is not None else None
 
 
-def is_configured(config: dict | None) -> bool:
-    """三项字段都非空才算配置完整。"""
-    return bool(config) and all((config[field] or "").strip() for field in REQUIRED_FIELDS)
+def get_capability_configs(capability: str) -> list[dict]:
+    """某能力的 API 配置，按优先顺序（sort_order, id）返回，含所引用的全局配置。"""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT c.id, c.capability, c.provider_id, c.model, c.context_window, c.sort_order, "
+            "       p.name AS provider_name, p.base_url, p.api_key "
+            "FROM ai_capability_configs c JOIN ai_providers p ON p.id = c.provider_id "
+            "WHERE c.capability = ? ORDER BY c.sort_order, c.id",
+            (capability,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _complete(config: dict) -> bool:
+    return all((config.get(field) or "").strip() for field in REQUIRED_FIELDS)
+
+
+def is_configured(capability: str) -> bool:
+    """该能力至少有一条完整配置（接口地址 / API Key / 模型都非空）。"""
+    return any(_complete(c) for c in get_capability_configs(capability))
+
+
+def resolve_configs(capability: str) -> list[tuple[str, str, str]]:
+    """该能力的全部完整配置，按优先顺序返回 [(base_url, api_key, model), ...]。
+
+    调用方按顺序逐条尝试；建连失败等错误自动切下一条。
+    """
+    cap = get_capability(capability)
+    name = cap["name"] if cap else capability
+    configs = [c for c in get_capability_configs(capability) if _complete(c)]
+    if not configs:
+        raise AIError(
+            f"AI 能力「{name}」尚未配置完整（至少需要一条「全局配置 + 模型」），"
+            "请到「AI 配置」页配置"
+        )
+    return [(c["base_url"].rstrip("/"), c["api_key"], c["model"]) for c in configs]
 
 
 def resolve_config(capability: str) -> tuple[str, str, str]:
-    """读取某能力自己的配置 (base_url, api_key, model)，配置不完整抛 AIError。"""
-    cap = get_capability(capability)
-    name = cap["name"] if cap else capability
-    config = get_stored_config(capability)
-    if not is_configured(config):
-        raise AIError(
-            f"AI 能力「{name}」尚未配置完整（接口地址 / API Key / 模型都要填写），"
-            "请到「AI 配置」页点进该能力完成配置"
-        )
-    return config["base_url"].rstrip("/"), config["api_key"], config["model"]
+    """兼容包装：取优先级最高的一条配置。"""
+    return resolve_configs(capability)[0]
 
 
 def get_context_window(capability: str) -> int:
-    """该能力配置的上下文窗口大小（tokens）；没配置或填 0 返回 0（表示未设置）。"""
-    config = get_stored_config(capability)
-    try:
-        return max(0, int((config or {}).get("context_window") or 0))
-    except (TypeError, ValueError):
-        return 0
+    """该能力第一条（主）配置的上下文窗口；没配置或填 0 返回 0（表示未设置）。"""
+    for config in get_capability_configs(capability):
+        if _complete(config):
+            try:
+                return max(0, int(config.get("context_window") or 0))
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def load_active_prompt(capability: str) -> str:
+    """该能力当前激活的提示词：优先数据库，旧提示词文件仅作迁移种子/兜底。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT content FROM ai_prompts WHERE capability = ? AND is_active = 1",
+            (capability,),
+        ).fetchone()
+    if row is not None and (row["content"] or "").strip():
+        return row["content"]
+    path = PROMPTS_DIR / f"{capability}.md"
+    if path.is_file():
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if text:
+            return text
+    cap = get_capability(capability)
+    name = cap["name"] if cap else capability
+    raise AIError(f"AI 能力「{name}」还没有可用的提示词，请到「AI 配置」页新建或激活一份")
 
 
 def fingerprint(base_url: str, api_key: str) -> str:
@@ -113,61 +171,78 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
         raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
-def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int = 90) -> str:
-    """单轮对话：以 system + 一条 user 消息发起，返回 assistant 回复文本。
+def _all_failed(count: int, last_err: AIError | None) -> AIError:
+    """所有候选配置都失败时的统一错误。"""
+    detail = str(last_err) if last_err else "未知错误"
+    if count > 1:
+        return AIError(f"{count} 条 API 配置都调用失败，最后一条：{detail}")
+    return AIError(detail)
 
-    cfg=(base_url, api_key, model) 为某 AI 能力经 resolve_config 解析出的
-    配置，由调用方传入；没有配置就发起调用直接报错。
+
+def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
+         timeout: int = 90) -> str:
+    """单轮对话：按配置顺序尝试，返回第一条成功配置的回复文本。
+
+    cfgs 为某 AI 能力经 resolve_configs 解析出的有序配置列表；某条调用失败
+    （建连 / HTTP / 空回复）自动换下一条，全部失败抛最后一条错误。
     """
-    if cfg is None:
+    if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    base, key, model = cfg
-    payload = json.dumps({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0.2,
-    }).encode("utf-8")
-    try:
-        body = _request(base, key, "/chat/completions", payload, timeout)
-    except AIError:
-        raise
-    content = body.get("choices", [{}])[0].get("message", {}).get("content")
-    if not isinstance(content, str) or not content.strip():
-        raise AIError("模型返回了空内容")
-    return content
+    last_err: AIError | None = None
+    for base, key, model in cfgs:
+        payload = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": 0.2,
+        }).encode("utf-8")
+        try:
+            body = _request(base, key, "/chat/completions", payload, timeout)
+        except AIError as exc:
+            last_err = exc
+            continue
+        content = body.get("choices", [{}])[0].get("message", {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            last_err = AIError("模型返回了空内容")
+            continue
+        return content
+    raise _all_failed(len(cfgs), last_err)
 
 
 def chat_vision(system: str, user: str, image_urls: list[str],
-                cfg: tuple[str, str, str] | None, timeout: int = 180) -> str:
-    """单轮视觉对话：user 消息为「文本 + 图片」的多模态 content 数组。
+                cfgs: list[tuple[str, str, str]] | None, timeout: int = 180) -> str:
+    """单轮视觉对话：按配置顺序尝试，user 消息为「文本 + 图片」的多模态数组。
 
     image_urls 是 data URL（data:image/png;base64,...），走 OpenAI 兼容的
-    image_url 字段；调用的模型必须支持视觉输入，否则由服务端报错。
+    image_url 字段；调用的模型必须支持视觉输入，否则由服务端报错并换下一条。
     """
-    if cfg is None:
+    if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    base, key, model = cfg
     content = [{"type": "text", "text": user}]
     content.extend({"type": "image_url", "image_url": {"url": url}} for url in image_urls)
-    payload = json.dumps({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
-        ],
-        "temperature": 0.2,
-    }).encode("utf-8")
-    try:
-        body = _request(base, key, "/chat/completions", payload, timeout)
-    except AIError:
-        raise
-    reply = body.get("choices", [{}])[0].get("message", {}).get("content")
-    if not isinstance(reply, str) or not reply.strip():
-        raise AIError("模型返回了空内容")
-    return reply
+    last_err: AIError | None = None
+    for base, key, model in cfgs:
+        payload = json.dumps({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": content},
+            ],
+            "temperature": 0.2,
+        }).encode("utf-8")
+        try:
+            body = _request(base, key, "/chat/completions", payload, timeout)
+        except AIError as exc:
+            last_err = exc
+            continue
+        reply = body.get("choices", [{}])[0].get("message", {}).get("content")
+        if not isinstance(reply, str) or not reply.strip():
+            last_err = AIError("模型返回了空内容")
+            continue
+        return reply
+    raise _all_failed(len(cfgs), last_err)
 
 
 def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout: int):
@@ -193,95 +268,114 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
         raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
-def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
+def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                          timeout: int = 120, temperature: float = 0.2,
-                         usage_out: dict | None = None):
+                         usage_out: dict | None = None, used_out: dict | None = None):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
-    建连直连不走代理；连上后中途读断不再重试（重试会导致增量重复）。
-    调用方自行累积增量得到完整文本。
+    按 cfgs 顺序尝试：建连失败、或连上后还没吐出任何增量就断开时自动换下一条；
+    一旦已经 yield 过增量就不再切换（否则界面会出现重复 / 半截内容）。调用方
+    自行累积增量得到完整文本。
 
-    usage_out 传入 dict 时，把服务端最终 chunk 返回的 usage（prompt_tokens /
-    completion_tokens / total_tokens）写进去；服务端不返回用量就保持为空。
+    usage_out 传入 dict 时写入服务端最终 chunk 的 usage；used_out 传入 dict 时
+    写入实际连上的配置（base_url / model），供调用方记录。
     """
-    if cfg is None:
+    if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    base, key, model = cfg
-    headers = {
-        "Authorization": "Bearer " + key,
-        "Content-Type": "application/json",
-        "Accept": "text/event-stream",
-    }
-
-    def payload_data(extra: dict) -> bytes:
-        return json.dumps({
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "stream": True,
-            **extra,
-        }).encode("utf-8")
 
     # DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走
     # reasoning_content），拖慢首字延迟且白耗 token，用其扩展参数关掉；
     # stream_options.include_usage 让流式响应在最后一个 chunk 返回 token 用量。
     # 严格按 OpenAI 协议的服务端不认识这些参数会回 400，此时逐项去掉重试
-    #（只在错误信息确实提到对应参数时才降级，其他错误原样抛出）。
+    #（只在错误信息确实提到对应参数时才降级，其他错误视为该配置不可用）。
     candidates = [
         {"enable_thinking": False, "stream_options": {"include_usage": True}},
         {"enable_thinking": False},
         {"stream_options": {"include_usage": True}},
         {},
     ]
-    resp = None
     last_err: AIError | None = None
-    bad_params: set[str] = set()   # 服务端已明确拒绝的扩展参数，后续候选里跳过
-    for extra in candidates:
-        if bad_params.intersection(extra):
-            continue
-        try:
-            resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
-            break
-        except AIError as exc:
-            msg = str(exc)
-            if "enable_thinking" in msg:
-                bad_params.add("enable_thinking")
-                last_err = exc
-                continue
-            if "stream_options" in msg or "include_usage" in msg:
-                bad_params.add("stream_options")
-                last_err = exc
-                continue
-            raise
-    if resp is None:
-        raise last_err or AIError("流式连接失败")
+    for base, key, model in cfgs:
+        if usage_out is not None:
+            usage_out.clear()
+        headers = {
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
 
-    try:
-        with resp:
-            for raw in resp:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
+        def payload_data(extra: dict) -> bytes:
+            return json.dumps({
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "stream": True,
+                **extra,
+            }).encode("utf-8")
+
+        resp = None
+        bad_params: set[str] = set()   # 该配置下服务端已明确拒绝的扩展参数
+        for extra in candidates:
+            if bad_params.intersection(extra):
+                continue
+            try:
+                resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
+                break
+            except AIError as exc:
+                msg = str(exc)
+                if "enable_thinking" in msg:
+                    bad_params.add("enable_thinking")
+                    last_err = exc
                     continue
-                data = line[len("data:"):].strip()
-                if not data:
+                if "stream_options" in msg or "include_usage" in msg:
+                    bad_params.add("stream_options")
+                    last_err = exc
                     continue
-                if data == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data)
-                except ValueError:
-                    continue
-                usage = chunk.get("usage")
-                if usage_out is not None and isinstance(usage, dict) and usage:
-                    usage_out.clear()
-                    usage_out.update(usage)
-                delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
-                if isinstance(delta, str) and delta:
-                    yield delta
-    except AIError:
-        raise
-    except Exception as exc:
-        raise AIError(f"流式读取中断：{_brief(exc)}")
+                last_err = exc
+                break   # 该配置建连失败，换下一条
+        if resp is None:
+            continue
+
+        if used_out is not None:
+            used_out.clear()
+            used_out.update({"base_url": base, "model": model})
+        yielded = False
+        try:
+            with resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if not data:
+                        continue
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    usage = chunk.get("usage")
+                    if usage_out is not None and isinstance(usage, dict) and usage:
+                        usage_out.clear()
+                        usage_out.update(usage)
+                    delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
+                    if isinstance(delta, str) and delta:
+                        yielded = True
+                        yield delta
+        except AIError as exc:
+            if yielded:
+                raise
+            last_err = exc
+            continue
+        except Exception as exc:
+            err = AIError(f"流式读取中断：{_brief(exc)}")
+            if yielded:
+                raise err
+            last_err = err
+            continue
+        return   # 该配置正常结束
+    raise _all_failed(len(cfgs), last_err)
 
 
 def list_models(base: str, key: str, timeout: int = 10) -> list[str]:

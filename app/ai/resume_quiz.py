@@ -15,22 +15,19 @@
 抽取、HTML 抽可见文本），不传原始文件：当前 OpenAI 兼容对话接口是纯文
 本的，扫描件抽不出文本会在对话页直接拦截。
 
-提示词维护在 app/prompts/resume_quiz.md，调整面试口径只需要改那个文件。
+提示词在「AI 配置」页维护（存数据库，可多份、一份激活）。
 """
 
 import re
-from pathlib import Path
 
-from .llm import AIError, chat_messages_stream, extract_json_object
-
-PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "resume_quiz.md"
+from .llm import AIError, chat_messages_stream, extract_json_object, load_active_prompt
 
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
 MAX_USER_CHARS = 4000       # 单条候选人消息长度上限
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_active_prompt("resume_quiz")
 
 
 def build_messages(resume_text: str, history: list[dict]) -> list[dict]:
@@ -172,7 +169,7 @@ class SayExtractor:
         return self._text
 
 
-def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int = 2,
+def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts: int = 2,
                 temperature: float = 0.2):
     """流式完成一轮对话（生成器）：yield say 增量文本，return 回复字典。
 
@@ -194,7 +191,7 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
         chunks: list[str] = []
         streamed = False
         usage = {}
-        for delta in chat_messages_stream(messages, cfg, temperature=temperature,
+        for delta in chat_messages_stream(messages, cfgs, temperature=temperature,
                                           usage_out=usage):
             chunks.append(delta)
             text = extractor.feed(delta)

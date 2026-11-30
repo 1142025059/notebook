@@ -5,9 +5,9 @@
 <div class="page-head">
   <div>
     <h1>AI 配置</h1>
-    <p class="muted">每个 AI 能力独立配置调用地址 / API Key / 模型，能力之间互不继承；点进能力做实际配置，配置完整才能使用。</p>
+    <p class="muted">全局配置保存各提供商的接口地址 / API Key；每个能力可引用多条全局配置、各选模型按顺序降级，也可以维护多份提示词并激活其中一份。</p>
   </div>
-  <a class="btn" href="/">返回</a>
+  <a class="btn" href="/ai-config/providers">全局配置</a>
 </div>
 
 <div class="cap-grid">
@@ -17,8 +17,8 @@
     <div class="cap-desc">{{ cap.desc }}</div>
     <div class="cap-state">
       {% if cap.configured %}
-      <span class="badge badge-mastered">已配置</span>
-      <span class="cap-model">{{ cap.model }}</span>
+      <span class="badge badge-mastered">已配置 {{ cap.count }} 条</span>
+      <span class="cap-model">{{ cap.model }}{% if cap.count > 1 %} 等{% endif %}</span>
       {% else %}
       <span class="badge badge-mid">未配置</span>
       {% endif %}

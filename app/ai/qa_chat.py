@@ -12,20 +12,17 @@ SayExtractor 增量解出逐段下发，流结束后按约定 JSON 解析出 que
 开始截断兜底；会话可随时「重新开始」换主题，历史规模天然可控。
 
 消息组装的共享实现在 build_chat_messages，简历页的「询问 AI」（resume_ask
-能力）也用它，只换提示词文件。协议解析、流式抽取、漂移重试 / 降级直接
-复用 resume_quiz 的实现，不重复造。提示词维护在 app/prompts/qa_chat.md，
-调整回答口径只需要改那个文件。
+能力）也用它，只换提示词。协议解析、流式抽取、漂移重试 / 降级直接
+复用 resume_quiz 的实现，不重复造。提示词在「AI 配置」页维护（存数据库，
+可多份、一份激活）。
 """
 
-from pathlib import Path
-
+from .llm import load_active_prompt
 from .resume_quiz import MAX_HISTORY_CHARS
-
-PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "qa_chat.md"
 
 
 def load_prompt() -> str:
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    return load_active_prompt("qa_chat")
 
 
 def build_chat_messages(prompt: str, history: list[dict], resume_text: str = "") -> list[dict]:

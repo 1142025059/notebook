@@ -1,5 +1,35 @@
 {% extends "base.html" %}
 
+{% macro cfg_row(c, providers) -%}
+<div class="cfg-row">
+  <span class="cfg-row-no"></span>
+  <label>全局配置
+    <select name="provider_id">
+      <option value="">选择全局配置</option>
+      {% for p in providers %}
+      <option value="{{ p.id }}" {% if c and p.id == c.provider_id %}selected{% endif %}>{{ p.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>模型
+    <div class="kinput-row">
+      <input type="text" class="cfg-model" name="model" value="{{ c.model if c else '' }}"
+             placeholder="如 qwen3.8-flash">
+      <button type="button" class="btn small cfg-pick">选择模型</button>
+    </div>
+  </label>
+  <label>上下文窗口
+    <input type="number" name="context_window" min="0" max="10000000" step="1024"
+           value="{{ (c.context_window or 0) if c else 0 }}">
+  </label>
+  <div class="cfg-row-actions">
+    <button type="button" class="icon-btn cfg-up" title="上移（提高优先级）">↑</button>
+    <button type="button" class="icon-btn cfg-down" title="下移（降低优先级）">↓</button>
+    <button type="button" class="icon-btn danger cfg-del" title="删除这条">✕</button>
+  </div>
+</div>
+{%- endmacro %}
+
 {% block title %}{{ cap.name }} · AI 配置{% endblock %}
 {% block content %}
 <div class="breadcrumb">
@@ -19,65 +49,106 @@
 {% if saved_note %}<div class="flash">{{ saved_note }}</div>{% endif %}
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
-<div class="card aicap">
-  <p class="aicap-status">
-    {% if configured %}已配置完整，当前模型：<b>{{ form.model }}</b>
-    {% else %}未配置完整：接口地址 / API Key / 模型都要填写并保存，该能力才能使用{% endif %}
-  </p>
-
-  <form method="post" action="/ai-config/{{ cap.key }}" data-capability="{{ cap.key }}">
-    <label>接口地址（Base URL）
-      <input type="text" name="base_url" value="{{ form.base_url }}"
-             placeholder="https://maas.qianwenaiapi.com/compatible-mode/v1">
-    </label>
-    <label>API Key
-      <div class="kinput-row">
-        <input type="password" class="ai-key-input" name="api_key" value="{{ form.api_key }}" autocomplete="off"
-               placeholder="sk-…">
-        <button type="button" class="btn ai-key-toggle">显示</button>
+{# API 配置：多条有序，从上往下依次优先，失败自动降级 #}
+<details class="card aicap">
+  <summary>
+    <span class="aicap-sum-name">API 配置</span>
+    {% if configured %}
+    <span class="badge badge-mastered">{{ config_count }} 条 · 主模型 {{ primary_model }}</span>
+    {% else %}
+    <span class="badge badge-mid">未配置</span>
+    {% endif %}
+  </summary>
+  <div class="aicap-body">
+    <p class="muted">
+      从上到下依次优先：某条配置建连失败 / HTTP 错误 / 还没输出内容就断开时，自动切换下一条；
+      一旦已经开始输出就不再切换。同一个全局配置可以选多次，用不同模型做降级。
+    </p>
+    {% if not providers %}
+    <p class="flash err">
+      还没有全局配置。先到 <a href="/ai-config/providers">全局配置</a> 页面添加提供商（接口地址 + API Key），再回来选择模型。
+    </p>
+    {% endif %}
+    <form method="post" action="/ai-config/{{ cap.key }}/configs">
+      <div class="cfg-rows" id="config-rows">
+        {% for c in configs %}
+        {{ cfg_row(c, providers) }}
+        {% else %}
+        {{ cfg_row(none, providers) }}
+        {% endfor %}
       </div>
-    </label>
-    <label>模型
-      <div class="kinput-row">
-        <input type="text" class="ai-model-input" name="model" value="{{ form.model }}" list="model-list"
-               placeholder="如 qwen3.8-flash">
-        <button type="button" class="btn ai-model-pick">选择模型</button>
-        <button type="button" class="btn ai-model-refresh"
-                title="无视浏览器缓存，重新从接口拉取模型列表">强制刷新</button>
+      <div class="aicap-actions">
+        <button type="button" class="btn small" id="cfg-add" {% if not providers %}disabled{% endif %}>＋ 添加一条</button>
+        <button class="btn primary small" type="submit">保存配置</button>
       </div>
-    </label>
-    <label>上下文窗口（tokens，选填）
-      <input type="number" name="context_window" min="0" max="10000000" step="1024"
-             value="{{ form.context_window or 0 }}"
-             placeholder="如 128000；填 0 表示不显示容量占比">
-    </label>
-    <div class="aicap-actions">
-      {% if configured %}
-      <button type="submit" class="btn small danger" formaction="/ai-config/{{ cap.key }}/clear" formnovalidate
-              onclick="return confirm('清除「{{ cap.name }}」的配置？清除后该能力不可用，直到重新配置。')">清除配置</button>
-      {% endif %}
-      <button class="btn primary small" type="submit">保存配置</button>
+    </form>
+  </div>
+</details>
+
+{# 提示词：多份，一份激活；默认折叠，激活项高亮 #}
+<details class="card aicap">
+  <summary>
+    <span class="aicap-sum-name">提示词</span>
+    {% if active_prompt_name %}
+    <span class="badge badge-mastered">当前激活：{{ active_prompt_name }}</span>
+    {% else %}
+    <span class="badge badge-mid">还没有提示词</span>
+    {% endif %}
+  </summary>
+  <div class="aicap-body">
+    <p class="muted">同一能力的多份提示词共用 API 配置；只有「当前激活」的那份会在调用时使用，点「激活这份」即时切换。内容不超过 5 万字符。</p>
+    <div class="prompt-list">
+      {% for p in prompts %}
+      <details class="prompt-item {% if p.is_active %}active{% endif %}">
+        <summary>
+          <span class="prompt-name">{{ p.name }}</span>
+          {% if p.is_active %}<span class="badge badge-mastered">当前激活</span>{% endif %}
+          <span class="muted">{{ p.updated_at[:16] }}</span>
+        </summary>
+        <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/update">
+          <label>名称
+            <input type="text" name="name" value="{{ p.name }}" maxlength="40" required>
+          </label>
+          <label>提示词内容
+            <textarea name="content" rows="14" spellcheck="false" required>{{ p.content }}</textarea>
+          </label>
+          <div class="aicap-actions">
+            <button class="btn primary small" type="submit">保存</button>
+          </div>
+        </form>
+        <div class="prompt-actions">
+          {% if not p.is_active %}
+          <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/activate">
+            <button class="btn small" type="submit">激活这份</button>
+          </form>
+          {% endif %}
+          <form method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/delete"
+                onsubmit="return confirm('确定删除提示词「{{ p.name }}」？')">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
+        </div>
+      </details>
+      {% endfor %}
+
+      <details class="prompt-item prompt-new">
+        <summary>＋ 新建提示词</summary>
+        <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts">
+          <label>名称
+            <input type="text" name="name" maxlength="40" placeholder="如 简洁版 / 严格版" required>
+          </label>
+          <label>提示词内容
+            <textarea name="content" rows="14" spellcheck="false" required></textarea>
+          </label>
+          <div class="aicap-actions">
+            <button class="btn primary small" type="submit">创建</button>
+          </div>
+        </form>
+      </details>
     </div>
-  </form>
+  </div>
+</details>
 
-  <p class="muted" id="models-note">模型列表加载中…</p>
-</div>
-
-{# 提示词：该能力的系统提示词，展示 + 在线编辑，写回 prompts/{key}.md 后下次调用即生效 #}
-{% if prompt_text %}
-<div class="card aicap">
-  <h2 class="section-title">提示词</h2>
-  <p class="muted">这个能力的系统提示词，维护在 <code>app/prompts/{{ cap.key }}.md</code>。保存即写入该文件（文件随代码进 git，改坏了可还原），下一次调用立即生效。</p>
-  <form method="post" action="/ai-config/{{ cap.key }}/prompt">
-    <textarea name="content" rows="18" spellcheck="false">{{ prompt_text }}</textarea>
-    <div class="aicap-actions">
-      <button class="btn primary small" type="submit">保存提示词</button>
-    </div>
-  </form>
-</div>
-{% endif %}
-
-<datalist id="model-list"></datalist>
+<template id="cfg-row-tpl">{{ cfg_row(none, providers) }}</template>
 
 <div class="mpick" id="mpick" hidden>
   <div class="mpick-panel">
@@ -95,108 +166,55 @@
 
 <script>
 (function () {
-  // 单个能力的配置详情页：模型列表浏览器缓存 24 小时，指纹绑定 Base URL + Key
-  //（换了自动失效），「强制刷新」无视缓存重新拉取。
-  var CACHE_KEY = 'kb_models_cache';
-  var TTL = 24 * 60 * 60 * 1000;
-  var noteEl = document.getElementById('models-note');
-  var currentModels = [];
-  var form = document.querySelector('form[data-capability="{{ cap.key }}"]');
+  // —— API 配置行：添加 / 删除 / 上移下移（DOM 顺序 = 提交顺序 = 优先级）——
+  var rows = document.getElementById('config-rows');
+  var tpl = document.getElementById('cfg-row-tpl');
 
-  function fillDatalist(models) {
-    var dl = document.getElementById('model-list');
-    dl.innerHTML = '';
-    models.forEach(function (m) {
-      var option = document.createElement('option');
-      option.value = m;
-      dl.appendChild(option);
+  function renumber() {
+    Array.prototype.forEach.call(rows.querySelectorAll('.cfg-row'), function (row, i) {
+      var no = row.querySelector('.cfg-row-no');
+      if (no) no.textContent = i + 1;
     });
   }
+  renumber();
 
-  function readCache(fp) {
-    try {
-      var data = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
-      if (!data || data.fp !== fp || !Array.isArray(data.models)) return null;
-      if (Date.now() - data.ts > TTL) return null;
-      return data;
-    } catch (e) { return null; }
-  }
-
-  function saveCache(fp, models) {
-    try {
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ fp: fp, ts: Date.now(), models: models }));
-    } catch (e) { /* 隐私模式等存不了就算了 */ }
-  }
-
-  function ageText(ts) {
-    var mins = Math.round((Date.now() - ts) / 60000);
-    if (mins < 60) return mins + ' 分钟前';
-    if (mins < 24 * 60) return Math.round(mins / 60) + ' 小时前';
-    return Math.round(mins / 1440) + ' 天前';
-  }
-
-  function fetchModels(onDone) {
-    fetch('/ai-config/models?capability={{ cap.key }}')
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (!data.ok) {
-          noteEl.textContent = data.note + '（也可以直接手动输入模型名）';
-          return;
-        }
-        saveCache(data.fp, data.models);
-        fillDatalist(data.models);
-        onDone(data.models);
-      });
-  }
-
-  // 页面加载：该能力配置完整时后台拉一次列表（浏览器缓存 24h 内直接用缓存）
-  (function preloadModels() {
-    var base = form.querySelector('input[name=base_url]').value.trim();
-    var key = form.querySelector('.ai-key-input').value.trim();
-    if (!base || !key) {
-      noteEl.textContent = '先填好接口地址和 API Key 并保存，保存后才能按这份配置拉取模型列表；也可以直接手动输入模型名';
-      return;
-    }
-    var cached = readCache('{{ fp }}');
-    if (cached) {
-      fillDatalist(cached.models);
-      noteEl.textContent = '已用本地缓存：' + cached.models.length + ' 个可用模型（' +
-        ageText(cached.ts) + '更新，24 小时内有效；换了接口地址或 Key 会自动失效）';
-      return;
-    }
-    fetchModels(function (models) {
-      noteEl.textContent = '已获取 ' + models.length + ' 个可用模型（浏览器缓存 24 小时，「强制刷新」可更新）';
-    });
-  })();
-
-  // API Key 显示 / 隐藏
-  var toggle = form.querySelector('.ai-key-toggle');
-  toggle.addEventListener('click', function () {
-    var input = form.querySelector('.ai-key-input');
-    var show = input.type === 'password';
-    input.type = show ? 'text' : 'password';
-    toggle.textContent = show ? '隐藏' : '显示';
+  document.getElementById('cfg-add').addEventListener('click', function () {
+    rows.appendChild(tpl.content.cloneNode(true));
+    renumber();
   });
 
-  // 强制刷新：无视缓存重新拉取
-  form.querySelector('.ai-model-refresh').addEventListener('click', function () {
-    var btn = this;
-    btn.disabled = true;
-    noteEl.textContent = '正在从接口获取模型列表…';
-    fetchModels(function (models) {
-      btn.disabled = false;
-      noteEl.textContent = '已从接口获取 ' + models.length + ' 个可用模型（刚刚刷新）';
-    });
+  rows.addEventListener('click', function (e) {
+    var row = e.target.closest('.cfg-row');
+    if (!row) return;
+    if (e.target.closest('.cfg-del')) {
+      row.remove();
+      renumber();
+      return;
+    }
+    if (e.target.closest('.cfg-up')) {
+      var prev = row.previousElementSibling;
+      if (prev) rows.insertBefore(row, prev);
+      renumber();
+      return;
+    }
+    if (e.target.closest('.cfg-down')) {
+      var next = row.nextElementSibling;
+      if (next) rows.insertBefore(next, row);
+      renumber();
+      return;
+    }
+    if (e.target.closest('.cfg-pick')) openPick(row);
   });
 
-  // —— 选择模型弹窗：搜索 + 点选，回填模型输入框 ——
+  // —— 模型选择弹窗：按该行所选全局配置拉模型列表 ——
   var modal = document.getElementById('mpick');
   var searchInput = document.getElementById('mpick-search');
   var listEl = document.getElementById('mpick-list');
   var countEl = document.getElementById('mpick-count');
-  var targetInput = form.querySelector('.ai-model-input');
+  var currentRow = null;
+  var currentModels = [];
 
-  function renderPickList(filter) {
+  function renderList(filter) {
     var keyword = (filter || '').trim().toLowerCase();
     var matched = currentModels.filter(function (m) {
       return !keyword || m.toLowerCase().indexOf(keyword) !== -1;
@@ -207,18 +225,21 @@
       empty.className = 'mpick-empty';
       empty.textContent = currentModels.length
         ? '（没有匹配「' + filter + '」的模型）'
-        : '（还没有模型列表，先「强制刷新」拉取，或直接手动输入）';
+        : '（还没有模型列表，可以直接手动输入模型名）';
       listEl.appendChild(empty);
     }
     matched.forEach(function (m) {
       var li = document.createElement('li');
       li.textContent = m;
-      if (m === targetInput.value) li.classList.add('active');
+      var target = currentRow ? currentRow.querySelector('.cfg-model') : null;
+      if (target && m === target.value) li.classList.add('active');
       li.addEventListener('click', function () {
-        targetInput.value = m;
-        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+        if (target) {
+          target.value = m;
+          target.dispatchEvent(new Event('input', { bubbles: true }));
+        }
         modal.hidden = true;
-        targetInput.focus();
+        if (target) target.focus();
       });
       listEl.appendChild(li);
     });
@@ -226,36 +247,44 @@
       (keyword ? '（筛选自 ' + currentModels.length + ' 个）' : '');
   }
 
-  form.querySelector('.ai-model-pick').addEventListener('click', function () {
-    searchInput.value = '';
+  function openPick(row) {
+    var sel = row.querySelector('select[name=provider_id]');
+    if (!sel || !sel.value) {
+      if (sel) sel.focus();
+      alert('先在这行选择一个全局配置，再选模型');
+      return;
+    }
+    currentRow = row;
     currentModels = [];
-    renderPickList('');
+    searchInput.value = '';
+    listEl.innerHTML = '';
+    countEl.textContent = '正在获取模型列表…';
     modal.hidden = false;
     searchInput.focus();
-    // 用该能力已保存的配置拉列表；浏览器缓存有效时接口层也很快
-    fetch('/ai-config/models?capability={{ cap.key }}')
+    fetch('/ai-config/models?provider_id=' + encodeURIComponent(sel.value))
       .then(function (res) { return res.json(); })
       .then(function (data) {
         if (!data.ok) {
           countEl.textContent = data.note;
           return;
         }
-        saveCache(data.fp, data.models);
-        currentModels = data.models;
-        fillDatalist(data.models);
-        renderPickList(searchInput.value);
+        currentModels = data.models || [];
+        countEl.textContent = data.note;
+        renderList('');
+      })
+      .catch(function () {
+        countEl.textContent = '获取模型列表失败，可以直接手动输入模型名';
       });
-  });
+  }
 
   searchInput.addEventListener('input', function () {
-    renderPickList(searchInput.value);
+    renderList(searchInput.value);
   });
-
   document.getElementById('mpick-close').addEventListener('click', function () {
     modal.hidden = true;
   });
   modal.addEventListener('click', function (e) {
-    if (e.target === modal) modal.hidden = true;  // 点遮罩关闭
+    if (e.target === modal) modal.hidden = true;
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') modal.hidden = true;

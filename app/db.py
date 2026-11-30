@@ -2,6 +2,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "data" / "notebook.db"
@@ -85,8 +86,8 @@ CREATE TABLE IF NOT EXISTS knowledge_sources (
 );
 CREATE INDEX IF NOT EXISTS idx_knowledge_module ON knowledge_sources(module_id);
 
--- AI 能力配置：每个 AI 能力（拆题导入、简历出题…）保存一份自己的调用配置。
--- 能力之间互不继承、没有全局默认：配置不完整（三项字段任一为空）的能力不可用。
+-- AI 能力配置（旧版，单能力单行；已被下面的 ai_providers + ai_capability_configs
+-- 取代。保留该表和旧数据仅作回滚/迁移来源，新代码不再读写。）
 CREATE TABLE IF NOT EXISTS ai_configs (
     capability     TEXT PRIMARY KEY,
     base_url       TEXT NOT NULL DEFAULT '',
@@ -95,6 +96,46 @@ CREATE TABLE IF NOT EXISTS ai_configs (
     context_window INTEGER NOT NULL DEFAULT 0,
     updated_at     TEXT NOT NULL
 );
+
+-- 全局配置（提供商）：只存名称 / 接口地址 / API Key，不含模型。
+-- 各 AI 能力通过 ai_capability_configs 引用它并各自选模型；
+-- 同一提供商可以被同一能力多次引用（不同模型即降级顺序）。
+CREATE TABLE IF NOT EXISTS ai_providers (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL DEFAULT '',
+    base_url   TEXT NOT NULL DEFAULT '',
+    api_key    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- 每个 AI 能力的 API 配置（多条，sort_order 从小到大依次优先，失败自动降级）。
+CREATE TABLE IF NOT EXISTS ai_capability_configs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    capability     TEXT NOT NULL,
+    provider_id    INTEGER NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
+    model          TEXT NOT NULL DEFAULT '',
+    context_window INTEGER NOT NULL DEFAULT 0,
+    sort_order     INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_cap
+    ON ai_capability_configs(capability, sort_order, id);
+
+-- AI 能力的系统提示词：一个能力可有多份，is_active=1 的那份生效。
+CREATE TABLE IF NOT EXISTS ai_prompts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    capability TEXT NOT NULL,
+    name       TEXT NOT NULL DEFAULT '',
+    content    TEXT NOT NULL DEFAULT '',
+    is_active  INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_prompts_cap ON ai_prompts(capability);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_prompts_active
+    ON ai_prompts(capability) WHERE is_active = 1;
 
 -- 简历问答：导入的简历（HTML / PDF），原文件落盘在 data/files/resumes/<id>/；
 -- content 存解析出的纯文本，供 AI 出题引用；meta 存 JSON（PDF 页数、网页标题等）。
@@ -243,6 +284,76 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_drop_greetings(conn)
     _migrate_seed_resume_ask_config(conn)
     _migrate_chat_usage(conn)
+    _migrate_ai_multi_config(conn)
+    _migrate_seed_ai_prompts(conn)
+
+
+def _migrate_ai_multi_config(conn: sqlite3.Connection) -> None:
+    """旧单条 ai_configs → 全局提供商 + 每能力一条 API 配置。
+
+    一次性迁移（PRAGMA user_version=1 守卫）：避免用户在新界面清空某能力
+    配置后，重启又被旧表数据回灌。旧表数据保留，仅作回滚用途。
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
+        return
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_configs)")}
+    if cols:
+        rows = conn.execute(
+            "SELECT capability, base_url, api_key, model, context_window, updated_at "
+            "FROM ai_configs WHERE capability != 'default' ORDER BY capability"
+        ).fetchall()
+        for row in rows:
+            base = (row["base_url"] or "").strip().rstrip("/")
+            key = (row["api_key"] or "").strip()
+            model = (row["model"] or "").strip()
+            if not (base or key or model):
+                continue
+            provider = conn.execute(
+                "SELECT id FROM ai_providers WHERE base_url = ? AND api_key = ?",
+                (base, key),
+            ).fetchone()
+            ts = row["updated_at"] or now()
+            if provider is None:
+                name = urlsplit(base).hostname or "未命名全局配置"
+                pid = conn.execute(
+                    "INSERT INTO ai_providers (name, base_url, api_key, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (name, base, key, ts, ts),
+                ).lastrowid
+            else:
+                pid = provider["id"]
+            conn.execute(
+                "INSERT INTO ai_capability_configs "
+                "(capability, provider_id, model, context_window, sort_order, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (row["capability"], pid, model, row["context_window"] or 0, ts, ts),
+            )
+    conn.execute("PRAGMA user_version = 1")
+
+
+def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
+    """提示词从文件迁到数据库：每个能力把现有 prompts/{key}.md 导成一份激活的「默认」。"""
+    prompts_dir = ROOT / "app" / "prompts"
+    if not prompts_dir.is_dir():
+        return
+    for path in sorted(prompts_dir.glob("*.md")):
+        capability = path.stem
+        if conn.execute(
+            "SELECT 1 FROM ai_prompts WHERE capability = ? LIMIT 1", (capability,)
+        ).fetchone():
+            continue   # 已有提示词（用户后来新建过多份）就不再导入
+        try:
+            content = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not content:
+            continue
+        ts = now()
+        conn.execute(
+            "INSERT INTO ai_prompts (capability, name, content, is_active, created_at, updated_at) "
+            "VALUES (?, '默认', ?, 1, ?, ?)",
+            (capability, content, ts, ts),
+        )
 
 
 def _migrate_chat_usage(conn: sqlite3.Connection) -> None:

@@ -3,9 +3,9 @@
 原则：AI 调用花钱，所以只在用户显式点击"AI 填入"时触发。
 录入题目、保存作答等任何流程都不得自动调用 AI。
 
-评审提示词维护在 app/prompts/reviewer.md：输出 JSON 协议、评分标准、
-评价和标准回答的要求都记录在这个文件里，调整评审口径只需要改这个文件，
-不用动代码。
+评审提示词在「AI 配置」页维护（存数据库，可多份、一份激活）：输出 JSON
+协议、评分标准、评价和标准回答的要求都记录在提示词里，调整评审口径只需
+要改提示词。
 
 调用分两条路径，输出协议相同：
 - review_answer 同步单次调用，无 JS 时的表单提交回调用；
@@ -14,17 +14,15 @@
 """
 
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import urlsplit
 
-from .llm import AIError, chat, chat_messages_stream, extract_json_object, resolve_config
-
-PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "reviewer.md"
+from .llm import (AIError, chat, chat_messages_stream, extract_json_object,
+                  load_active_prompt, resolve_configs)
 
 
 @dataclass
 class ReviewResult:
-    score: int  # 0-5，评分标准见 prompts/reviewer.md
+    score: int  # 0-5，评分标准见提示词
     comment: str  # 评价：回答得怎么样，有哪些关键错误、表达不当或缺漏
     standard_answer: str  # 标准回答：面试参考答案，答到要点即可
     provider: str = ""
@@ -32,8 +30,8 @@ class ReviewResult:
 
 
 def load_prompt() -> str:
-    """读取评审智能体的提示词（app/prompts/reviewer.md）。"""
-    return PROMPT_PATH.read_text(encoding="utf-8")
+    """读取评审智能体当前激活的提示词。"""
+    return load_active_prompt("reviewer")
 
 
 def _user_message(question_title: str, answer_content: str, module_name: str) -> str:
@@ -67,22 +65,35 @@ def parse_review(raw: str, provider: str = "", model: str = "") -> ReviewResult:
 
 
 def review_answer(question_title: str, answer_content: str, module_name: str = "") -> ReviewResult:
-    """同步版评审：单次调用拿完整回复再解析，能力未配置或调用失败抛 AIError。"""
-    base, api_key, model = resolve_config("reviewer")
-    raw = chat(load_prompt(), _user_message(question_title, answer_content, module_name),
-               cfg=(base, api_key, model))
-    return parse_review(raw, provider=provider_of(base), model=model)
+    """同步版评审：按配置顺序逐条调用，返回实际成功那条的评审结果。
+
+    能力未配置或全部配置调用失败抛 AIError；模型返回内容不符合协议
+    （parse_review 失败）直接抛出，不再尝试下一条配置。
+    """
+    last_err: AIError | None = None
+    for base, api_key, model in resolve_configs("reviewer"):
+        try:
+            raw = chat(load_prompt(), _user_message(question_title, answer_content, module_name),
+                       cfgs=[(base, api_key, model)])
+        except AIError as exc:
+            last_err = exc
+            continue
+        return parse_review(raw, provider=provider_of(base), model=model)
+    raise last_err or AIError("AI 评审调用失败")
 
 
-def stream_review(question_title: str, answer_content: str, module_name: str = "", cfg=None):
+def stream_review(question_title: str, answer_content: str, module_name: str = "",
+                  cfgs=None, used_out: dict | None = None):
     """流式版评审：逐段 yield 模型增量文本，能力未配置或建连失败抛 AIError。
 
-    调用方自行累积增量，收完后用 parse_review 解析并校验。
+    调用方自行累积增量，收完后用 parse_review 解析并校验；used_out 写入
+    实际成功的配置（base_url / model），用于记录评审来源。
     """
     yield from chat_messages_stream(
         [
             {"role": "system", "content": load_prompt()},
             {"role": "user", "content": _user_message(question_title, answer_content, module_name)},
         ],
-        cfg=cfg,
+        cfgs=cfgs,
+        used_out=used_out,
     )
