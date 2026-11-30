@@ -8,6 +8,8 @@
 import hashlib
 import json
 import re
+import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -70,6 +72,29 @@ def _brief(exc: BaseException, limit: int = 160) -> str:
     return str(exc).strip()[:limit] or type(exc).__name__
 
 
+def _is_transient_connect_error(exc: BaseException) -> bool:
+    """建连阶段的瞬时错误：TLS 被对端断开（如 UNEXPECTED_EOF_WHILE_READING）、连接重置。
+
+    这类错误发生在收到任何响应数据之前，重试不会产生重复输出，通常一次重试就能恢复。
+    超时不在此列（重试一个 120s 的超时会让用户等太久），HTTP 错误也不重试（有明确响应体）。
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, (ssl.SSLError, ConnectionResetError, ConnectionAbortedError))
+
+
+def _open_with_retry(opener, req, timeout: int, attempts: int = 3):
+    """打开连接；瞬时 TLS/连接错误自动重试（仅建连阶段，重试安全）。"""
+    for attempt in range(1, attempts + 1):
+        try:
+            return opener.open(req, timeout=timeout)
+        except Exception as exc:
+            if not _is_transient_connect_error(exc) or attempt == attempts:
+                raise
+            time.sleep(0.5 * attempt)
+
+
 def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int) -> dict:
     """OpenAI 兼容请求：一律直连，不走系统代理。"""
     data = None
@@ -80,9 +105,11 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     req = urllib.request.Request(base + path, data=data, headers=headers)
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        with _open_with_retry(opener, req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except Exception as exc:
+        if _is_transient_connect_error(exc):
+            raise AIError(f"连接中断（网络波动或网关异常），请稍后重试：{_brief(exc)}")
         raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
@@ -152,7 +179,7 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(base + "/chat/completions", data=payload,
                                      headers=headers)
-        return opener.open(req, timeout=timeout)
+        return _open_with_retry(opener, req, timeout)
     except urllib.error.HTTPError as exc:
         body = ""
         try:
@@ -161,6 +188,8 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
             pass
         raise AIError(f"{exc} {body}".strip())
     except Exception as exc:
+        if _is_transient_connect_error(exc):
+            raise AIError(f"连接中断（已自动重试 2 次），请稍后重试：{_brief(exc)}")
         raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
