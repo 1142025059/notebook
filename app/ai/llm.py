@@ -418,20 +418,27 @@ def test_chat_model(base_url: str, api_key: str, model: str,
         "model": model,
         "messages": [{"role": "user", "content": "只回复两个字：可用"}],
         "temperature": 0,
-        "max_tokens": 16,
+        "max_tokens": 64,
     }).encode("utf-8")
     try:
         body = _request(base, key, "/chat/completions", payload, timeout)
     except AIError as exc:
         return False, _brief(exc, 200)
-    content = body.get("choices", [{}])[0].get("message", {}).get("content")
-    if not isinstance(content, str) or not content.strip():
-        return False, "模型返回了空内容"
-    reply = " ".join(content.strip().split())[:30]
+    message = body.get("choices", [{}])[0].get("message", {}) or {}
+    content = message.get("content")
+    reasoning = message.get("reasoning_content")
     usage = body.get("usage") or {}
+    tail = ""
     if usage.get("prompt_tokens"):
-        reply += f"（prompt {usage.get('prompt_tokens')} / completion {usage.get('completion_tokens')} tokens）"
-    return True, f"模型可用，回复「{reply}」"
+        tail = f"（prompt {usage.get('prompt_tokens')} / completion {usage.get('completion_tokens')} tokens）"
+    if isinstance(content, str) and content.strip():
+        reply = " ".join(content.strip().split())[:30]
+        return True, f"模型可用，回复「{reply}」{tail}"
+    # 推理模型可能把预算全花在 reasoning_content 上、content 为空，
+    # 只要模型确实产出了内容（思考段或 completion tokens）就算连通可用
+    if (isinstance(reasoning, str) and reasoning.strip()) or (usage.get("completion_tokens") or 0) > 0:
+        return True, f"模型可用（本次只返回了思考内容，可能是推理模型）{tail}"
+    return False, "模型返回了空内容（没有 content / reasoning / tokens）"
 
 
 _FENCE_WRAP_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```\s*$", re.S)

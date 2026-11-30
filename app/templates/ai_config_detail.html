@@ -21,7 +21,9 @@
   </label>
   <label>上下文窗口
     <input type="number" name="context_window" min="0" max="10000000" step="1024"
-           value="{{ (c.context_window or 0) if c else 0 }}">
+           value="{{ c.context_window if c and c.context_window else '' }}"
+           placeholder="如 128000；留空不显示占比"
+           title="该模型的上下文窗口大小（tokens），只用于聊天页的上下文占比显示；留空或 0 表示不显示占比">
   </label>
   <div class="cfg-row-actions">
     <button type="button" class="icon-btn cfg-up" title="上移（提高优先级）">↑</button>
