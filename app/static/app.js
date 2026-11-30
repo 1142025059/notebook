@@ -154,6 +154,11 @@
     var text = el.querySelector('.ctx-usage-text');
     if (!ring || !text) return;
     var used = usage ? (usage.prompt_tokens || 0) + (usage.completion_tokens || 0) : 0;
+    el.title = usage
+      ? '上次请求的真实用量：prompt ' + (usage.prompt_tokens || 0) +
+        ' + 回复 ' + (usage.completion_tokens || 0) + ' = ' + used +
+        ' tokens（接口返回，不是字符数 × 估算系数）'
+      : '还没有完成的请求，暂无用量数据';
     if (!usage) {
       text.textContent = '上下文 —（还没有用量数据）';
       ring.style.setProperty('--p', '0%');
