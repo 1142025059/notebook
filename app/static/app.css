@@ -470,6 +470,15 @@ details.aicap { padding: 0; }
   text-align: right;
 }
 .cfg-row-actions { display: flex; gap: 2px; padding-bottom: 3px; }
+.cfg-test-note {
+  grid-column: 2 / -1;
+  font-size: 12px;
+  color: var(--muted);
+  word-break: break-all;
+}
+.cfg-test-note:empty { display: none; }
+.cfg-test-note.ok { color: var(--good); }
+.cfg-test-note.err { color: var(--bad); }
 
 /* 提示词：多份列表，激活项高亮 */
 .prompt-list { display: flex; flex-direction: column; gap: 8px; }
@@ -494,6 +503,10 @@ details.aicap { padding: 0; }
 .prov-key { margin-top: 2px; font-size: 12px; color: var(--muted); }
 .prov-panel { justify-content: flex-start; overflow-y: auto; gap: 8px; }
 .prov-panel label { font-size: 12px; }
+.prov-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.prov-test-note { font-size: 12px; color: var(--muted); word-break: break-all; }
+.prov-test-note.ok { color: var(--good); }
+.prov-test-note.err { color: var(--bad); }
 
 @media (max-width: 720px) {
   .cfg-row { grid-template-columns: 1fr; align-items: stretch; }

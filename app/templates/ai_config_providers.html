@@ -15,12 +15,16 @@
 
 <div class="cat-grid prov-grid">
   {% for p in providers %}
-  <div class="cat-card prov-card">
+  <div class="cat-card prov-card" data-provider-id="{{ p.id }}">
     <div class="cat-open">
       <div class="cat-name">{{ p.name }}</div>
       <div>
         <div class="prov-url">{{ p.base_url }}</div>
         <div class="prov-key">API Key：{% if p.api_key|length > 4 %}••••{{ p.api_key[-4:] }}{% else %}••••{% endif %}</div>
+      </div>
+      <div class="prov-test-row">
+        <button type="button" class="btn small prov-test">测试连通性</button>
+        <span class="prov-test-note"></span>
       </div>
       <div class="cat-bottom">
         <div class="cat-count">{{ refs.get(p.id, 0) }} 处能力引用</div>
@@ -116,6 +120,28 @@
       var show = keyInput.type === 'password';
       keyInput.type = show ? 'text' : 'password';
       toggle.textContent = show ? '隐藏' : '显示';
+      return;
+    }
+
+    var test = e.target.closest('.prov-test');
+    if (test) {
+      var testCard = test.closest('.cat-card');
+      var note = testCard.querySelector('.prov-test-note');
+      test.disabled = true;
+      note.classList.remove('ok', 'err');
+      note.textContent = '测试中…';
+      fetch('/ai-config/providers/' + testCard.dataset.providerId + '/test', { method: 'POST' })
+        .then(function (res) { return res.json(); })
+        .then(function (r) {
+          note.textContent = (r.ok ? '可用 · ' : '不可用 · ') +
+            (r.ms ? r.ms + 'ms · ' : '') + r.note;
+          note.classList.add(r.ok ? 'ok' : 'err');
+        })
+        .catch(function () {
+          note.textContent = '测试请求失败，请重试';
+          note.classList.add('err');
+        })
+        .finally(function () { test.disabled = false; });
       return;
     }
 

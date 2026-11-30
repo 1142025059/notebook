@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ from .ai.importer import parse_questions
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
+    check_provider,
     fingerprint,
     get_capability_configs,
     get_context_window,
@@ -26,6 +28,7 @@ from .ai.llm import (
     get_providers,
     list_models,
     resolve_configs,
+    test_chat_model,
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
@@ -307,6 +310,37 @@ def ai_provider_delete(provider_id: int, request: Request):
             )
         conn.execute("DELETE FROM ai_providers WHERE id = ?", (provider_id,))
     return _render_ai_providers(request, note=f"已删除全局配置「{provider['name']}」")
+
+
+@app.post("/ai-config/providers/{provider_id}/test")
+def ai_provider_test(provider_id: int):
+    """全局配置连通性测试：拉一次 /models，验证地址 / Key / 网络。"""
+    provider = get_provider(provider_id)
+    if provider is None:
+        return {"ok": False, "note": "全局配置不存在", "ms": 0}
+    started = time.perf_counter()
+    ok, note = check_provider(provider["base_url"], provider["api_key"])
+    return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
+
+
+@app.post("/ai-config/model-test")
+async def ai_model_test(request: Request):
+    """单条 API 配置的模型连通性测试：用该配置发一次最小对话。"""
+    form = await request.form()
+    raw_id = (form.get("provider_id") or "").strip()
+    model = (form.get("model") or "").strip()
+    if not raw_id:
+        return {"ok": False, "note": "先选择全局配置", "ms": 0}
+    try:
+        provider_id = int(raw_id)
+    except ValueError:
+        return {"ok": False, "note": "全局配置参数不合法", "ms": 0}
+    provider = get_provider(provider_id)
+    if provider is None:
+        return {"ok": False, "note": "全局配置不存在", "ms": 0}
+    started = time.perf_counter()
+    ok, note = test_chat_model(provider["base_url"], provider["api_key"], model)
+    return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
 
 
 def _render_ai_config_detail(request: Request, capability: str,

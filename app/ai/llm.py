@@ -165,6 +165,14 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
     try:
         with _open_with_retry(opener, req, timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # 把响应体带进错误信息：模型不存在 / Key 无效等服务端原因都在这里
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            pass
+        raise AIError(f"{exc} {body}".strip())
     except Exception as exc:
         if _is_transient_connect_error(exc):
             raise AIError(f"连接中断（网络波动或网关异常），请稍后重试：{_brief(exc)}")
@@ -383,6 +391,47 @@ def list_models(base: str, key: str, timeout: int = 10) -> list[str]:
     body = _request(base, key, "/models", None, timeout)
     ids = sorted(str(m.get("id", "")) for m in body.get("data", []))
     return [i for i in ids if i]
+
+
+def check_provider(base_url: str, api_key: str, timeout: int = 10) -> tuple[bool, str]:
+    """全局配置连通性测试：拉一次 /models，验证接口地址、Key 和网络是否可用。"""
+    base = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    if not base or not key:
+        return False, "接口地址 / API Key 不完整"
+    try:
+        models = list_models(base, key, timeout)
+    except AIError as exc:
+        return False, _brief(exc, 200)
+    return True, f"连接成功，返回 {len(models)} 个模型"
+
+
+def test_chat_model(base_url: str, api_key: str, model: str,
+                    timeout: int = 30) -> tuple[bool, str]:
+    """单条 API 配置连通性测试：用这条配置发一次最小对话，验证模型是否可用。"""
+    base = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    model = (model or "").strip()
+    if not base or not key or not model:
+        return False, "全局配置 / 模型不完整"
+    payload = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": "只回复两个字：可用"}],
+        "temperature": 0,
+        "max_tokens": 16,
+    }).encode("utf-8")
+    try:
+        body = _request(base, key, "/chat/completions", payload, timeout)
+    except AIError as exc:
+        return False, _brief(exc, 200)
+    content = body.get("choices", [{}])[0].get("message", {}).get("content")
+    if not isinstance(content, str) or not content.strip():
+        return False, "模型返回了空内容"
+    reply = " ".join(content.strip().split())[:30]
+    usage = body.get("usage") or {}
+    if usage.get("prompt_tokens"):
+        reply += f"（prompt {usage.get('prompt_tokens')} / completion {usage.get('completion_tokens')} tokens）"
+    return True, f"模型可用，回复「{reply}」"
 
 
 _FENCE_WRAP_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```\s*$", re.S)

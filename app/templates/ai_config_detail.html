@@ -16,6 +16,7 @@
       <input type="text" class="cfg-model" name="model" value="{{ c.model if c else '' }}"
              placeholder="如 qwen3.8-flash">
       <button type="button" class="btn small cfg-pick">选择模型</button>
+      <button type="button" class="btn small cfg-test">测试</button>
     </div>
   </label>
   <label>上下文窗口
@@ -27,6 +28,7 @@
     <button type="button" class="icon-btn cfg-down" title="下移（降低优先级）">↓</button>
     <button type="button" class="icon-btn danger cfg-del" title="删除这条">✕</button>
   </div>
+  <div class="cfg-test-note"></div>
 </div>
 {%- endmacro %}
 
@@ -204,7 +206,43 @@
       return;
     }
     if (e.target.closest('.cfg-pick')) openPick(row);
+    if (e.target.closest('.cfg-test')) testRow(row);
   });
+
+  function testRow(row) {
+    var sel = row.querySelector('select[name=provider_id]');
+    var modelInput = row.querySelector('.cfg-model');
+    var note = row.querySelector('.cfg-test-note');
+    var btn = row.querySelector('.cfg-test');
+    if (!sel || !sel.value) {
+      if (sel) sel.focus();
+      alert('先在这行选择一个全局配置，再测试模型');
+      return;
+    }
+    if (!modelInput || !modelInput.value.trim()) {
+      if (modelInput) modelInput.focus();
+      alert('先填写要测试的模型名');
+      return;
+    }
+    note.classList.remove('ok', 'err');
+    note.textContent = '测试中…';
+    btn.disabled = true;
+    var data = new FormData();
+    data.append('provider_id', sel.value);
+    data.append('model', modelInput.value.trim());
+    fetch('/ai-config/model-test', { method: 'POST', body: data })
+      .then(function (res) { return res.json(); })
+      .then(function (r) {
+        note.textContent = (r.ok ? '可用 · ' : '不可用 · ') +
+          (r.ms ? r.ms + 'ms · ' : '') + r.note;
+        note.classList.add(r.ok ? 'ok' : 'err');
+      })
+      .catch(function () {
+        note.textContent = '测试请求失败，请重试';
+        note.classList.add('err');
+      })
+      .finally(function () { btn.disabled = false; });
+  }
 
   // —— 模型选择弹窗：按该行所选全局配置拉模型列表 ——
   var modal = document.getElementById('mpick');
