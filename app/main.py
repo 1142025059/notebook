@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 
 from .ai.capabilities import CAPABILITIES, get_capability
 from .ai.importer import parse_questions
+from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
     fingerprint,
@@ -639,9 +640,28 @@ async def question_ai_import(request: Request):
     form = await request.form()
     text = (form.get("text") or "").strip()
     set_title = (form.get("set_title") or "").strip()
-    if not text:
+    uploads = [f for f in form.getlist("images") if getattr(f, "filename", "")]
+    if not text and not uploads:
         return page(request, "question_ai_import.html",
-                    error="请先粘贴要导入的文本", text="", set_title=set_title)
+                    error="请粘贴文本或上传图片", text="", set_title=set_title)
+    if len(uploads) > MAX_IMAGES:
+        return page(request, "question_ai_import.html",
+                    error=f"一次最多上传 {MAX_IMAGES} 张图片", text=text, set_title=set_title)
+
+    # 图片先读入内存并校验；读取多 1 字节用于判断是否超限
+    images = []
+    for upload in uploads:
+        ext = Path(upload.filename or "").suffix.lower()
+        if ext not in IMAGE_EXTS:
+            return page(request, "question_ai_import.html",
+                        error=f"不支持的图片格式：{ext or '无扩展名'}（仅支持 png / jpg / jpeg / webp）",
+                        text=text, set_title=set_title)
+        raw = await upload.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            return page(request, "question_ai_import.html",
+                        error=f"图片「{upload.filename}」超过 10MB，请压缩后再上传",
+                        text=text, set_title=set_title)
+        images.append((raw, ext))
 
     with db() as conn:
         categories = load_categories(conn)
@@ -649,8 +669,14 @@ async def question_ai_import(request: Request):
         return redirect("/")
 
     try:
+        parts = []
+        if images:
+            vcfg = resolve_config("importer_vision")
+            parts.extend(transcribe_image(raw, ext, cfg=vcfg) for raw, ext in images)
+        if text:
+            parts.append(text)
         cfg = resolve_config("importer")
-        rows = parse_questions(text, [(c["id"], c["name"]) for c in categories], cfg=cfg)
+        rows = parse_questions("\n\n".join(parts), [(c["id"], c["name"]) for c in categories], cfg=cfg)
     except AIError as exc:
         return page(request, "question_ai_import.html", error=str(exc), text=text, set_title=set_title)
 

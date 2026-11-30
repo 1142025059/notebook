@@ -103,6 +103,36 @@ def chat(system: str, user: str, cfg: tuple[str, str, str] | None, timeout: int 
     return content
 
 
+def chat_vision(system: str, user: str, image_urls: list[str],
+                cfg: tuple[str, str, str] | None, timeout: int = 180) -> str:
+    """单轮视觉对话：user 消息为「文本 + 图片」的多模态 content 数组。
+
+    image_urls 是 data URL（data:image/png;base64,...），走 OpenAI 兼容的
+    image_url 字段；调用的模型必须支持视觉输入，否则由服务端报错。
+    """
+    if cfg is None:
+        raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
+    base, key, model = cfg
+    content = [{"type": "text", "text": user}]
+    content.extend({"type": "image_url", "image_url": {"url": url}} for url in image_urls)
+    payload = json.dumps({
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": content},
+        ],
+        "temperature": 0.2,
+    }).encode("utf-8")
+    try:
+        body = _request(base, key, "/chat/completions", payload, timeout)
+    except AIError:
+        raise
+    reply = body.get("choices", [{}])[0].get("message", {}).get("content")
+    if not isinstance(reply, str) or not reply.strip():
+        raise AIError("模型返回了空内容")
+    return reply
+
+
 def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout: int):
     """建立流式连接：一律直连，不走系统代理。
 

@@ -17,6 +17,12 @@ CAPABILITIES = [
         "desc": "粘贴面经/笔记文本，一次调用拆成独立题目并从现有分类中挑归属。",
     },
     {
+        "key": "importer_vision",
+        "name": "AI 导入图片识别",
+        "kind": "LLM 调用",
+        "desc": "AI 一键导入时，把上传的面经 / 笔记图片转录为文本，再交给拆题步骤生成题目（需配置视觉模型）。",
+    },
+    {
         "key": "reviewer",
         "name": "AI 评审填入",
         "kind": "LLM 调用",

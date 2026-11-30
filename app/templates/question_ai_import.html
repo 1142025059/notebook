@@ -11,28 +11,33 @@
 <div class="page-head">
   <div>
     <h1>AI 一键导入</h1>
-    <p class="muted">粘贴面经、笔记或任意文本，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
+    <p class="muted">粘贴面经、笔记或上传截图，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
   </div>
   <a class="btn" href="/">返回</a>
 </div>
 
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
-<form class="stack narrow" method="post" action="/questions/ai-import">
+<form class="stack narrow" method="post" action="/questions/ai-import" enctype="multipart/form-data">
   <label>清单标题（可选）
     <input type="text" name="set_title" value="{{ set_title }}" maxlength="80"
            placeholder="例如：字节后端一面。填了标题，解析出的题目会关联到这个清单，之后在首页「清单」里按标题查看">
   </label>
-  <label>待整理文本
-    <textarea name="text" rows="16" required
-              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点……">{{ text }}</textarea>
+  <label>待整理文本（与图片至少提供一项）
+    <textarea name="text" rows="12"
+              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点；只上传图片时这里留空">{{ text }}</textarea>
+  </label>
+  <label>面经图片（可选，最多 5 张）
+    <input type="file" name="images" multiple
+           accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+    <span class="muted">支持 png / jpg / jpeg / webp，单张不超过 10MB。图片先由视觉模型识别为文字，再和上面的文本一起拆题；解析失败时图片需要重新选择。</span>
   </label>
   <div class="ai-status" id="ai-status">
     <span class="spin"></span>
     <span id="ai-status-text">已发送解析请求，正在调用模型拆题… 已等待 0 秒</span>
   </div>
   <div class="form-actions">
-    <span class="muted">调用一次 LLM 拆题；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
+    <span class="muted">调用 LLM 拆题（含图片时会先做图片识别）；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
     <button class="btn ai" type="submit">AI 解析题目</button>
   </div>
 </form>
@@ -46,14 +51,16 @@
   var btn = form.querySelector('button[type="submit"]');
   var status = document.getElementById('ai-status');
   var statusText = document.getElementById('ai-status-text');
+  var fileInput = form.querySelector('input[type="file"]');
   form.addEventListener('submit', function () {
     if (btn.disabled) return;   // 防重复提交
     btn.disabled = true;
     btn.textContent = '解析中…';
     status.classList.add('on');
+    var what = fileInput && fileInput.files.length ? '先识别图片文字、再拆题' : '拆题';
     var start = Date.now();
     var tick = function () {
-      statusText.textContent = '已发送解析请求，正在调用模型拆题… 已等待 ' +
+      statusText.textContent = '已发送解析请求，正在调用模型' + what + '… 已等待 ' +
         Math.floor((Date.now() - start) / 1000) + ' 秒';
     };
     tick();
