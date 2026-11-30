@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}完整上下文 · {{ chat_title }}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="{{ chat_url }}">{{ chat_title }}</a>
+  <span>/</span>
+  <span>完整上下文</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>完整上下文</h1>
+    <p class="muted">
+      {{ cap.name if cap else capability }} · 模型 {{ model }}
+      · {{ messages|length }} 条消息 · 共 {{ total_chars }} 字符
+      {% if context_window %}· 窗口 {{ context_window }} tokens{% endif %}
+    </p>
+  </div>
+  <a class="btn" href="{{ chat_url }}">返回对话</a>
+</div>
+
+{% if dropped %}
+<div class="flash err">
+  历史消息超过 60,000 字符上限，实际发送时已从最早处丢弃 {{ dropped }} 条——下面展示的就是截断后真正会发出去的上下文。
+</div>
+{% endif %}
+
+<p class="muted chat-footnote">
+  按发送顺序展示下一次调用实际拼装的 messages：system（提示词{% if has_resume %} + 简历全文{% endif %}）→ 历史消息{% if draft %} → 末尾是你输入框里的草稿（标记「待发送」）{% endif %}。
+  assistant 显示的是入库文本：面试出题存的是「say + 题干」，不是模型原始的 JSON。
+</p>
+
+<section class="card">
+  <div class="ctx-msg-list">
+    {% for m in messages %}
+    <details class="ctx-msg" {% if loop.first %}open{% endif %}>
+      <summary>
+        <span class="badge">{{ m.role }}</span>
+        <span class="muted">{{ m.content|length }} 字符{% if draft and loop.last %} · 待发送草稿{% endif %}</span>
+      </summary>
+      <pre class="ctx-msg-body">{{ m.content }}</pre>
+    </details>
+    {% endfor %}
+  </div>
+</section>
+
+<p class="muted chat-footnote">
+  上次请求用量：{% if usage %}prompt {{ usage.prompt_tokens }} + 回复 {{ usage.completion_tokens }} = {{ usage.total_tokens }} tokens{% else %}暂无（还没有完成过请求，或接口没有返回 usage）{% endif %}
+  {% if not context_window %}· 窗口容量未设置，可到 <a href="/ai-config/{{ capability }}">AI 配置</a> 填写后显示占比{% endif %}
+</p>
+{% endblock %}

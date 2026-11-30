@@ -20,6 +20,11 @@
           onsubmit="return confirm('重新开始这场对话？聊天记录会清空，已沉淀的题目草稿保留。')">
       <button class="btn" type="submit">重新开始</button>
     </form>
+    <form method="post" action="/resumes/{{ current.id }}/ask/context" target="_blank" id="ctx-form"
+          title="查看下一次发送给模型的完整上下文（包含输入框里的草稿）">
+      <input type="hidden" name="draft" id="ctx-draft">
+      <button class="btn" type="submit">查看上下文</button>
+    </form>
     <a class="btn" href="/resumes/{{ current.id }}">返回简历</a>
   </div>
 </div>
@@ -43,9 +48,14 @@
              placeholder="针对这份简历提问，如「这段项目经历可能被怎么追问？」">
       <button class="btn primary" type="submit" id="chat-send">发送</button>
     </form>
+    <div class="ctx-usage" id="ctx-usage"
+         data-window="{{ context_window }}"
+         data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
+         data-completion="{{ usage.completion_tokens if usage else 0 }}"
+         data-has="{{ 1 if usage else 0 }}"></div>
   </div>
 </section>
-<p class="muted chat-footnote">回答流式输出并实时渲染 Markdown；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/qa_chat">AI 配置</a> 页调整。</p>
+<p class="muted chat-footnote">回答流式输出并实时渲染 Markdown；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/resume_ask">AI 配置</a> 页调整。</p>
 
 <script>
 // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回；
@@ -56,6 +66,15 @@
   var input = document.getElementById('chat-input');
   var sendBtn = document.getElementById('chat-send');
   log.scrollTop = log.scrollHeight;
+
+  // app.js 是 defer 加载，晚于模板内联脚本执行：等 DOMContentLoaded 再初始化指示器
+  document.addEventListener('DOMContentLoaded', function () {
+    nbCtxInit(document.getElementById('ctx-usage'));
+  });
+  var ctxForm = document.getElementById('ctx-form');
+  if (ctxForm) ctxForm.addEventListener('submit', function () {
+    document.getElementById('ctx-draft').value = input.value.trim().slice(0, 4000);
+  });
 
   function bubble(role, html) {
     var div = document.createElement('div');
@@ -176,6 +195,7 @@
             renderMarkdown(asstDiv, sayText);
           }
           if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
+          if (data.usage) nbCtxUpdate(data.usage);
         } else if (ev === 'error') {
           throw new Error(data.error || '调用失败，请重试');
         }

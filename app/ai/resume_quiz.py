@@ -188,11 +188,14 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
     温度；问答类保持低温求稳。
     """
     reply = None
+    usage: dict = {}
     for attempt in range(1, attempts + 1):
         extractor = SayExtractor()
         chunks: list[str] = []
         streamed = False
-        for delta in chat_messages_stream(messages, cfg, temperature=temperature):
+        usage = {}
+        for delta in chat_messages_stream(messages, cfg, temperature=temperature,
+                                          usage_out=usage):
             chunks.append(delta)
             text = extractor.feed(delta)
             if text:
@@ -211,4 +214,5 @@ def stream_turn(messages: list[dict], cfg: tuple[str, str, str], attempts: int =
         reply = {"say": say[:2000], "question": "", "done": False, "drifted": True}
     else:
         reply["drifted"] = False
+    reply["usage"] = usage or None
     return reply

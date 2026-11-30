@@ -623,6 +623,48 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .chat-input-row input { flex: 1; min-width: 0; }
 .chat-footnote { margin-top: 10px; font-size: 12.5px; }
 
+/* 聊天页底部的上下文用量指示（类似 ZCode）：圆环 + 已用 / 窗口 tokens */
+.ctx-usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.ctx-ring {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--primary) var(--p, 0%), var(--border) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+}
+.ctx-ring.warn { background: conic-gradient(var(--mid) var(--p, 0%), var(--border) 0); }
+.ctx-ring.bad { background: conic-gradient(var(--bad) var(--p, 0%), var(--border) 0); }
+
+/* 完整上下文调试页：每条消息一个可折叠块 */
+.ctx-msg-list { display: flex; flex-direction: column; gap: 8px; }
+.ctx-msg {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.ctx-msg summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.ctx-msg-body {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  max-height: 480px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg);
+  border-radius: 6px;
+  font: 12px/1.7 "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+}
+
 /* AI 同步任务执行中的状态行（AI 一键导入等整页提交表单） */
 .ai-status {
   display: none;

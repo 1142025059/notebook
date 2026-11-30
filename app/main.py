@@ -20,6 +20,7 @@ from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcr
 from .ai.llm import (
     AIError,
     fingerprint,
+    get_context_window,
     get_stored_config,
     is_configured,
     list_models,
@@ -217,7 +218,8 @@ def ai_config_page(request: Request):
 def _render_ai_config_detail(request: Request, capability: str,
                              saved_note: str = "", error: str = ""):
     cap = get_capability(capability)
-    stored = get_stored_config(capability) or {"base_url": "", "api_key": "", "model": ""}
+    stored = get_stored_config(capability) or {"base_url": "", "api_key": "", "model": "",
+                                              "context_window": 0}
     # 模型列表缓存指纹绑定地址 + Key，两者已填时才传给前端做缓存复用
     has_base_key = bool(stored["base_url"].strip() and stored["api_key"].strip())
     # 各能力的系统提示词落在 prompts/{capability}.md，页面上展示并可直接编辑
@@ -268,6 +270,16 @@ async def ai_config_save(capability: str, request: Request):
     base = (form.get("base_url") or "").strip()
     key = (form.get("api_key") or "").strip()
     model = (form.get("model") or "").strip()
+    window_raw = (form.get("context_window") or "").strip()
+    try:
+        context_window = int(window_raw) if window_raw else 0
+    except ValueError:
+        return _render_ai_config_detail(
+            request, capability,
+            error="上下文窗口要填整数（tokens），不填按 0 处理（不显示容量占比）")
+    if context_window < 0 or context_window > 10_000_000:
+        return _render_ai_config_detail(
+            request, capability, error="上下文窗口超出范围（0 ~ 10,000,000 tokens）")
     if "://" in key:
         return _render_ai_config_detail(request, capability,
                                         error="API Key 里粘贴的内容带 ://，像是把接口地址贴到了 Key 框里，检查一下两个框")
@@ -277,11 +289,12 @@ async def ai_config_save(capability: str, request: Request):
             conn.execute("DELETE FROM ai_configs WHERE capability = ?", (capability,))
         else:
             conn.execute(
-                "INSERT INTO ai_configs (capability, base_url, api_key, model, updated_at) "
-                "VALUES (?, ?, ?, ?, ?) "
+                "INSERT INTO ai_configs (capability, base_url, api_key, model, context_window, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(capability) DO UPDATE SET base_url = excluded.base_url, "
-                "api_key = excluded.api_key, model = excluded.model, updated_at = excluded.updated_at",
-                (capability, base, key, model, now()),
+                "api_key = excluded.api_key, model = excluded.model, "
+                "context_window = excluded.context_window, updated_at = excluded.updated_at",
+                (capability, base, key, model, context_window, now()),
             )
     # 完整性判定放在事务提交后读，避免另一个连接读到未提交的写入
     if clearing:
@@ -1105,7 +1118,9 @@ def resume_quiz_page(request: Request, resume_id: int):
         if current is None:
             return redirect("/resumes")
         messages = get_resume_chat(conn, resume_id)
-    return page(request, "resume_quiz.html", current=current, messages=messages)
+        usage = _last_chat_usage(conn, "resume_chat_messages", "resume_id", resume_id)
+    return page(request, "resume_quiz.html", current=current, messages=messages,
+                usage=usage, context_window=get_context_window("resume_quiz"))
 
 
 class QuizSendIn(BaseModel):
@@ -1114,6 +1129,22 @@ class QuizSendIn(BaseModel):
 
 def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _last_chat_usage(conn, table: str, key_col: str, key_val: int) -> dict | None:
+    """最近一条 assistant 消息的 token 用量（聊天页上下文指示用）；没有就返回 None。"""
+    row = conn.execute(
+        f"SELECT prompt_tokens, completion_tokens FROM {table} "
+        f"WHERE {key_col} = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+        (key_val,),
+    ).fetchone()
+    if row is None or not (row["prompt_tokens"] or row["completion_tokens"]):
+        return None
+    return {
+        "prompt_tokens": row["prompt_tokens"] or 0,
+        "completion_tokens": row["completion_tokens"] or 0,
+        "total_tokens": (row["prompt_tokens"] or 0) + (row["completion_tokens"] or 0),
+    }
 
 
 @app.post("/resumes/{resume_id}/quiz/send")
@@ -1180,15 +1211,18 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             yield _sse_event("error", {"error": str(exc)})
             return
 
+        usage = reply.get("usage") or {}
         # 题目本身就是本轮对话内容的一部分：say 没带问题时补上，保证聊天里看得到题
         stored = reply["say"]
         if reply["question"] and reply["question"] not in reply["say"]:
             stored = reply["say"] + "\n\n" + reply["question"]
         with db() as conn:
             conn.execute(
-                "INSERT INTO resume_chat_messages (resume_id, role, content, created_at) "
-                "VALUES (?, 'assistant', ?, ?)",
-                (resume_id, stored, now()),
+                "INSERT INTO resume_chat_messages (resume_id, role, content, "
+                "prompt_tokens, completion_tokens, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                (resume_id, stored, usage.get("prompt_tokens", 0) or 0,
+                 usage.get("completion_tokens", 0) or 0, now()),
             )
             question_saved = False
             if reply["question"] and conn.execute(
@@ -1204,7 +1238,7 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                 question_saved = True
             conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
         yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
-                                  "done": reply["done"]})
+                                  "done": reply["done"], "usage": reply.get("usage")})
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
@@ -1248,7 +1282,9 @@ def resume_ask_page(request: Request, resume_id: int):
             return redirect("/resumes")
         session_id = _get_or_create_resume_ask_session(conn, current)
         messages = get_qa_chat(conn, session_id)
-    return page(request, "resume_qa.html", current=current, messages=messages)
+        usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
+    return page(request, "resume_qa.html", current=current, messages=messages,
+                usage=usage, context_window=get_context_window("resume_ask"))
 
 
 @app.post("/resumes/{resume_id}/ask/send")
@@ -1318,11 +1354,14 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
         # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
         # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
         draft_title = reply["question"] or _fallback_draft_title(content, reply)
+        usage = reply.get("usage") or {}
         with db() as conn:
             conn.execute(
-                "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
-                "VALUES (?, 'assistant', ?, ?)",
-                (session_id, stored, now()),
+                "INSERT INTO qa_chat_messages (session_id, role, content, "
+                "prompt_tokens, completion_tokens, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                 usage.get("completion_tokens", 0) or 0, now()),
             )
             question_saved = False
             if draft_title and conn.execute(
@@ -1339,7 +1378,8 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
             )
-        yield _sse_event("done", {"reply": stored, "question_saved": question_saved})
+        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
+                                  "usage": reply.get("usage")})
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
@@ -1491,6 +1531,7 @@ def render_qa_session(request: Request, session_id: int):
             # 简历下的「询问 AI」会话从简历页进入，不混进知识问答列表
             return redirect(f"/resumes/{current['resume_id']}/ask")
         messages = get_qa_chat(conn, session_id)
+        usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
         questions = conn.execute(
             "SELECT * FROM qa_questions WHERE session_id = ? ORDER BY id",
             (session_id,),
@@ -1503,6 +1544,7 @@ def render_qa_session(request: Request, session_id: int):
         request, "qa_session.html",
         current=current, messages=messages, questions=questions, categories=categories,
         pending_count=pending_count, added_count=len(questions) - pending_count,
+        usage=usage, context_window=get_context_window("qa_chat"),
         back=f"/qa/{session_id}",
         edit_id=int(edit_id) if edit_id.isdigit() else 0,
         add_id=int(add_id) if add_id.isdigit() else 0,
@@ -1577,11 +1619,14 @@ def qa_send(session_id: int, body: QuizSendIn):
         # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
         # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
         draft_title = reply["question"] or _fallback_draft_title(content, reply)
+        usage = reply.get("usage") or {}
         with db() as conn:
             conn.execute(
-                "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
-                "VALUES (?, 'assistant', ?, ?)",
-                (session_id, stored, now()),
+                "INSERT INTO qa_chat_messages (session_id, role, content, "
+                "prompt_tokens, completion_tokens, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                 usage.get("completion_tokens", 0) or 0, now()),
             )
             question_saved = False
             if draft_title and conn.execute(
@@ -1598,7 +1643,8 @@ def qa_send(session_id: int, body: QuizSendIn):
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
             )
-        yield _sse_event("done", {"reply": stored, "question_saved": question_saved})
+        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
+                                  "usage": reply.get("usage")})
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
@@ -1614,6 +1660,106 @@ def qa_reset(session_id: int):
             return redirect("/qa")
         conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (session_id,))
     return redirect(f"/qa/{session_id}")
+
+
+# ---------- 聊天上下文调试：下一次发送会拼装的完整 messages ----------
+
+async def _context_draft(request: Request) -> str:
+    """上下文调试页的草稿参数：POST 时取表单，按发送路径同样清洗 / 截断。"""
+    if request.method != "POST":
+        return ""
+    form = await request.form()
+    return clean_empty_headings((form.get("draft") or "").strip())[:MAX_USER_CHARS]
+
+
+def _render_chat_context(request: Request, *, capability: str, chat_title: str,
+                         chat_url: str, messages: list[dict], history_count: int,
+                         draft: str, usage: dict | None, has_resume: bool):
+    """渲染「下一次发送的完整上下文」调试页（与发送共用同一套 build 函数）。"""
+    cfg = get_stored_config(capability) or {}
+    kept = max(0, len(messages) - 1)   # 减去 system，剩下的是实际保留的历史 + 草稿
+    expected = history_count + (1 if draft else 0)
+    return page(
+        request, "chat_context.html",
+        capability=capability, cap=get_capability(capability),
+        model=(cfg.get("model") or "").strip() or "（未配置）",
+        chat_title=chat_title, chat_url=chat_url, messages=messages,
+        context_window=get_context_window(capability), usage=usage,
+        draft=draft, has_resume=has_resume,
+        total_chars=sum(len(m["content"]) for m in messages),
+        dropped=max(0, expected - kept),
+    )
+
+
+@app.api_route("/qa/{session_id}/context", methods=["GET", "POST"])
+async def qa_context_page(request: Request, session_id: int):
+    """调试：展示下一次发送给 LLM 的完整上下文（含输入框草稿）。"""
+    draft = await _context_draft(request)
+    with db() as conn:
+        session = get_qa_session(conn, session_id)
+        if session is None:
+            return redirect("/qa")
+        if session["resume_id"]:
+            return redirect(f"/resumes/{session['resume_id']}/ask/context")
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_qa_chat(conn, session_id)
+        ]
+        usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
+    send = history + ([{"role": "user", "content": draft}] if draft else [])
+    messages = build_qa_messages(send)
+    return _render_chat_context(
+        request, capability="qa_chat", chat_title=session["name"],
+        chat_url=f"/qa/{session_id}", messages=messages, history_count=len(history),
+        draft=draft, usage=usage, has_resume=False,
+    )
+
+
+@app.api_route("/resumes/{resume_id}/ask/context", methods=["GET", "POST"])
+async def resume_ask_context_page(request: Request, resume_id: int):
+    """调试：简历询问 AI 下一次发送的完整上下文。"""
+    draft = await _context_draft(request)
+    with db() as conn:
+        resume = get_resume(conn, resume_id)
+        if resume is None:
+            return redirect("/resumes")
+        session_id = _get_or_create_resume_ask_session(conn, resume)
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_qa_chat(conn, session_id)
+        ]
+        usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
+    send = history + ([{"role": "user", "content": draft}] if draft else [])
+    messages = build_resume_ask_messages(send, resume_text=resume["content"])
+    return _render_chat_context(
+        request, capability="resume_ask", chat_title=resume["name"],
+        chat_url=f"/resumes/{resume_id}/ask", messages=messages,
+        history_count=len(history), draft=draft, usage=usage,
+        has_resume=bool(resume["content"].strip()),
+    )
+
+
+@app.api_route("/resumes/{resume_id}/quiz/context", methods=["GET", "POST"])
+async def resume_quiz_context_page(request: Request, resume_id: int):
+    """调试：面试出题下一次发送的完整上下文。"""
+    draft = await _context_draft(request)
+    with db() as conn:
+        resume = get_resume(conn, resume_id)
+        if resume is None:
+            return redirect("/resumes")
+        history = [
+            {"role": m["role"], "content": m["content"]}
+            for m in get_resume_chat(conn, resume_id)
+        ]
+        usage = _last_chat_usage(conn, "resume_chat_messages", "resume_id", resume_id)
+    send = history + ([{"role": "user", "content": draft}] if draft else [])
+    messages = build_messages(resume["content"], send)
+    return _render_chat_context(
+        request, capability="resume_quiz", chat_title=resume["name"],
+        chat_url=f"/resumes/{resume_id}/quiz", messages=messages,
+        history_count=len(history), draft=draft, usage=usage,
+        has_resume=bool(resume["content"].strip()),
+    )
 
 
 @app.post("/qa/questions/{rq_id}/update")

@@ -25,12 +25,13 @@ def get_stored_config(capability: str) -> dict | None:
     """该能力在数据库里保存的独立配置行（可能不存在）。"""
     with db() as conn:
         row = conn.execute(
-            "SELECT base_url, api_key, model FROM ai_configs WHERE capability = ?",
+            "SELECT base_url, api_key, model, context_window FROM ai_configs WHERE capability = ?",
             (capability,),
         ).fetchone()
     if row is None:
         return None
-    return {"base_url": row["base_url"], "api_key": row["api_key"], "model": row["model"]}
+    return {"base_url": row["base_url"], "api_key": row["api_key"], "model": row["model"],
+            "context_window": row["context_window"]}
 
 
 def is_configured(config: dict | None) -> bool:
@@ -49,6 +50,15 @@ def resolve_config(capability: str) -> tuple[str, str, str]:
             "请到「AI 配置」页点进该能力完成配置"
         )
     return config["base_url"].rstrip("/"), config["api_key"], config["model"]
+
+
+def get_context_window(capability: str) -> int:
+    """该能力配置的上下文窗口大小（tokens）；没配置或填 0 返回 0（表示未设置）。"""
+    config = get_stored_config(capability)
+    try:
+        return max(0, int((config or {}).get("context_window") or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def fingerprint(base_url: str, api_key: str) -> str:
@@ -155,11 +165,15 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
 
 
 def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
-                         timeout: int = 120, temperature: float = 0.2):
+                         timeout: int = 120, temperature: float = 0.2,
+                         usage_out: dict | None = None):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
     建连直连不走代理；连上后中途读断不再重试（重试会导致增量重复）。
     调用方自行累积增量得到完整文本。
+
+    usage_out 传入 dict 时，把服务端最终 chunk 返回的 usage（prompt_tokens /
+    completion_tokens / total_tokens）写进去；服务端不返回用量就保持为空。
     """
     if cfg is None:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
@@ -181,14 +195,37 @@ def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
 
     # DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走
     # reasoning_content），拖慢首字延迟且白耗 token，用其扩展参数关掉；
-    # 严格按 OpenAI 协议的服务端不认识该参数会回 400，此时自动去掉重试。
-    try:
-        resp = _connect_stream(base, key, headers,
-                               payload_data({"enable_thinking": False}), timeout)
-    except AIError as exc:
-        if "enable_thinking" not in str(exc):
+    # stream_options.include_usage 让流式响应在最后一个 chunk 返回 token 用量。
+    # 严格按 OpenAI 协议的服务端不认识这些参数会回 400，此时逐项去掉重试
+    #（只在错误信息确实提到对应参数时才降级，其他错误原样抛出）。
+    candidates = [
+        {"enable_thinking": False, "stream_options": {"include_usage": True}},
+        {"enable_thinking": False},
+        {"stream_options": {"include_usage": True}},
+        {},
+    ]
+    resp = None
+    last_err: AIError | None = None
+    bad_params: set[str] = set()   # 服务端已明确拒绝的扩展参数，后续候选里跳过
+    for extra in candidates:
+        if bad_params.intersection(extra):
+            continue
+        try:
+            resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
+            break
+        except AIError as exc:
+            msg = str(exc)
+            if "enable_thinking" in msg:
+                bad_params.add("enable_thinking")
+                last_err = exc
+                continue
+            if "stream_options" in msg or "include_usage" in msg:
+                bad_params.add("stream_options")
+                last_err = exc
+                continue
             raise
-        resp = _connect_stream(base, key, headers, payload_data({}), timeout)
+    if resp is None:
+        raise last_err or AIError("流式连接失败")
 
     try:
         with resp:
@@ -205,6 +242,10 @@ def chat_messages_stream(messages: list[dict], cfg: tuple[str, str, str] | None,
                     chunk = json.loads(data)
                 except ValueError:
                     continue
+                usage = chunk.get("usage")
+                if usage_out is not None and isinstance(usage, dict) and usage:
+                    usage_out.clear()
+                    usage_out.update(usage)
                 delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
                 if isinstance(delta, str) and delta:
                     yield delta

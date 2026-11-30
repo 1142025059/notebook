@@ -136,3 +136,59 @@
     renderNow();
   });
 })();
+
+// ---------- 聊天上下文用量指示 ----------
+// 聊天页底部的圆环 + 「已用 / 窗口容量 · 百分比」。用量来自上游模型返回的
+// usage（prompt + completion），窗口容量在 AI 配置页按能力填写；未填写时
+// 只显示已用 token 数。三处聊天模板共用：页面加载时按 data-* 初始渲染，
+// 每轮回答结束（SSE done 事件）时调用 nbCtxUpdate 实时刷新。
+(function () {
+  function fmtTokens(n) {
+    if (n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+    if (n >= 1000) return (n / 1000).toFixed(1) + 'k';
+    return String(n);
+  }
+
+  function paint(el, usage, windowSize) {
+    var ring = el.querySelector('.ctx-ring');
+    var text = el.querySelector('.ctx-usage-text');
+    if (!ring || !text) return;
+    var used = usage ? (usage.prompt_tokens || 0) + (usage.completion_tokens || 0) : 0;
+    if (!usage) {
+      text.textContent = '上下文 —（还没有用量数据）';
+      ring.style.setProperty('--p', '0%');
+      ring.classList.remove('warn', 'bad');
+      return;
+    }
+    if (windowSize > 0) {
+      var pct = Math.min(100, used * 100 / windowSize);
+      text.textContent = '上下文 ' + fmtTokens(used) + ' / ' + fmtTokens(windowSize) +
+        ' tokens · ' + pct.toFixed(1) + '%';
+      ring.style.setProperty('--p', pct.toFixed(2) + '%');
+      ring.classList.toggle('warn', pct >= 70 && pct < 90);
+      ring.classList.toggle('bad', pct >= 90);
+    } else {
+      text.textContent = '上下文 ' + fmtTokens(used) + ' tokens（窗口容量未设置，可在 AI 配置页填写）';
+      ring.style.setProperty('--p', '0%');
+      ring.classList.remove('warn', 'bad');
+    }
+  }
+
+  window.nbCtxInit = function (el) {
+    if (!el) return;
+    var usage = el.dataset.has === '1' ? {
+      prompt_tokens: parseInt(el.dataset.prompt || '0', 10) || 0,
+      completion_tokens: parseInt(el.dataset.completion || '0', 10) || 0
+    } : null;
+    var windowSize = parseInt(el.dataset.window || '0', 10) || 0;
+    el.innerHTML = '<span class="ctx-ring" aria-hidden="true"></span>' +
+                   '<span class="ctx-usage-text"></span>';
+    paint(el, usage, windowSize);
+    el.nbSetUsage = function (next) { paint(el, next, windowSize); };
+  };
+
+  window.nbCtxUpdate = function (usage) {
+    var el = document.getElementById('ctx-usage');
+    if (el && el.nbSetUsage) el.nbSetUsage(usage);
+  };
+})();

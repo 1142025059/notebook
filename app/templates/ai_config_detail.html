@@ -46,6 +46,11 @@
                 title="无视浏览器缓存，重新从接口拉取模型列表">强制刷新</button>
       </div>
     </label>
+    <label>上下文窗口（tokens，选填）
+      <input type="number" name="context_window" min="0" max="10000000" step="1024"
+             value="{{ form.context_window or 0 }}"
+             placeholder="如 128000；填 0 表示不显示容量占比">
+    </label>
     <div class="aicap-actions">
       {% if configured %}
       <button type="submit" class="btn small danger" formaction="/ai-config/{{ cap.key }}/clear" formnovalidate

@@ -88,11 +88,12 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_module ON knowledge_sources(module_id);
 -- AI 能力配置：每个 AI 能力（拆题导入、简历出题…）保存一份自己的调用配置。
 -- 能力之间互不继承、没有全局默认：配置不完整（三项字段任一为空）的能力不可用。
 CREATE TABLE IF NOT EXISTS ai_configs (
-    capability TEXT PRIMARY KEY,
-    base_url   TEXT NOT NULL DEFAULT '',
-    api_key    TEXT NOT NULL DEFAULT '',
-    model      TEXT NOT NULL DEFAULT '',
-    updated_at TEXT NOT NULL
+    capability     TEXT PRIMARY KEY,
+    base_url       TEXT NOT NULL DEFAULT '',
+    api_key        TEXT NOT NULL DEFAULT '',
+    model          TEXT NOT NULL DEFAULT '',
+    context_window INTEGER NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL
 );
 
 -- 简历问答：导入的简历（HTML / PDF），原文件落盘在 data/files/resumes/<id>/；
@@ -131,6 +132,8 @@ CREATE TABLE IF NOT EXISTS resume_chat_messages (
     resume_id  INTEGER NOT NULL REFERENCES resumes(id) ON DELETE CASCADE,
     role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
     content    TEXT NOT NULL,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
@@ -153,6 +156,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     session_id INTEGER NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
     role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
     content    TEXT NOT NULL,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
@@ -237,6 +242,28 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_qa_sessions_resume(conn)
     _migrate_drop_greetings(conn)
     _migrate_seed_resume_ask_config(conn)
+    _migrate_chat_usage(conn)
+
+
+def _migrate_chat_usage(conn: sqlite3.Connection) -> None:
+    """聊天消息记录 token 用量、AI 配置记录上下文窗口（聊天页上下文指示用）。"""
+    for table in ("qa_chat_messages", "resume_chat_messages"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if not cols:
+            continue
+        if "prompt_tokens" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0"
+            )
+        if "completion_tokens" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0"
+            )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_configs)")}
+    if cols and "context_window" not in cols:
+        conn.execute(
+            "ALTER TABLE ai_configs ADD COLUMN context_window INTEGER NOT NULL DEFAULT 0"
+        )
 
 
 def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
