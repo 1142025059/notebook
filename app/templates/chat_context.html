@@ -34,7 +34,7 @@
 <section class="card">
   <div class="ctx-msg-list">
     {% for m in messages %}
-    <details class="ctx-msg" {% if loop.first %}open{% endif %}>
+    <details class="ctx-msg">
       <summary>
         <span class="badge">{{ m.role }}</span>
         <span class="muted">{{ m.content|length }} 字符{% if draft and loop.last %} · 待发送草稿{% endif %}</span>
