@@ -82,7 +82,7 @@ def get_import_status(import_id: int) -> dict:
 
 
 @mcp.tool(
-    description="按题干关键词搜索已有题目，用于查重或确认是否已收录。",
+    description="按题干关键词搜索已有题目；需要确认是否已收录时使用。",
     annotations=ToolAnnotations(read_only_hint=True),
 )
 def search_questions(query: str = "", category: str = "", limit: int = 20) -> dict:
@@ -98,7 +98,7 @@ def get_question(question_id: int) -> dict:
 
 
 @mcp.tool(
-    description="按标题/正文关键词搜索已有知识总结，用于查重。",
+    description="按标题/正文关键词搜索已有知识总结；需要确认是否已收录时使用。",
     annotations=ToolAnnotations(read_only_hint=True),
 )
 def search_summaries(query: str = "", category: str = "", limit: int = 20) -> dict:

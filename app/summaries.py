@@ -75,7 +75,7 @@ def list_summaries(conn, category_id: int = 0, q: str = "") -> list:
 
 def search_summaries(conn, q: str = "", category_id: int = 0,
                      limit: int = 50, offset: int = 0) -> list:
-    """按标题/正文检索，供 API 和 MCP 查重使用。"""
+    """按标题/正文检索，供 API 和 MCP 使用。"""
     q = (q or "").strip()
     sql = """
         SELECT s.id, s.module_id, s.title, s.source, s.created_at, s.updated_at,

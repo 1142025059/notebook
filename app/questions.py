@@ -170,7 +170,7 @@ def save_answer(conn, question_id: int, content: str) -> str:
 
 def search_questions(conn, q: str = "", category_id: int = 0,
                      status: str = "", limit: int = 50, offset: int = 0) -> list:
-    """按题干/分类/状态检索题目，供 API 和 MCP 查重使用。"""
+    """按题干/分类/状态检索题目，供 API 和 MCP 使用。"""
     q = (q or "").strip()
     sql = """
         SELECT q.*, m.name AS category_name

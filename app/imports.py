@@ -100,19 +100,6 @@ def _fingerprint(kind: str, category_id: int, label: str, rows: list[dict]) -> s
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _duplicate_titles(conn, kind: str, rows: list[dict]) -> list[str]:
-    table = "questions" if kind == "question" else "knowledge_summaries"
-    found: list[str] = []
-    for row in rows:
-        hit = conn.execute(
-            f"SELECT 1 FROM {table} WHERE module_id = ? AND title = ? LIMIT 1",
-            (row["category_id"], row["title"]),
-        ).fetchone()
-        if hit is not None:
-            found.append(row["title"])
-    return sorted(set(found))
-
-
 def _item_counts(conn, batch_id: int) -> dict:
     row = conn.execute(
         """
@@ -215,7 +202,6 @@ def _stage(conn, kind: str, category, items: list, label: str = "",
     if existing is not None:
         data = get_batch(conn, existing["id"])
         data["existing"] = True
-        data["duplicate_titles"] = _duplicate_titles(conn, kind, rows)
         return data
 
     ts = now()
@@ -236,7 +222,6 @@ def _stage(conn, kind: str, category, items: list, label: str = "",
 
     data = get_batch(conn, batch_id)
     data["existing"] = False
-    data["duplicate_titles"] = _duplicate_titles(conn, kind, rows)
     return data
 
 

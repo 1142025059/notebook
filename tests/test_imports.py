@@ -25,21 +25,15 @@ class ImportApprovalTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
-    def test_stage_questions_fingerprint_and_duplicates(self):
+    def test_stage_questions_fingerprint(self):
         with db.db() as conn:
-            conn.execute(
-                "INSERT INTO questions (module_id, title, created_at, updated_at) "
-                "VALUES (?, '重复题', ?, ?)",
-                (self.category_id, db.now(), db.now()),
-            )
             payload = [
                 {"title": "新题一", "answer": "答案一"},
-                {"title": "重复题"},
+                {"title": "新题二"},
             ]
             first = stage_questions(conn, "Redis", payload, label="批次")
             self.assertFalse(first["existing"])
             self.assertEqual(first["counts"]["total"], 2)
-            self.assertEqual(first["duplicate_titles"], ["重复题"])
 
             again = stage_questions(conn, "Redis", payload, label="批次")
             self.assertTrue(again["existing"])
