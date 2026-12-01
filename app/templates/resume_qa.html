@@ -60,7 +60,7 @@
 
 <script>
 // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回；
-// 回答正文是 Markdown，增量期间用 /markdown/preview 防抖渲染成 HTML。
+// 回答正文是 Markdown，增量期间按节流节奏渲染成 HTML（见 app.js 的 nbStreamBubble）。
 (function () {
   var log = document.getElementById('chat-log');
   var form = document.getElementById('chat-form');
@@ -119,44 +119,6 @@
     return div;
   }
 
-  var renderTimer = null;
-  function renderMarkdown(div, text) {
-    clearTimeout(renderTimer);
-    renderTimer = setTimeout(function () {
-      fetch('/markdown/preview', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: text })
-      }).then(function (res) { return res.json(); }).then(function (data) {
-        if (typeof data.html === 'string') {
-          div.innerHTML = data.html;
-          log.scrollTop = log.scrollHeight;
-        }
-      }).catch(function (_) {});
-    }, 200);
-  }
-
-  // 打字机平滑：上游/网络的增量可能成串到达，直接整体上屏会一跳一跳。
-  // 增量先只进 sayText 池，这里按 20ms 一拍逐段放出；积压越大步长越大，
-  // 平滑的同时保证流结束时能立刻追平。
-  var sayText = '';
-  var shownLen = 0;
-  var drainTimer = null;
-  function stopTyping() {
-    clearInterval(drainTimer);
-    drainTimer = null;
-  }
-  function startTyping(div) {
-    if (drainTimer) return;
-    drainTimer = setInterval(function () {
-      if (shownLen >= sayText.length) return;
-      shownLen = Math.min(sayText.length,
-        shownLen + Math.max(2, Math.ceil((sayText.length - shownLen) / 15)));
-      div.textContent = sayText.slice(0, shownLen);
-      log.scrollTop = log.scrollHeight;
-    }, 20);
-  }
-
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var content = input.value.trim();
@@ -169,10 +131,7 @@
     abortCtrl = ctrl;
     turnId = nbTurnId();
     var userDiv = bubble('user', content);   // 乐观上屏，失败 / 停止时移除
-    var asstDiv = null;
-    sayText = '';
-    shownLen = 0;
-    stopTyping();
+    var stream = null;                       // 流式回答气泡（收到首段增量时创建）
     var typing = hint('正在思考…');
 
     fetch('/resumes/{{ current.id }}/ask/send', {
@@ -202,21 +161,13 @@
         try { data = JSON.parse(dataStr); } catch (_) { return; }
         if (ev === 'delta') {
           if (typing) { typing.remove(); typing = null; }
-          if (!asstDiv) asstDiv = bubble('assistant', '');
-          sayText += data.t;
-          startTyping(asstDiv);            // 上屏交给打字机节奏
-          renderMarkdown(asstDiv, sayText);
+          if (!stream) stream = nbStreamBubble(log);
+          stream.push(data.t);
         } else if (ev === 'done') {
           finished = true;
           if (typing) { typing.remove(); typing = null; }
-          stopTyping();
-          clearTimeout(renderTimer);
-          sayText = data.reply;
-          shownLen = sayText.length;       // 结束时立刻追平，不再慢慢放
-          if (asstDiv) {
-            asstDiv.textContent = sayText;
-            renderMarkdown(asstDiv, sayText);
-          }
+          if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
+          stream.finish(data.reply);
           if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
           if (data.usage) nbCtxUpdate(data.usage);
         } else if (ev === 'stopped') {
@@ -241,10 +192,8 @@
       if (finished) return;   // done 已处理，停止只是晚到的竞态
       // 失败 / 停止时服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
       if (userDiv) userDiv.remove();
-      if (asstDiv) asstDiv.remove();
+      if (stream) stream.el.remove();
       if (typing) typing.remove();
-      stopTyping();
-      clearTimeout(renderTimer);
       var stopped = err && err.name === 'AbortError';
       var restored = false;
       if (!input.value.trim()) {

@@ -883,6 +883,21 @@ details.aicap { padding: 0; }
 /* Markdown 气泡（知识问答的 AI 回答）：内容是渲染后的 HTML，取消 pre-wrap
    并收敛块级间距，代码块横向滚动不出格 */
 .chat-msg.md-bubble { white-space: normal; }
+
+/* 流式输出中的收尾光标：渲染会重写 innerHTML，光标由脚本每次画完重新挂上 */
+.chat-msg.md-bubble.streaming { position: relative; }
+.stream-caret {
+  display: inline-block;
+  width: 7px;
+  height: 13px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  background: var(--muted);
+  opacity: .55;
+  animation: stream-caret-blink 1s steps(2, start) infinite;
+}
+@keyframes stream-caret-blink { to { visibility: hidden; } }
+
 .chat-msg.md-bubble p,
 .chat-msg.md-bubble ul,
 .chat-msg.md-bubble ol,

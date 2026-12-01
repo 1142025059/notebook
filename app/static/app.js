@@ -267,3 +267,109 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2);
   };
 })();
+
+// ---------- 流式回答气泡：增量文本 → 节流渲染 Markdown ----------
+// 上游 SSE 的增量又小又密（几十毫秒一段），两种极端都不行：逐段发预览请求会
+// 打爆接口，逐段纯文本上屏则是在刷 Markdown 源码（**、|、### 一路乱跳）。
+// 这里统一成一条绘制路径：
+//   · 渲染输入永远是「当前收到的全部文本」，天然追平、不会倒流；
+//   · 按 120ms 节流，且同一时刻只有一个预览请求在飞，杜绝并发响应乱序覆盖；
+//   · 流结束时用服务端给的权威全文再画一次收尾，中间态一律不写纯文本。
+window.nbStreamBubble = function (log) {
+  var INTERVAL = 120;
+  var MIN_GROWTH = 6;        // 增量太小时先攒着，少发几次预览请求
+
+  var div = document.createElement('div');
+  div.className = 'chat-msg assistant md-bubble streaming';
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+
+  var text = '';             // 已收到的全部文本
+  var rendered = null;       // 上次成功渲染的文本
+  var inflight = false;
+  var timer = null;
+  var finished = false;
+  var caret = null;
+
+  // 只有用户本来就在底部时才跟随新内容；往上翻看历史时不打断他
+  function atBottom(stick) {
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+  function nearBottom() {
+    return log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  }
+
+  // 收尾光标：单独一个 span，渲染会把它清掉，所以每次画完重新挂回去
+  function showCaret(on) {
+    if (on) {
+      if (!caret) {
+        caret = document.createElement('span');
+        caret.className = 'stream-caret';
+      }
+      div.appendChild(caret);
+    } else if (caret && caret.parentNode) {
+      caret.parentNode.removeChild(caret);
+    }
+  }
+
+  function paint() {
+    timer = null;
+    if (inflight || !text || text === rendered) return;
+    // 未收尾时攒够一点再画，避免每个 token 都走一趟预览接口
+    if (!finished && rendered !== null && text.length - rendered.length < MIN_GROWTH) {
+      schedule();
+      return;
+    }
+    inflight = true;
+    var body = text;
+    var stick = nearBottom();
+    fetch('/markdown/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: body })
+    }).then(function (res) { return res.json(); }).then(function (data) {
+      inflight = false;
+      if (typeof data.html === 'string') div.innerHTML = data.html;
+      else div.textContent = body;
+      rendered = body;                   // 无论成功与否都推进，避免原地重试
+      showCaret(!finished);
+      atBottom(stick);
+      if (text !== rendered) {
+        if (finished) paint(); else schedule();
+      }
+    }).catch(function () {
+      inflight = false;
+      if (rendered === null) {           // 预览接口不可用：退化成纯文本，别留空气泡
+        div.textContent = text;
+        rendered = text;
+        showCaret(!finished);
+        atBottom(stick);
+      }
+      if (!finished && text !== rendered) schedule();
+    });
+  }
+
+  function schedule() {
+    if (timer) return;
+    timer = setTimeout(paint, INTERVAL);
+  }
+
+  return {
+    el: div,
+    text: function () { return text; },
+    push: function (delta) {
+      if (finished || !delta) return;
+      text += delta;
+      if (rendered === null) paint();    // 首段立刻出字，别让气泡空白
+      else schedule();
+    },
+    finish: function (full) {
+      finished = true;
+      if (typeof full === 'string' && full) text = full;
+      if (timer) { clearTimeout(timer); timer = null; }
+      div.classList.remove('streaming');
+      showCaret(false);
+      paint();                           // 在飞请求会在回来时看到 finished 再补画一次
+    }
+  };
+};
