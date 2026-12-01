@@ -589,6 +589,37 @@ def test_chat_model(base_url: str, api_key: str, model: str,
 
 _FENCE_WRAP_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```\s*$", re.S)
 
+# 模型在 JSON 字符串里直接写 LaTeX / 百分号时（$O(\log N)$、80\%），会产生
+# 非法反斜杠转义，json 直接报 Invalid \escape。这里只处理「不是合法转义」的
+# 反斜杠，标准转义（\" \\ \/ \b \f \n \r \t \uXXXX）原样保留。
+_INVALID_ESCAPE_RE = re.compile(r'\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})')
+
+# \t \f \b \n \r 本身是合法转义，但 LaTeX 的 \times \frac \neq \theta 会被
+# 当成 tab / 换页 / 退格 / 换行 / 回车 悄悄吃掉，内容就坏了。这些常见命令
+# 按 LaTeX 处理；单独出现的 \n \t 仍按原义解释，不动普通换行。
+_LATEX_ESCAPE_RE = re.compile(
+    r"(?<!\\)\\(times|text|textbf|textit|textrm|texttt|frac|forall|neq|newline|"
+    r"nonumber|notin|nabla|nu|right|rightarrow|rceil|rfloor|rbrace|rangle|rVert|"
+    r"rho|tau|triangle|top|tilde|theta|tan|mathrm|mathtt|mathbf|boldsymbol|bar|"
+    r"beta|big|binom|bmod|begin|because|therefore|to)\b"
+)
+
+
+def _loads_model_json(text: str):
+    """解析模型给出的 JSON：先修模型常见的反斜杠问题，再按标准解析。
+
+    两类高发的语法瑕疵：LaTeX 的 \\times / \\neq 被当成 \\t / \\n 吃掉（这是
+    合法 JSON，会在解析成功后悄悄改坏内容），以及 \\log / \\% 这类非法转义
+    （直接解析失败）。只改反斜杠，不动其他内容；strict=False 顺带容忍字符串
+    里未转义的换行/制表符。
+    """
+    repaired = _LATEX_ESCAPE_RE.sub(r"\\\\\1", text)
+    try:
+        return json.loads(repaired)
+    except ValueError:
+        pass
+    return json.loads(_INVALID_ESCAPE_RE.sub(r"\\\\", repaired), strict=False)
+
 
 def _unwrap_fence(text: str) -> str:
     """整段恰好被一对 ``` 围栏包住时剥掉外壳，否则原样返回。
@@ -608,7 +639,7 @@ def extract_json_object(text: str) -> dict:
     if start == -1 or end == -1 or end < start:
         raise AIError("模型没有返回预期的 JSON 对象")
     try:
-        data = json.loads(text[start:end + 1])
+        data = _loads_model_json(text[start:end + 1])
     except ValueError as exc:
         raise AIError(f"模型返回的 JSON 解析失败：{_brief(exc)}")
     if not isinstance(data, dict):
@@ -623,7 +654,7 @@ def extract_json_array(text: str) -> list:
     if start == -1 or end == -1 or end < start:
         raise AIError("模型返回的不是数组")
     try:
-        data = json.loads(text[start:end + 1])
+        data = _loads_model_json(text[start:end + 1])
     except ValueError as exc:
         raise AIError(f"模型返回的 JSON 解析失败：{_brief(exc)}")
     if isinstance(data, dict):
