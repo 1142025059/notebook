@@ -43,7 +43,13 @@ from .ai.qa_chat import build_messages as build_qa_messages
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
+from .api import router as api_router
 from .db import backup_to, db, init_db, now, ROOT
+from .imports import (BatchError, approve_batch, approve_item, count_pending_batches,
+                      delete_item, get_batch_detail, list_batches, list_pending_batches,
+                      reject_batch, save_item)
+from .summaries import (SummaryError, create_summary, delete_summary, get_summary,
+                        list_summaries, load_summary_categories, update_summary)
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
@@ -53,6 +59,8 @@ from .knowledge import (
     scan_folder,
     source_dir,
 )
+from .questions import (bulk_create_questions, ensure_question_set, get_category,
+                        get_question, load_categories, save_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -119,6 +127,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Notebook", lifespan=lifespan)
+app.include_router(api_router)
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
 
 
@@ -134,30 +143,6 @@ def safe_back(raw: str, fallback: str) -> str:
     if raw.startswith("/") and not raw.startswith("//"):
         return raw
     return fallback
-
-
-def load_categories(conn) -> list:
-    """分类（Redis、MySQL、操作系统…）及其题目数量。"""
-    return conn.execute(
-        """
-        SELECT m.*, COUNT(q.id) AS total,
-               SUM(CASE WHEN q.status = 'normal' THEN 1 ELSE 0 END) AS normal,
-               SUM(CASE WHEN q.status = 'mastered' THEN 1 ELSE 0 END) AS mastered,
-               SUM(CASE WHEN q.status = 'wrong' THEN 1 ELSE 0 END) AS wrong
-        FROM modules m
-        LEFT JOIN questions q ON q.module_id = m.id
-        GROUP BY m.id
-        ORDER BY m.sort_order, m.id
-        """
-    ).fetchall()
-
-
-def get_category(conn, category_id: int):
-    return conn.execute("SELECT * FROM modules WHERE id = ?", (category_id,)).fetchone()
-
-
-def get_question(conn, question_id: int):
-    return conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
 
 
 def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> str:
@@ -191,7 +176,91 @@ def home(request: Request):
             "COALESCE(SUM(status = 'mastered'), 0) AS mastered, "
             "COALESCE(SUM(status = 'wrong'), 0) AS wrong FROM questions"
         ).fetchone()
-    return page(request, "home.html", categories=categories, stats=stats)
+        pending_batches = list_pending_batches(conn, limit=5)
+        pending_count = count_pending_batches(conn)
+    return page(request, "home.html", categories=categories, stats=stats,
+                pending_batches=pending_batches, pending_count=pending_count)
+
+
+# ---------- 审批：MCP 提交的题目/知识总结待审批批次 ----------
+
+@app.get("/approvals")
+def approval_list_page(request: Request):
+    with db() as conn:
+        pending = list_batches(conn, "pending")
+        history = (list_batches(conn, "completed", limit=50)
+                   + list_batches(conn, "rejected", limit=50))
+    history.sort(key=lambda b: b["created_at"], reverse=True)
+    history = history[:50]
+    return page(request, "approval_list.html", pending=pending, history=history,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.get("/approvals/{batch_id}")
+def approval_detail_page(request: Request, batch_id: int):
+    with db() as conn:
+        detail = get_batch_detail(conn, batch_id)
+        categories = load_categories(conn)
+    if detail is None:
+        return redirect("/approvals")
+    return page(request, "approval_detail.html", batch=detail["batch"],
+                items=detail["items"], categories=categories,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/approvals/items/{item_id}/action")
+def approval_item_action(item_id: int, action: str = Form(...),
+                         category_id: int = Form(0), title: str = Form(""),
+                         content: str = Form("")):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT batch_id FROM import_items WHERE id = ?", (item_id,)
+        ).fetchone()
+    if row is None:
+        return redirect("/approvals")
+    batch_id = row["batch_id"]
+
+    if action not in ("save", "approve", "delete"):
+        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": "未知操作"}))
+    try:
+        with db() as conn:
+            if action == "delete":
+                result = delete_item(conn, item_id)
+                if result["batch_deleted"]:
+                    return redirect("/approvals?" + urlencode({"note": "批次已清空并删除"}))
+                note = "已删除该条目"
+            elif action == "save":
+                save_item(conn, item_id, category_id, title, content)
+                note = "已保存修改"
+            else:
+                result = approve_item(conn, item_id, category_id, title, content)
+                note = "该条目已入库" if result.get("already") else "已入库"
+    except (BatchError, ValueError) as exc:
+        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
+    return redirect(f"/approvals/{batch_id}?" + urlencode({"note": note}))
+
+
+@app.post("/approvals/{batch_id}/approve-all")
+def approval_approve_all(batch_id: int):
+    try:
+        with db() as conn:
+            result = approve_batch(conn, batch_id)
+    except (BatchError, ValueError) as exc:
+        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
+    return redirect(f"/approvals/{batch_id}?" + urlencode(
+        {"note": f"已入库 {result['approved']} 条"}))
+
+
+@app.post("/approvals/{batch_id}/reject")
+def approval_reject(batch_id: int):
+    try:
+        with db() as conn:
+            count = reject_batch(conn, batch_id)
+    except (BatchError, ValueError) as exc:
+        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
+    return redirect("/approvals?" + urlencode({"note": f"已驳回 {count} 条"}))
 
 
 @app.get("/export")
@@ -870,6 +939,106 @@ def set_delete(set_id: int, cascade: str = Form("")):
     return redirect("/lists")
 
 
+# ---------- 知识总结：标题 + Markdown 正文，复用题库分类 ----------
+
+@app.get("/summaries")
+def summary_home(request: Request):
+    with db() as conn:
+        categories = load_summary_categories(conn)
+        total = conn.execute(
+            "SELECT COUNT(*) AS c FROM knowledge_summaries"
+        ).fetchone()["c"]
+    return page(request, "summary_home.html", categories=categories, total=total)
+
+
+@app.get("/summaries/categories/{category_id}")
+def summary_category_page(request: Request, category_id: int, q: str = ""):
+    with db() as conn:
+        current = get_category(conn, category_id)
+        if current is None:
+            return redirect("/summaries")
+        summaries = list_summaries(conn, category_id, q)
+    return page(request, "summary_list.html", current=current,
+                summaries=summaries, q=q.strip())
+
+
+@app.get("/summaries/new")
+def summary_new_page(request: Request, category: int = 0):
+    with db() as conn:
+        categories = load_categories(conn)
+        current = get_category(conn, category) if category else None
+    back = f"/summaries/categories/{category}" if current else "/summaries"
+    return page(request, "summary_form.html", categories=categories, summary=None,
+                selected_category=category if current else 0, error="",
+                title="", content="", back=back)
+
+
+@app.post("/summaries")
+def summary_create(category_id: int = Form(...), title: str = Form(""),
+                   content: str = Form(""), back: str = Form("")):
+    back = safe_back(back, "/summaries")
+    with db() as conn:
+        try:
+            summary_id = create_summary(conn, category_id, title, content, source="web")
+        except SummaryError as exc:
+            categories = load_categories(conn)
+            return page(request, "summary_form.html", categories=categories, summary=None,
+                        selected_category=category_id, error=str(exc),
+                        title=title, content=content, back=back)
+    return redirect(f"/summaries/{summary_id}")
+
+
+@app.get("/summaries/{summary_id}")
+def summary_detail_page(request: Request, summary_id: int):
+    with db() as conn:
+        summary = get_summary(conn, summary_id)
+    if summary is None:
+        return redirect("/summaries")
+    return page(request, "summary_detail.html", summary=summary)
+
+
+@app.get("/summaries/{summary_id}/edit")
+def summary_edit_page(request: Request, summary_id: int):
+    with db() as conn:
+        summary = get_summary(conn, summary_id)
+        categories = load_categories(conn)
+    if summary is None:
+        return redirect("/summaries")
+    return page(request, "summary_form.html", categories=categories, summary=summary,
+                selected_category=summary["module_id"], error="",
+                title=summary["title"], content=summary["content"],
+                back=f"/summaries/{summary_id}")
+
+
+@app.post("/summaries/{summary_id}/update")
+def summary_update(summary_id: int, category_id: int = Form(...),
+                   title: str = Form(""), content: str = Form(""),
+                   back: str = Form("")):
+    back = safe_back(back, f"/summaries/{summary_id}")
+    with db() as conn:
+        try:
+            ok = update_summary(conn, summary_id, category_id, title, content)
+        except SummaryError as exc:
+            summary = get_summary(conn, summary_id)
+            categories = load_categories(conn)
+            if summary is None:
+                return redirect("/summaries")
+            return page(request, "summary_form.html", categories=categories, summary=summary,
+                        selected_category=category_id, error=str(exc),
+                        title=title, content=content, back=back)
+    if not ok:
+        return redirect("/summaries")
+    return redirect(f"/summaries/{summary_id}")
+
+
+@app.post("/summaries/{summary_id}/delete")
+def summary_delete(summary_id: int, back: str = Form("")):
+    back = safe_back(back, "/summaries")
+    with db() as conn:
+        delete_summary(conn, summary_id)
+    return redirect(back)
+
+
 # ---------- 分类 ----------
 
 @app.post("/modules")
@@ -911,7 +1080,14 @@ def delete_category(category_id: int, back: str = Form("")):
             return redirect(safe_back(back, "/"))
         used = conn.execute("SELECT COUNT(*) AS c FROM questions WHERE module_id = ?", (category_id,)).fetchone()["c"]
         kcount = conn.execute("SELECT COUNT(*) AS c FROM knowledge_sources WHERE module_id = ?", (category_id,)).fetchone()["c"]
-        if used or kcount:
+        scount = conn.execute("SELECT COUNT(*) AS c FROM knowledge_summaries WHERE module_id = ?", (category_id,)).fetchone()["c"]
+        # 审批历史也引用分类：保留历史，分类有导入记录时同样不允许删除，避免外键报错。
+        imported = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM import_batches WHERE default_category_id = ?) + "
+            "(SELECT COUNT(*) FROM import_items WHERE category_id = ?) AS c",
+            (category_id, category_id),
+        ).fetchone()["c"]
+        if used or kcount or scount or imported:
             return redirect(safe_back(back, f"/categories/{category_id}"))
         conn.execute("DELETE FROM modules WHERE id = ?", (category_id,))
     return redirect(safe_back(back, "/"))
@@ -936,24 +1112,6 @@ def legacy_category_url(category_id: int):
 
 
 # ---------- 题目：新建 / 编辑 ----------
-
-def ensure_question_set(conn, name: str):
-    """按名字取清单，没有就建一个；返回 set_id（空名返回 None 表示不关联）。"""
-    name = name.strip()
-    if not name:
-        return None
-    row = conn.execute("SELECT id FROM question_sets WHERE name = ?", (name,)).fetchone()
-    if row is not None:
-        # 同名多次导入合并进同一清单，顺带把它顶到清单列表最前
-        conn.execute("UPDATE question_sets SET updated_at = ? WHERE id = ?", (now(), row["id"]))
-        return row["id"]
-    ts = now()
-    cur = conn.execute(
-        "INSERT INTO question_sets (name, created_at, updated_at) VALUES (?, ?, ?)",
-        (name, ts, ts),
-    )
-    return cur.lastrowid
-
 
 @app.get("/questions/new")
 def question_new(request: Request, category: int = 0):
@@ -1013,18 +1171,9 @@ async def question_create(request: Request):
                     rows=rows, error="；".join(dict.fromkeys(errors)),
                     fixed_category=fixed, set_title=set_title)
 
-    ts = now()
-    created: list[tuple[int, int]] = []
     with db() as conn:
         # 填了清单标题：这一批题目都挂到该清单下，同名清单复用同一行
-        set_id = ensure_question_set(conn, set_title)
-        for row in rows:
-            cur = conn.execute(
-                "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (row["category_id"], set_id, row["title"].strip(), ts, ts),
-            )
-            created.append((cur.lastrowid, row["category_id"]))
+        created, _set_id = bulk_create_questions(conn, rows, set_title)
 
     category_ids = {cid for _, cid in created}
     target = f"/categories/{category_ids.pop()}" if len(category_ids) == 1 else "/overview"
@@ -1276,26 +1425,13 @@ def question_detail(request: Request, question_id: int):
 
 @app.post("/questions/{question_id}/answer")
 def answer_save(question_id: int, content: str = Form(""), detail: str = Form("")):
-    content = clean_empty_headings(content.strip())
     target = safe_back(detail, f"/questions/{question_id}")
-    if not content:
-        return redirect(target)
-    ts = now()
     with db() as conn:
-        if get_question(conn, question_id) is None:
-            return redirect("/")
-        existing = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
-        if existing is None:
-            conn.execute("INSERT INTO answers (question_id, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
-                         (question_id, content, ts, ts))
-        elif existing["content"] == content:
-            return redirect(target)
-        else:
-            # 回答与评审相互独立：改回答不清掉评审，
-            # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
-            conn.execute("UPDATE answers SET content = ?, updated_at = ? WHERE id = ?",
-                         (content, ts, existing["id"]))
-        conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
+        # 回答与评审相互独立：改回答不清掉评审，
+        # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
+        result = save_answer(conn, question_id, content)
+    if result == "missing":
+        return redirect("/")
     return redirect(target)
 
 

@@ -1,0 +1,149 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import app.db as db
+from app.imports import (BatchError, approve_batch, approve_item, delete_item,
+                         get_batch, get_batch_detail, reject_batch, save_item,
+                         stage_questions, stage_summaries)
+
+
+class ImportApprovalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        db.init_db()
+        with db.db() as conn:
+            self.category_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Redis', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_stage_questions_fingerprint_and_duplicates(self):
+        with db.db() as conn:
+            conn.execute(
+                "INSERT INTO questions (module_id, title, created_at, updated_at) "
+                "VALUES (?, '重复题', ?, ?)",
+                (self.category_id, db.now(), db.now()),
+            )
+            payload = [
+                {"title": "新题一", "answer": "答案一"},
+                {"title": "重复题"},
+            ]
+            first = stage_questions(conn, "Redis", payload, label="批次")
+            self.assertFalse(first["existing"])
+            self.assertEqual(first["counts"]["total"], 2)
+            self.assertEqual(first["duplicate_titles"], ["重复题"])
+
+            again = stage_questions(conn, "Redis", payload, label="批次")
+            self.assertTrue(again["existing"])
+            self.assertEqual(first["id"], again["id"])
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM import_batches"
+            ).fetchone()["c"], 1)
+
+    def test_save_approve_delete_and_idempotency(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, self.category_id, [
+                {"title": "题目一", "answer": "回答一"},
+                {"title": "题目二"},
+            ], label="清单")
+            items = get_batch_detail(conn, batch["id"])["items"]
+            first_id, second_id = items[0]["id"], items[1]["id"]
+
+            save_item(conn, first_id, self.category_id, "题目一（改）", "回答一（改）")
+            result = approve_item(conn, first_id)
+            self.assertFalse(result["already"])
+            again = approve_item(conn, first_id)
+            self.assertTrue(again["already"])
+            self.assertEqual(result["target_id"], again["target_id"])
+
+            q = conn.execute(
+                "SELECT * FROM questions WHERE id = ?", (result["target_id"],)
+            ).fetchone()
+            self.assertEqual(q["title"], "题目一（改）")
+            self.assertEqual(conn.execute(
+                "SELECT content FROM answers WHERE question_id = ?", (q["id"],)
+            ).fetchone()["content"], "回答一（改）")
+
+            deleted = delete_item(conn, second_id)
+            self.assertFalse(deleted["batch_deleted"])
+            batch_row = get_batch(conn, batch["id"])
+            self.assertEqual(batch_row["status"], "completed")
+            self.assertEqual(batch_row["counts"]["approved"], 1)
+            self.assertEqual(batch_row["counts"]["total"], 1)
+
+    def test_delete_last_item_removes_batch(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, self.category_id, [{"title": "唯一一条"}])
+            item_id = get_batch_detail(conn, batch["id"])["items"][0]["id"]
+            result = delete_item(conn, item_id)
+            self.assertTrue(result["batch_deleted"])
+            self.assertIsNone(get_batch(conn, batch["id"]))
+
+    def test_reject_batch(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, self.category_id, [
+                {"title": "题目一"}, {"title": "题目二"},
+            ])
+            count = reject_batch(conn, batch["id"])
+            self.assertEqual(count, 2)
+            row = get_batch(conn, batch["id"])
+            self.assertEqual(row["status"], "rejected")
+            self.assertEqual(row["counts"]["skipped"], 2)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 0)
+
+    def test_approve_batch(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, self.category_id, [
+                {"title": "题目一"}, {"title": "题目二"},
+            ], label="整批")
+            result = approve_batch(conn, batch["id"])
+            self.assertEqual(result["approved"], 2)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 2)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM question_sets WHERE name = '整批'"
+            ).fetchone()["c"], 1)
+
+    def test_summary_stage_and_approve(self):
+        with db.db() as conn:
+            batch = stage_summaries(conn, "Redis", [
+                {"title": "知识总结一", "content": "正文内容"},
+            ])
+            item_id = get_batch_detail(conn, batch["id"])["items"][0]["id"]
+            result = approve_item(conn, item_id)
+            self.assertFalse(result["already"])
+            row = conn.execute(
+                "SELECT * FROM knowledge_summaries WHERE id = ?", (result["target_id"],)
+            ).fetchone()
+            self.assertEqual(row["title"], "知识总结一")
+            self.assertEqual(row["content"], "正文内容")
+            self.assertEqual(row["source"], "mcp")
+
+    def test_validation_and_state_errors(self):
+        with db.db() as conn:
+            with self.assertRaises(BatchError):
+                stage_questions(conn, "不存在", [{"title": "题目"}])
+            with self.assertRaises(BatchError):
+                stage_summaries(conn, "Redis", [{"title": "总结", "content": "  "}])
+            batch = stage_questions(conn, "Redis", [{"title": "题目"}])
+            item_id = get_batch_detail(conn, batch["id"])["items"][0]["id"]
+            approve_item(conn, item_id)
+            with self.assertRaises(BatchError):
+                save_item(conn, item_id, self.category_id, "改", "")
+            with self.assertRaises(BatchError):
+                delete_item(conn, item_id)
+
+
+if __name__ == "__main__":
+    unittest.main()

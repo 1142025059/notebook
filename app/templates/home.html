@@ -13,6 +13,21 @@
     <p class="muted">{{ stats.total }} 道题 · 待解决 {{ stats.normal }} · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
   </div>
   <div class="head-actions">
+    <details class="approval-inbox">
+      <summary class="btn">审批列表{% if pending_count %} <span class="badge badge-mid">{{ pending_count }}</span>{% endif %}</summary>
+      <div class="approval-menu">
+        {% for b in pending_batches %}
+        <a class="approval-item" href="/approvals/{{ b.id }}">
+          <span class="approval-kind">{{ '题目' if b.kind == 'question' else '总结' }}</span>
+          <span class="approval-main">{{ b.label or b.category_name }}</span>
+          <span class="approval-sub muted">{{ b.category_name }} · {{ b.pending }} 条 · {{ b.created_at[:16] }}</span>
+        </a>
+        {% else %}
+        <div class="approval-empty muted">暂无待审批</div>
+        {% endfor %}
+        <a class="approval-all" href="/approvals">查看全部</a>
+      </div>
+    </details>
     <a class="btn" href="/questions/random">随机抽题</a>
     <a class="btn ai" href="/questions/ai-import">AI 导入</a>
     <a class="btn primary" href="/questions/new">新建题目</a>

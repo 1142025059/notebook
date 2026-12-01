@@ -9,24 +9,53 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows
 pip install -r requirements.txt
 
-dev.bat start    :: 启动开发服务（隐藏后台进程，--reload 热更新，重复启动有提示）
+dev.bat start    :: 启动 API + MCP 两个后台进程（重复启动有提示）
 dev.bat stop     :: 停止
-dev.bat status   :: 查看状态（PID、内存占用）
+dev.bat status   :: 查看两个服务的 PID、端口、内存占用
 dev.bat restart  :: 重启
 ```
 
-服务以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.err.log`（`data/` 不入库）。不用后台方式的话，也可以手动运行 `uvicorn app.main:app --reload --port 8000 --log-config logging.json`。
+API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.err.log`；MCP 服务日志在 `data\mcp.log` / `data\mcp.err.log`（`data/` 不入库）。API 带 `--reload`，MCP 不热重载，改 MCP 代码后用 `dev.bat restart`。不用后台方式的话，也可以手动运行 `uvicorn app.main:app --reload --port 8000 --log-config logging.json`，或 `python -m mcp_server`。
 
-打开 http://127.0.0.1:8000 。数据库文件在 `data/notebook.db`，首次启动自动建表。
+打开 http://127.0.0.1:8000 。数据库文件在 `data/notebook.db`，首次启动自动建表。MCP 端点默认是 http://127.0.0.1:8765/mcp 。
+
+## MCP 服务
+
+`mcp_server/` 是独立的 HTTP MCP 服务（独立进程、独立端口），只调用后端 `/api/v1`，不直接接触 SQLite。`dev.bat start` 会同时启动 API（8000）和 MCP（8765）。
+
+- 端点：`http://127.0.0.1:8765/mcp`
+- 工具：`list_categories`、`stage_questions`、`stage_summaries`、`get_import_status`、`search_questions`、`get_question`、`search_summaries`、`get_summary`
+- **MCP 只能 stage 待审批批次，不能直接入库**；真正入库必须由用户在网页审批。
+- ZCode 的 workspace 配置已写在 `.zcode/config.json`：
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "notebook": {
+        "type": "http",
+        "url": "http://127.0.0.1:8765/mcp",
+        "timeoutMs": 30000
+      }
+    }
+  }
+}
+```
+
+其他 agent 如果支持 HTTP MCP，填同一个 URL；如果只支持 stdio，需要另加 stdio 入口。当前配置只绑 `127.0.0.1`，没有 token，仅适合本机使用。
+
+使用流程：Agent 调 `stage_questions` / `stage_summaries` → 返回 `approval_url` → 用户打开首页「审批列表」或该链接 → 逐条修改 / 删除 / 入库，或整批入库 / 驳回。
 
 ## 界面结构
 
-目前有两个功能模块：**知识问答**和**知识库**，对应左侧边栏的两个入口。
+目前有题库、知识总结、知识问答、简历问答、知识库等模块，对应左侧边栏入口。
 
 - **知识问答（首页）**：以方块网格展示全部分类（Redis、MySQL、操作系统…），每块显示题量与掌握情况，点进去是该分类的题目列表。分类的改名、删除在方块右上角（悬停出现），新建分类是网格末尾的虚线方块，没有独立的「分类管理」区。标题旁的「总览」「导出」小按钮：总览集中维护跨分类题目，导出把整库备份成 `notebook_年月日时分秒.db` 存到本地选定位置。
 - **分类页**：该分类下的题目，可按状态切换、按题干搜索。
 - **总览**：标题右边的小按钮进入，所有分类的题目放在一起，按状态筛选、搜索，适合集中维护和跨分类复习。它不占侧栏导航，也不占分类网格。
 - **知识库**：与知识问答共用同一套分类（Redis、MySQL…），首页同样是分类方块网格，每块显示该分类的知识份数与解析状态（已解析 / 失败），支持拖拽换位（两边顺序一致）。点进**分类页**看该分类的知识列表，**总览**（标题旁小按钮）跨分类集中管理；来源可关联分类也可不关联。三种来源：上传 PDF（原文件落盘 `data/files/knowledge/<id>/`，库里存相对路径）、添加网页 URL（添加时抓一次正文，失败不影响保存，可稍后「重新解析」）、添加本地文件夹（可点「浏览…」在本地目录弹窗里逐层选择，记录绝对路径引用，聚合其中代码/文档文本，自动跳过 node_modules、.git 等）。解析出的纯文本供预览与后续 AI 问答引用；解析失败时来源保留，行内显示原因，可一键重试。
+- **知识总结**：与题库共用分类，条目是「标题 + Markdown 正文」，适合 Agent 或人工沉淀技术/实践文章。分类网格 → 分类列表 → 详情，支持新建、编辑、删除和标题/正文搜索；与「知识库」的 PDF/网页/文件夹来源相互独立。
+- **审批列表**：首页「随机抽题」左边的入口，集中展示 Agent 通过 MCP 提交的题目/知识总结批次。每条支持保存修改、删除、入库，也可以整批入库或驳回；审批通过后才写入正式题库/总结库。
 
 新建题目是批量录入：一行一道题，选分类、填题干，可增删行（至少保留一行），底部「批量创建全部题目」一次提交；题干为空会拦住整批创建。从分类页进入时分类已固定，表单里不再显示分类选择。新建的题目状态一律是「正常」。
 
@@ -53,18 +82,27 @@ dev.bat restart  :: 重启
 | `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
 | `review_references` | 评审参考缓存：标准回答 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`fingerprint`、`model` |
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
+| `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source` |
+| `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`fingerprint`、`status`(pending/completed/rejected) |
+| `import_items` | 待审批条目，逐条修改/入库/删除 | `batch_id`、`category_id`、`title`、`content`、`status`(pending/approved/skipped)、`target_id` |
 
 设计要点：
 
 - 回答与评审相互独立：保存回答不会清除评审；没有回答也可以先填评审（如标准回答）。评审记录它针对的回答版本（`reviewed_answer_updated_at`），与回答的 `updated_at` 不一致时详情页提示「评审可能过时」，为空表示评审未针对任何回答；是否更新（人工微调或 AI 重新填入）由用户决定。回答内容没变时不会刷新修改时间，避免误报过时。
 - AI 评审附带逐点判定证据（`key_points` + `judgments` + `score_reason`），详情页可展开查看每个要点是「已覆盖 / 部分覆盖 / 答错 / 缺失」以及引用的原文；人工改分时证据会清空，避免分数和依据不一致。
 - 题目列表只展示分类、创建时间、更新时间，以及行尾的状态 / 编辑 / 删除操作。没有描述、标签这类附加信息。
-- 空分类才能删除；删除题目会级联删除它的回答和评审。
+- 空分类才能删除；删除题目会级联删除它的回答和评审。删除分类时还会检查知识总结和待审批条目，避免留下孤儿数据。
+- MCP 只能创建待审批批次；审批入库后才写入正式表。同一内容重复 stage 会复用现有 pending 批次（`fingerprint`），审批动作按条目状态幂等，不会重复入库。
+- 知识总结与题库共用 `modules` 分类；分类重命名/删除在题库首页统一管理。
 
 ## 目录结构
 
 app/
   main.py            路由与页面
+  api.py             /api/v1 JSON API（MCP 调用）
+  questions.py       题目/分类/清单共享 service
+  summaries.py       知识总结 service
+  imports.py         待审批批次与入库 service
   db.py              SQLite 连接、建表语句、事务
   knowledge.py       知识库内容解析：PDF 文本、网页正文、文件夹聚合
   render.py          Markdown 渲染（markdown-it-py）、标题提取
@@ -77,6 +115,11 @@ app/
   prompts/reviewer.md 两步方案-逐点评审：逐点判定 + 评语
   prompts/reviewer_legacy.md 旧方案：先生成答案再打分
   prompts/importer.md 面经拆题智能体的提示词
+mcp_server/          独立 HTTP MCP 服务
+  client.py          后端 /api/v1 的 HTTP 客户端
+  server.py          FastMCP/MCPServer 工具定义
+  app.py             ASGI 入口（部署用）
+  __main__.py        python -m mcp_server
 .env.example        AI 配置模板（复制为 .env 填入真实值）
 logging.json         uvicorn 日志格式（带时间戳）
 data/notebook.db     本地数据库（不入库）
@@ -120,5 +163,7 @@ qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上�
 - [x] AI 一键导入：粘贴面经/笔记 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [x] AI 评审接入模型（两步工作流）
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）
+- [x] 知识总结：标题 + Markdown 正文，按分类浏览/新建/编辑/删除/搜索
+- [x] MCP：独立 HTTP 服务，stage 题目/知识总结待审批批次；首页审批列表逐条修改/删除/入库
 - [ ] 知识库与问答联动：AI 生成标准答案时引用相关来源
 - [ ] 统计与复习

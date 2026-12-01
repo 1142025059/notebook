@@ -69,7 +69,7 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .page-head p { margin: 0; font-size: 13px; }
 .head-main { display: flex; align-items: center; gap: 10px; }
 .head-main h1 { margin-bottom: 0; }
-.head-actions { display: flex; gap: 8px; }
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 .flash { padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--good-soft); color: var(--good); }
 .flash.err { background: var(--bad-soft); color: var(--bad); }
@@ -972,3 +972,74 @@ details.aicap { padding: 0; }
   color: var(--bad);
 }
 .stream-foot { display: flex; justify-content: flex-end; }
+
+/* ---------- 审批：首页下拉 + 列表/详情 ---------- */
+.approval-inbox { position: relative; }
+.approval-inbox > summary { list-style: none; user-select: none; }
+.approval-inbox > summary::-webkit-details-marker { display: none; }
+.approval-inbox[open] > summary { border-color: var(--primary); color: var(--primary); }
+.approval-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 310px;
+  padding: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+.approval-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--text);
+}
+.approval-item:hover { background: var(--primary-soft); text-decoration: none; }
+.approval-kind {
+  grid-row: span 2;
+  align-self: start;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ai-soft);
+  color: var(--ai);
+}
+.approval-main { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-sub { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.approval-empty { padding: 10px; font-size: 13px; }
+.approval-all { display: block; margin-top: 4px; padding: 8px 10px; border-top: 1px solid var(--border); font-size: 13px; text-align: center; }
+
+.badge-question { background: var(--primary-soft); color: var(--primary); }
+.badge-summary { background: var(--ai-soft); color: var(--ai); }
+
+.approval-item-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+.approval-item-card textarea { width: 100%; }
+.approval-item-card input[type="text"] { width: 100%; }
+.approval-item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.approval-item-fields { display: flex; flex-direction: column; gap: 8px; }
+.approval-item-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.approval-item-actions .danger { margin-left: auto; }
+.approval-item-target { font-size: 12px; color: var(--muted); }
+.approval-item-error { color: var(--bad); font-size: 13px; }
+.approval-batch-actions { display: flex; gap: 8px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+.approval-batch-actions form { display: contents; }
+
+/* ---------- 知识总结 ---------- */
+.summary-form textarea { min-height: 360px; }
+.summary-article { padding: 18px 20px; }
+.summary-article .md { font-size: 15px; }
+.summary-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.cat-new-details { height: 100%; }
+.cat-new-details > summary { list-style: none; }
+.cat-new-details > summary::-webkit-details-marker { display: none; }
+.summary-form { max-width: 920px; }

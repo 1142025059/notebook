@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>知识总结</h1>
+    </div>
+    <p class="muted">{{ total }} 篇 · Agent 或人工沉淀的技术与实践文章；分类与题库共用。</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/">返回题库</a>
+    <a class="btn primary" href="/summaries/new">新建总结</a>
+  </div>
+</div>
+
+<div class="cat-grid">
+  {% for c in categories %}
+  <div class="cat-card">
+    <a class="cat-open" href="/summaries/categories/{{ c.id }}">
+      <div class="cat-name">{{ c.name }}</div>
+      <div class="cat-bottom">
+        <div class="cat-count">{{ c.total }} 篇</div>
+      </div>
+    </a>
+  </div>
+  {% endfor %}
+
+  <div class="cat-card cat-new">
+    <details class="cat-new-details">
+      <summary class="cat-new-open">＋ 新建分类</summary>
+      <form class="cat-panel" method="post" action="/modules">
+        <input type="hidden" name="back" value="/summaries">
+        <input type="text" name="name" placeholder="分类名，如 MySQL" maxlength="40" required>
+        <div class="cat-panel-actions">
+          <button class="btn small primary" type="submit">创建</button>
+          <button class="btn small ghost" type="button"
+                  onclick="this.closest('details').open = false">取消</button>
+        </div>
+      </form>
+    </details>
+  </div>
+</div>
+<p class="set-hint muted">分类的重命名和删除在题库首页统一管理；这里只负责知识总结的阅读与维护。</p>
+{% endblock %}

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}审批列表 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>审批列表</h1>
+    <p class="muted">Agent 通过 MCP 提交的题目和知识总结会先进入这里，逐条核查后再入库。</p>
+  </div>
+  <a class="btn" href="/">返回</a>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<ul class="qlist">
+  {% for b in pending %}
+  <li class="qitem">
+    <a class="qitem-title" href="/approvals/{{ b.id }}">
+      {{ b.label or ('待审批' + ('题目' if b.kind == 'question' else '知识总结')) }} #{{ b.id }}
+    </a>
+    <div class="qitem-meta">
+      <span class="badge {{ 'badge-question' if b.kind == 'question' else 'badge-summary' }}">
+        {{ '题目' if b.kind == 'question' else '知识总结' }}
+      </span>
+      <a class="muted" href="/approvals/{{ b.id }}">{{ b.category_name }}</a>
+      <span class="muted">待审批 {{ b.pending }} / 共 {{ b.total }} 条</span>
+      <span class="muted">来源 {{ b.source or 'mcp' }}</span>
+      <span class="muted">创建 {{ b.created_at[:16] }}</span>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>暂无待审批内容。Agent 通过 MCP 提交后会出现在这里。</p>
+  </li>
+  {% endfor %}
+</ul>
+
+{% if history %}
+<h2 class="section-title" style="margin-top:22px;">已处理</h2>
+<ul class="qlist">
+  {% for b in history %}
+  <li class="qitem">
+    <a class="qitem-title" href="/approvals/{{ b.id }}">{{ b.label or '批次' }} #{{ b.id }}</a>
+    <div class="qitem-meta">
+      <span class="badge {{ 'badge-mastered' if b.status == 'completed' else 'badge-wrong' }}">
+        {{ '已通过' if b.status == 'completed' else '已驳回' }}
+      </span>
+      <span class="badge {{ 'badge-question' if b.kind == 'question' else 'badge-summary' }}">
+        {{ '题目' if b.kind == 'question' else '知识总结' }}
+      </span>
+      <span class="muted">{{ b.category_name }}</span>
+      <span class="muted">入库 {{ b.approved }} / 跳过 {{ b.skipped }} / 共 {{ b.total }} 条</span>
+      <span class="muted">{{ b.updated_at[:16] }}</span>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% endif %}
+{% endblock %}

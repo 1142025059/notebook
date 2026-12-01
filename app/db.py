@@ -39,6 +39,54 @@ CREATE TABLE IF NOT EXISTS questions (
 );
 CREATE INDEX IF NOT EXISTS idx_questions_module ON questions(module_id, status);
 
+-- 知识总结：Agent / 人工沉淀的技术或实践文章，复用 modules 分类；
+-- content 是 Markdown 正文，与「知识库」里的 PDF/网页/文件夹来源相互独立。
+CREATE TABLE IF NOT EXISTS knowledge_summaries (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    module_id   INTEGER NOT NULL REFERENCES modules(id),
+    title       TEXT NOT NULL,
+    content     TEXT NOT NULL,
+    source      TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summaries_module ON knowledge_summaries(module_id);
+
+-- 导入审批批次：MCP 只能提交待审批内容，由用户在网页逐条修改 / 入库 / 删除。
+-- kind: question(题目) / summary(知识总结)；fingerprint 用来拦截同一内容的重复待审批批次。
+-- default_category_id 是提交时的默认分类，条目可以逐条改到其他分类。
+CREATE TABLE IF NOT EXISTS import_batches (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind                TEXT NOT NULL CHECK (kind IN ('question', 'summary')),
+    default_category_id INTEGER NOT NULL REFERENCES modules(id),
+    label               TEXT NOT NULL DEFAULT '',
+    source              TEXT NOT NULL DEFAULT '',
+    fingerprint         TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'completed', 'rejected')),
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_import_batches_status ON import_batches(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_import_batches_fingerprint ON import_batches(fingerprint, status);
+
+-- 审批条目：content 在题目批次里是回答，在总结批次里是正文。
+-- status: pending(待审批) / approved(已入库) / skipped(已跳过)
+CREATE TABLE IF NOT EXISTS import_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id    INTEGER NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES modules(id),
+    title       TEXT NOT NULL,
+    content     TEXT NOT NULL DEFAULT '',
+    status      TEXT NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending', 'approved', 'skipped')),
+    target_id   INTEGER,
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_import_items_batch ON import_items(batch_id, status);
+
 -- 一道题只有一份回答，可以反复修改；updated_at 即「最新修改时间」
 CREATE TABLE IF NOT EXISTS answers (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

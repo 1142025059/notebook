@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block title %}{{ summary.title }} · 知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/summaries">知识总结</a>
+  <span>/</span>
+  <a href="/summaries/categories/{{ summary.module_id }}">{{ summary.category_name }}</a>
+  <span>/</span>
+  <span>{{ summary.title }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ summary.title }}</h1>
+    <div class="summary-meta">
+      <a class="muted" href="/summaries/categories/{{ summary.module_id }}">{{ summary.category_name }}</a>
+      <span class="muted">创建 {{ summary.created_at[:16] }}</span>
+      <span class="muted">更新 {{ summary.updated_at[:16] }}</span>
+      {% if summary.source %}<span class="badge {{ 'badge-summary' if summary.source == 'mcp' else '' }}">{{ 'MCP 入库' if summary.source == 'mcp' else '手动录入' }}</span>{% endif %}
+    </div>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
+    <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
+    <form method="post" action="/summaries/{{ summary.id }}/delete"
+          onsubmit="return confirm('确定删除这篇知识总结？')">
+      <input type="hidden" name="back" value="/summaries/categories/{{ summary.module_id }}">
+      <button class="btn danger" type="submit">删除</button>
+    </form>
+  </div>
+</div>
+
+<article class="card summary-article">
+  <div class="md">{{ summary.content|md }}</div>
+</article>
+{% endblock %}

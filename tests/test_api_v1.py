@@ -1,0 +1,112 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import app.db as db
+from app.main import app
+
+
+class APIV1Test(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.category_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Redis', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_categories_and_stage_import(self):
+        r = self.client.get("/api/v1/categories")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["categories"][0]["name"], "Redis")
+
+        r = self.client.post("/api/v1/imports/questions", json={
+            "category": "Redis",
+            "items": [{"title": "题目一", "answer": "回答一"}],
+            "label": "API 批次",
+        })
+        self.assertEqual(r.status_code, 200)
+        data = r.json()
+        self.assertTrue(data["import"]["existing"] == False)
+        self.assertTrue(data["approval_url"].endswith(f"/approvals/{data['import']['id']}"))
+
+        r = self.client.get(f"/api/v1/imports/{data['import']['id']}")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["import"]["counts"]["pending"], 1)
+
+        r = self.client.post("/api/v1/imports/questions", json={
+            "category": "不存在", "items": [{"title": "题目"}],
+        })
+        self.assertEqual(r.status_code, 400)
+
+    def test_approval_pages_and_actions(self):
+        r = self.client.post("/api/v1/imports/questions", json={
+            "category": "Redis", "items": [{"title": "题目一", "answer": "回答一"}],
+        })
+        batch_id = r.json()["import"]["id"]
+        with db.db() as conn:
+            item_id = conn.execute(
+                "SELECT id FROM import_items WHERE batch_id = ?", (batch_id,)
+            ).fetchone()["id"]
+
+        self.assertEqual(self.client.get("/").status_code, 200)
+        self.assertEqual(self.client.get("/approvals").status_code, 200)
+        self.assertEqual(self.client.get(f"/approvals/{batch_id}").status_code, 200)
+
+        r = self.client.post(f"/approvals/items/{item_id}/action", data={
+            "action": "approve", "category_id": self.category_id,
+            "title": "题目一", "content": "回答一",
+        }, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+
+        r = self.client.get("/api/v1/questions")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.json()["questions"]), 1)
+        question_id = r.json()["questions"][0]["id"]
+        r = self.client.get(f"/api/v1/questions/{question_id}")
+        self.assertEqual(r.json()["question"]["answer"], "回答一")
+
+    def test_summaries_api_and_category_delete_guard(self):
+        r = self.client.post("/summaries", data={
+            "category_id": self.category_id, "title": "总结一", "content": "正文",
+        }, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+
+        r = self.client.get("/api/v1/summaries")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.json()["summaries"]), 1)
+        summary_id = r.json()["summaries"][0]["id"]
+        r = self.client.get(f"/api/v1/summaries/{summary_id}")
+        self.assertEqual(r.json()["summary"]["content"], "正文")
+
+        r = self.client.post(f"/modules/{self.category_id}/delete",
+                             data={"back": "/"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM knowledge_summaries"
+            ).fetchone()["c"], 1)
+
+    def test_summary_stage(self):
+        r = self.client.post("/api/v1/imports/summaries", json={
+            "category": "Redis",
+            "items": [{"title": "总结一", "content": "正文"}],
+        })
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["import"]["counts"]["pending"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

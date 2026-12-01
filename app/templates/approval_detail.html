@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+
+{% block title %}审批 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/approvals">审批列表</a>
+  <span>/</span>
+  <span>{{ batch.label or '批次' }} #{{ batch.id }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>{{ batch.label or ('待审批' + ('题目' if batch.kind == 'question' else '知识总结')) }}</h1>
+      <span class="badge {{ 'badge-question' if batch.kind == 'question' else 'badge-summary' }}">
+        {{ '题目' if batch.kind == 'question' else '知识总结' }}
+      </span>
+    </div>
+    <p class="muted">{{ batch.category_name }} · 共 {{ batch.counts.total }} 条 · 待审批 {{ batch.counts.pending }} · 已入库 {{ batch.counts.approved }} · 已跳过 {{ batch.counts.skipped }}</p>
+  </div>
+  <div class="head-actions">
+    {% if batch.counts.pending %}
+    <form method="post" action="/approvals/{{ batch.id }}/approve-all"
+          onsubmit="return confirm('把这批剩余的 {{ batch.counts.pending }} 条全部入库？')">
+      <button class="btn primary" type="submit">全部入库</button>
+    </form>
+    <form method="post" action="/approvals/{{ batch.id }}/reject"
+          onsubmit="return confirm('驳回后剩余 {{ batch.counts.pending }} 条不会入库，确定？')">
+      <button class="btn danger" type="submit">全部驳回</button>
+    </form>
+    {% endif %}
+    <a class="btn" href="/approvals">返回</a>
+  </div>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="card">
+  <div class="summary-meta">
+    <span class="muted">默认分类：{{ batch.category_name }}</span>
+    {% if batch.label %}<span class="muted">清单 / 批次：{{ batch.label }}</span>{% endif %}
+    <span class="muted">来源：{{ batch.source or 'mcp' }}</span>
+    <span class="muted">创建 {{ batch.created_at[:16] }}</span>
+    <span class="muted">更新 {{ batch.updated_at[:16] }}</span>
+  </div>
+</div>
+<p class="muted" style="margin:-6px 0 14px;font-size:12.5px;">单条「入库」会先保存当前输入；「全部入库」只使用已保存的内容。</p>
+
+{% for item in items %}
+<div class="approval-item-card">
+  <div class="approval-item-head">
+    <b>#{{ loop.index }}</b>
+    {% if item.status == 'pending' %}
+    <span class="badge badge-mid">待审批</span>
+    {% elif item.status == 'approved' %}
+    <span class="badge badge-mastered">已入库</span>
+    {% else %}
+    <span class="badge">已跳过</span>
+    {% endif %}
+    <span class="muted">{{ item.category_name }}</span>
+    {% if item.status == 'approved' and item.target_id %}
+      {% if batch.kind == 'question' %}
+      <a class="approval-item-target" href="/questions/{{ item.target_id }}">查看已入库题目</a>
+      {% else %}
+      <a class="approval-item-target" href="/summaries/{{ item.target_id }}">查看已入库总结</a>
+      {% endif %}
+    {% endif %}
+    {% if item.error %}<span class="approval-item-error">{{ item.error }}</span>{% endif %}
+  </div>
+
+  {% if item.status == 'pending' %}
+  <form method="post" action="/approvals/items/{{ item.id }}/action">
+    <div class="approval-item-fields">
+      <label>分类
+        <select name="category_id" required>
+          {% for c in categories %}
+          <option value="{{ c.id }}" {% if c.id == item.category_id %}selected{% endif %}>{{ c.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>标题
+        <input type="text" name="title" value="{{ item.title }}" maxlength="2000" required>
+      </label>
+      <label>{{ '回答（可选，Markdown）' if batch.kind == 'question' else '正文（Markdown）' }}
+        <textarea name="content" rows="{{ 5 if batch.kind == 'question' else 10 }}"
+                  {% if batch.kind == 'summary' %}required{% endif %}>{{ item.content }}</textarea>
+      </label>
+    </div>
+    <div class="approval-item-actions">
+      <button class="btn small" type="submit" name="action" value="save">保存修改</button>
+      <button class="btn small primary" type="submit" name="action" value="approve"
+              onclick="return confirm('确认把这一条入库？')">入库</button>
+      <button class="btn small danger" type="submit" name="action" value="delete"
+              formnovalidate
+              onclick="return confirm('从审批列表删除这一条？不会写入题库。')">删除</button>
+    </div>
+  </form>
+  {% else %}
+  <div class="approval-item-fields">
+    <div><b>{{ item.title }}</b></div>
+    {% if item.content %}
+    <details>
+      <summary class="muted">查看内容</summary>
+      <div class="md">{{ item.content|md }}</div>
+    </details>
+    {% endif %}
+  </div>
+  {% endif %}
+</div>
+{% else %}
+<div class="empty-state"><p class="muted">这个批次没有条目。</p></div>
+{% endfor %}
+{% endblock %}

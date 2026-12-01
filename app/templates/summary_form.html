@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+
+{% block title %}{{ '编辑' if summary else '新建' }}知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ '编辑知识总结' if summary else '新建知识总结' }}</h1>
+    <p class="muted">标题加 Markdown 正文，按分类归档；保存后直接进入知识总结库，不需要审批。</p>
+  </div>
+  <a class="btn ghost" href="{{ back }}">返回</a>
+</div>
+
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+{% if categories %}
+{% if summary %}{% set form_action = '/summaries/' ~ summary.id ~ '/update' %}{% else %}{% set form_action = '/summaries' %}{% endif %}
+<form class="stack summary-form" method="post" action="{{ form_action }}">
+  <input type="hidden" name="back" value="{{ back }}">
+  <label>分类
+    <select name="category_id" required>
+      {% for c in categories %}
+      <option value="{{ c.id }}" {% if c.id == selected_category %}selected{% endif %}>{{ c.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>标题
+    <input type="text" name="title" value="{{ title }}" maxlength="2000" required
+           placeholder="例如：Redis 持久化：RDB 与 AOF 的取舍">
+  </label>
+  <label>正文
+    <textarea name="content" rows="16" data-md required
+              placeholder="支持 Markdown、代码块和表格">{{ content }}</textarea>
+  </label>
+  <div class="form-actions">
+    <span class="muted">保存不会调用 AI</span>
+    <div class="btn-group">
+      <a class="btn small ghost" href="{{ back }}">取消</a>
+      <button class="btn primary" type="submit">保存知识总结</button>
+    </div>
+  </div>
+</form>
+{% else %}
+<div class="empty-state">
+  <p class="muted">还没有分类，请先回题库首页新建一个分类。</p>
+</div>
+{% endif %}
+{% endblock %}
