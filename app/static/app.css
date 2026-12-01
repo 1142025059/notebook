@@ -297,6 +297,10 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; }
 .breadcrumb { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+/* 详情页顶部：面包屑和「返回」同一行，返回按进入来源回到对应的上一级 */
+.crumb-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.crumb-row .breadcrumb { margin-bottom: 0; }
+.crumb-row .btn { flex: none; }
 
 .question-card .qhead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
 .question-card .question-title { font-size: 15px; }

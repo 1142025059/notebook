@@ -7,16 +7,16 @@
 {% if ai_error %}<div class="flash err">{{ ai_error }}</div>{% endif %}
 {% if ai_done %}<div class="flash">AI 评审已填入并保存，可继续手动修改。</div>{% endif %}
 
-<div class="breadcrumb">
-  <a href="/">题库</a>
-  <span>/</span>
-  <a href="/categories/{{ category.id }}">{{ category.name }}</a>
-  {% if question_set %}
-  <span>/</span>
-  <a href="/lists/{{ question_set.id }}">{{ question_set.name }}</a>
-  {% endif %}
-  <span>/</span>
-  <span>题目 #{{ question.id }}</span>
+{# 面包屑与返回只走一条链：从题库进就 题库/分类/题目，从清单进就 题库/清单/题目 #}
+<div class="crumb-row">
+  <div class="breadcrumb">
+    <a href="/">题库</a>
+    <span>/</span>
+    <a href="{{ parent.url }}">{{ parent.label }}</a>
+    <span>/</span>
+    <span>题目 #{{ question.id }}</span>
+  </div>
+  <a class="btn small" href="{{ back_url }}">返回</a>
 </div>
 
 <article class="card question-card">
@@ -32,7 +32,7 @@
     <form method="post" action="/questions/{{ question.id }}/status"
           {% if question.status != key %}onsubmit="return confirm('把状态改为「{{ label }}」？')"{% endif %}>
       <input type="hidden" name="status" value="{{ key }}">
-      <input type="hidden" name="back" value="/questions/{{ question.id }}">
+      <input type="hidden" name="back" value="{{ detail_url }}">
       <button class="btn small {% if key == 'mastered' %}t-mastered-border{% elif key == 'wrong' %}t-wrong-border{% endif %} {% if question.status == key %}on{% endif %}" type="submit">{{ label }}</button>
     </form>
     {% endfor %}
@@ -55,12 +55,13 @@
   {% if edit_answer %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
         {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
+    <input type="hidden" name="detail" value="{{ detail_url }}">
     <textarea name="content" rows="10" data-md required
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
       <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }} · {% endif %}保存不会调用 AI</span>
       <div class="btn-group">
-        <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
+        <a class="btn small ghost" href="{{ detail_url }}">取消</a>
         <button class="btn primary" type="submit">保存回答</button>
       </div>
     </div>
@@ -71,7 +72,7 @@
   </div>
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
-    <a class="btn small" href="/questions/{{ question.id }}?edit=answer">{{ '编辑回答' if answer else '写回答' }}</a>
+    <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
   </div>
   {% endif %}
 </section>
@@ -86,6 +87,7 @@
 
   {% if edit_review %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/review/save" data-ai-form>
+    <input type="hidden" name="detail" value="{{ detail_url }}">
     <label>评分（0-5）
       <select name="score" required>
         <option value="" disabled {% if not review %}selected{% endif %}>选择分数</option>
@@ -107,11 +109,11 @@
                 data-ai-review="{{ answer.id }}"
                 title="当前方案：{{ active_scheme_name }}"
                 onclick="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
-        <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
+        <a class="btn small ghost" href="{{ detail_url }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
     </div>
-    {% if answer %}<input type="hidden" name="back" value="/questions/{{ question.id }}?edit=review">{% endif %}
+    {% if answer %}<input type="hidden" name="back" value="{{ edit_review_url }}">{% endif %}
   </form>
   {% else %}
   <div class="review">
@@ -162,7 +164,7 @@
                 title="当前方案：{{ active_scheme_name }}">AI 填入</button>
       </form>
       {% endif %}
-      <a class="btn small" href="/questions/{{ question.id }}?edit=review">{{ '编辑评审' if review else '填写评审' }}</a>
+      <a class="btn small" href="{{ edit_review_url }}">{{ '编辑评审' if review else '填写评审' }}</a>
     </div>
   </div>
   {% endif %}

@@ -4,11 +4,16 @@
 {% block content %}
 <div class="page-head">
   <h1>{{ '编辑题目' if question else '新建题目' }}</h1>
-  {% if question %}<a class="btn ghost" href="/questions/{{ question.id }}">返回题目</a>{% endif %}
+  {% if question %}<a class="btn ghost" href="{{ detail_url }}">返回题目</a>{% endif %}
 </div>
 
 <form class="stack narrow" method="post" action="{{ action }}"
       {% if question %}onsubmit="return confirm('保存对这道题的修改？')"{% endif %}>
+  {% if question %}
+  {# 保存后回到原来的详情页（带着进入来源），面包屑与返回不丢上下文 #}
+  <input type="hidden" name="detail" value="{{ detail_url }}">
+  <input type="hidden" name="edit_url" value="{{ edit_url }}">
+  {% endif %}
   <label>分类
     <select name="category_id" required>
       {% for c in categories %}

@@ -769,12 +769,17 @@ def render_question_list(request: Request, category_id: int = 0,
 
     base = f"/categories/{current['id']}" if current is not None else "/overview"
     tab_urls = {key: build_url(base, key, q) for key in STATUS_LABELS}
+    back = build_url(base, status, q)
+    # 列表里的题目链接带上来源与精确返回地址，详情页的面包屑/返回据此只走一条链
+    q_suffix = "?" + urlencode(
+        {"from": "category", "back": back} if current is not None else {"back": back}
+    )
 
     return page(
         request, "question_list.html",
         questions=questions, current=current, counts=counts,
         total=sum(counts.values()), status=status, q=q,
-        tab_urls=tab_urls, base=base, back=build_url(base, status, q),
+        tab_urls=tab_urls, base=base, back=back, q_suffix=q_suffix,
     )
 
 
@@ -842,12 +847,14 @@ def set_detail_page(request: Request, set_id: int, status: str = ""):
             "SELECT status, COUNT(*) FROM questions WHERE set_id = ? GROUP BY status",
             (set_id,),
         )}
-    back = f"/lists/{set_id}"
+    back = build_url(f"/lists/{set_id}", status)
     base = f"/lists/{set_id}"
     tab_urls = {key: build_url(base, key) for key in STATUS_LABELS}
+    # 从清单进详情：面包屑走「题库/清单/题目」，返回回到当前筛选下的清单页
+    q_suffix = "?" + urlencode({"from": "list", "back": back})
     return page(request, "set_detail.html", current=current, questions=questions,
                 counts=counts, total=sum(counts.values()), status=status,
-                tab_urls=tab_urls, back=back)
+                tab_urls=tab_urls, back=back, q_suffix=q_suffix)
 
 
 @app.post("/lists/{set_id}/delete")
@@ -1104,21 +1111,28 @@ def question_random():
 
 @app.get("/questions/{question_id}/edit")
 def question_edit(request: Request, question_id: int):
+    origin, from_back = question_origin(request)
     with db() as conn:
         categories = load_categories(conn)
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/")
+    detail_url = question_url(question_id, origin, from_back)
+    edit_url = f"/questions/{question_id}/edit" + (
+        f"?{urlencode({'from': origin, 'back': from_back})}" if from_back else ""
+    )
     return page(request, "question_form.html", question=question, categories=categories,
-                category_id=question["module_id"], action=f"/questions/{question_id}/update")
+                category_id=question["module_id"], action=f"/questions/{question_id}/update",
+                detail_url=detail_url, edit_url=edit_url)
 
 
 @app.post("/questions/{question_id}/update")
 def question_update(question_id: int, category_id: int = Form(...), title: str = Form(...),
-                    status: str = Form("normal")):
+                    status: str = Form("normal"), detail: str = Form(""),
+                    edit_url: str = Form("")):
     title = clean_empty_headings(title.strip())
     if not title:
-        return redirect(f"/questions/{question_id}/edit")
+        return redirect(safe_back(edit_url, f"/questions/{question_id}/edit"))
     if status not in STATUS_LABELS:
         status = "normal"
     with db() as conn:
@@ -1128,7 +1142,7 @@ def question_update(question_id: int, category_id: int = Form(...), title: str =
             "UPDATE questions SET module_id = ?, title = ?, status = ?, updated_at = ? WHERE id = ?",
             (category_id, title, status, now(), question_id),
         )
-    return redirect(f"/questions/{question_id}")
+    return redirect(safe_back(detail, f"/questions/{question_id}"))
 
 
 @app.post("/questions/{question_id}/status")
@@ -1153,6 +1167,29 @@ def question_delete(question_id: int, back: str = Form("")):
 
 
 # ---------- 题目详情 / 回答 ----------
+
+# 题目详情的两种进入路径：题库（分类）下、清单下。面包屑与「返回」只走
+# 其中一条，不做 题库/分类/清单/题目 的串联——从哪进的题就回哪去。
+QUESTION_ORIGINS = ("category", "list")
+
+
+def question_url(question_id: int, origin: str = "", back: str = "") -> str:
+    """题目详情地址：来源和精确返回地址一起带上，改状态/保存后仍回到原列表。"""
+    params = {}
+    if origin in QUESTION_ORIGINS:
+        params["from"] = origin
+    if back:
+        params["back"] = back
+    return f"/questions/{question_id}" + (f"?{urlencode(params)}" if params else "")
+
+
+def question_origin(request: Request) -> tuple[str, str]:
+    """读详情页的进入来源；from 非法时当作直接打开（默认按题目所属分类回退）。"""
+    origin = request.query_params.get("from", "")
+    if origin not in QUESTION_ORIGINS:
+        origin = ""
+    return origin, safe_back(request.query_params.get("back", ""), "")
+
 
 def _review_evidence(review) -> list[dict]:
     """把评审里存的要点清单和逐点判定合并成模板可遍历的证据列表。"""
@@ -1188,13 +1225,14 @@ def _review_evidence(review) -> list[dict]:
 
 @app.get("/questions/{question_id}")
 def question_detail(request: Request, question_id: int):
+    origin, from_back = question_origin(request)
     with db() as conn:
         question = get_question(conn, question_id)
         if question is None:
             return redirect("/")
         category = get_category(conn, question["module_id"])
-        # 题目挂了清单就把清单查出来：面包屑里始终有回清单的入口，
-        # 从清单点进来不必依赖浏览器后退，改状态/写回答后也回得去
+        # 题目挂了清单就把清单查出来：只有从清单进来的才把清单放进面包屑，
+        # 从题库进来不该绕道清单
         question_set = None
         if question["set_id"]:
             question_set = conn.execute(
@@ -1202,13 +1240,28 @@ def question_detail(request: Request, question_id: int):
             ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+    # 面包屑只保留一条链：题库/分类/题目 或 题库/清单/题目；
+    # 清单不在了就退回分类那条链，避免点进去落到空页面
+    if origin == "list" and question_set is not None:
+        parent = {"label": question_set["name"], "url": f"/lists/{question_set['id']}"}
+    else:
+        origin = "category"
+        parent = {"label": category["name"], "url": f"/categories/{category['id']}"}
+    back_url = from_back or parent["url"]
+    detail_url = question_url(question_id, origin, from_back)
+    sep = "&" if "?" in detail_url else "?"
+
     review_scheme = (review["scheme"] or "").strip() if review is not None else ""
     review_scheme_info = get_scheme("reviewer", review_scheme) if review_scheme else None
     active_scheme = get_active_scheme("reviewer")
     active_scheme_info = get_scheme("reviewer", active_scheme)
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
-                question_set=question_set, answer=answer, review=review,
+                question_set=question_set, parent=parent, origin=origin,
+                back_url=back_url, detail_url=detail_url,
+                edit_answer_url=f"{detail_url}{sep}edit=answer",
+                edit_review_url=f"{detail_url}{sep}edit=review",
+                answer=answer, review=review,
                 review_evidence=_review_evidence(review),
                 review_status_labels=REVIEW_STATUS_LABELS,
                 review_status_badges=REVIEW_STATUS_BADGES,
@@ -1222,10 +1275,11 @@ def question_detail(request: Request, question_id: int):
 
 
 @app.post("/questions/{question_id}/answer")
-def answer_save(question_id: int, content: str = Form("")):
+def answer_save(question_id: int, content: str = Form(""), detail: str = Form("")):
     content = clean_empty_headings(content.strip())
+    target = safe_back(detail, f"/questions/{question_id}")
     if not content:
-        return redirect(f"/questions/{question_id}")
+        return redirect(target)
     ts = now()
     with db() as conn:
         if get_question(conn, question_id) is None:
@@ -1235,14 +1289,14 @@ def answer_save(question_id: int, content: str = Form("")):
             conn.execute("INSERT INTO answers (question_id, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
                          (question_id, content, ts, ts))
         elif existing["content"] == content:
-            return redirect(f"/questions/{question_id}")
+            return redirect(target)
         else:
             # 回答与评审相互独立：改回答不清掉评审，
             # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
             conn.execute("UPDATE answers SET content = ?, updated_at = ? WHERE id = ?",
                          (content, ts, existing["id"]))
         conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
-    return redirect(f"/questions/{question_id}")
+    return redirect(target)
 
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
@@ -1280,10 +1334,11 @@ def _get_answer(conn, answer_id: int):
 
 @app.post("/questions/{question_id}/review/save")
 def review_save(question_id: int, score: int = Form(...), comment: str = Form(""),
-                standard_answer: str = Form("")):
+                standard_answer: str = Form(""), detail: str = Form("")):
     """人工保存评审：评分、评价、标准回答都可以手动填写和修改，不依赖回答存在。"""
+    target = safe_back(detail, f"/questions/{question_id}")
     if score not in SCORE_LABELS:
-        return redirect(f"/questions/{question_id}")
+        return redirect(target)
     with db() as conn:
         if get_question(conn, question_id) is None:
             return redirect("/")
@@ -1307,7 +1362,7 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
             expression=existing["expression"] if keep_evidence else "",
             scheme=existing["scheme"] if keep_evidence else "",
         )
-    return redirect(f"/questions/{question_id}")
+    return redirect(target)
 
 
 def _review_back(back: str, question_id: int, **params) -> str:
