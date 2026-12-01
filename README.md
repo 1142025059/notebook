@@ -69,7 +69,7 @@ app/
   knowledge.py       知识库内容解析：PDF 文本、网页正文、文件夹聚合
   render.py          Markdown 渲染（markdown-it-py）、标题提取
   ai/llm.py          通用 LLM 客户端（.env 配置，OpenAI 兼容接口）
-  ai/importer.py     AI 一键导入：面经拆题与分类映射
+  ai/importer.py     AI 一键导入：面经拆题与分类映射（长文本分块并发）
   ai/reviewer.py     AI 评审工作流：两步逐点评分 / 先生成答案再打分
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
@@ -90,6 +90,21 @@ data/notebook.db     本地数据库（不入库）
 已接入的 AI 能力：
 
 - **AI 导入拆题**（首页「AI 导入」按钮，LLM 调用）：粘贴面经/笔记文本 → 拆成独立题目并挑分类（`app/ai/importer.py`，提示词 `app/prompts/importer.md`）→ 批量创建页人工微调后入库。
+
+### AI 调用耗时
+
+qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上万 reasoning token，时间几乎全花在思考上，实际输出只有几百 token。`app/ai/llm.py` 的**非流式**请求统一带 `enable_thinking: false`（流式路径本来就有），服务端不认这个参数时按 400 错误信息自动去掉重试，不影响其它模型。
+
+| 场景 | 优化前 | 优化后 |
+|---|---|---|
+| AI 导入拆题（20 道题） | 30-40s（思考重的长文本可到 100s+） | 约 3s |
+| AI 评审生成标准回答 | 约 50s | 约 11s |
+
+其它提速手段：
+
+- **超长文本分块并发**：文本超过 12000 字符时按段落切成多块并发调用（最多 4 路），耗时取决于最慢的一块；合并后按标题去重并保序。
+- **调用移出事件循环**：AI 路由里的同步 LLM 调用放到线程池跑，解析期间页面其它请求不再被卡住；多张图片的识别并发执行。
+
 - **AI 评审填入**（工作流，两套方案）：
   - **两步逐点评分**（默认）：先生成标准回答和要点清单（按题目缓存），再把用户回答逐点判成 `covered` / `partial` / `wrong` / `missing` 并引用原文；评分不交给模型，由 `app/ai/reviewer.py` 按核心要点缺失/错误和表达情况计算，评语从逐点判定生成（提示词 `app/prompts/reviewer_reference.md` + `reviewer.md`）。
   - **先生成答案再打分**（旧方案）：单次调用，先写标准回答，再拿标准回答对比用户回答给出 0-5 分和评语（提示词 `app/prompts/reviewer_legacy.md`）。

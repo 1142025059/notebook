@@ -27,6 +27,15 @@ class AIError(Exception):
     """AI 调用失败的基类（配置缺失、请求失败、返回不符合约定）。"""
 
 
+# 扩展参数：部分 OpenAI 兼容接口不认这些字段，会直接 400。
+_EXTRA_PARAM_NAMES = ("enable_thinking", "stream_options", "include_usage")
+
+# 非流式请求的扩展参数候选：优先关掉深度思考，服务端不认就退回裸请求。
+# qwen3 系模型默认开思考，一次拆题能烧掉上万 reasoning token，时间几乎
+# 全花在思考上；关掉后同样的输出只要几秒。
+_NONSTREAM_EXTRAS: list[dict] = [{"enable_thinking": False}, {}]
+
+
 def get_providers() -> list[dict]:
     """所有全局配置（提供商），按创建顺序。"""
     with db() as conn:
@@ -247,6 +256,40 @@ def _request(base: str, key: str, path: str, payload: bytes | None, timeout: int
         raise AIError(f"接口调用失败：{_brief(exc)}")
 
 
+def _param_rejected(msg: str, name: str) -> bool:
+    """服务端是否明确拒绝了某个扩展参数（HTTP 400 且错误信息里点了它的名）。"""
+    return "400" in msg and name in msg
+
+
+def _request_with_extras(base: str, key: str, path: str, body: dict,
+                         extras: list[dict], timeout: int,
+                         rejected: set[str] | None = None) -> dict:
+    """带扩展参数的请求：服务端不认某个参数时去掉它重试。
+
+    extras 是按优先级排的扩展参数组合，逐个尝试；只有错误信息明确点名某个
+    参数（400）时，才把它从后续组合里去掉，其余错误原样抛出，由调用方决定
+    是否换下一条 API 配置。
+    rejected 由调用方传入并在多条 API 配置之间共享：某条配置上被明确拒绝的
+    扩展参数，后面几条配置直接省掉，不再重复试错。
+    """
+    rejected = rejected if rejected is not None else set()
+    last_err: AIError | None = None
+    for extra in extras:
+        if rejected.intersection(extra):
+            continue
+        payload = json.dumps({**body, **extra}).encode("utf-8")
+        try:
+            return _request(base, key, path, payload, timeout)
+        except AIError as exc:
+            msg = str(exc)
+            hit = [n for n in _EXTRA_PARAM_NAMES if _param_rejected(msg, n)]
+            if not hit:
+                raise
+            rejected.update(hit)
+            last_err = exc
+    raise last_err or AIError("接口调用失败")
+
+
 def _all_failed(count: int, last_err: AIError | None) -> AIError:
     """所有候选配置都失败时的统一错误。"""
     detail = str(last_err) if last_err else "未知错误"
@@ -267,14 +310,16 @@ def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
     last_err: AIError | None = None
+    rejected: set[str] = set()
     for base, key, model in cfgs:
-        payload = json.dumps({
+        req_body = {
             "model": model,
             "messages": messages,
             "temperature": temperature,
-        }).encode("utf-8")
+        }
         try:
-            body = _request(base, key, "/chat/completions", payload, timeout)
+            body = _request_with_extras(base, key, "/chat/completions", req_body,
+                                        _NONSTREAM_EXTRAS, timeout, rejected)
         except AIError as exc:
             last_err = exc
             continue
@@ -315,17 +360,19 @@ def chat_vision(system: str, user: str, image_urls: list[str],
     content = [{"type": "text", "text": user}]
     content.extend({"type": "image_url", "image_url": {"url": url}} for url in image_urls)
     last_err: AIError | None = None
+    rejected: set[str] = set()
     for base, key, model in cfgs:
-        payload = json.dumps({
+        req_body = {
             "model": model,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
             ],
             "temperature": 0.2,
-        }).encode("utf-8")
+        }
         try:
-            body = _request(base, key, "/chat/completions", payload, timeout)
+            body = _request_with_extras(base, key, "/chat/completions", req_body,
+                                        _NONSTREAM_EXTRAS, timeout, rejected)
         except AIError as exc:
             last_err = exc
             continue

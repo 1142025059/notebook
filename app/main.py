@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
 
 from .ai import chat_turn
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
@@ -1066,12 +1068,18 @@ async def question_ai_import(request: Request):
         parts = []
         if images:
             vcfgs = resolve_configs("importer_vision")
-            parts.extend(transcribe_image(raw, ext, cfgs=vcfgs) for raw, ext in images)
+            # 视觉转录是同步阻塞的 LLM 调用，放线程池里跑，别卡住事件循环；
+            # 多张图并发转录，耗时取最慢的一张。
+            parts.extend(await asyncio.gather(*[
+                run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
+                for raw, ext in images
+            ]))
         if text:
             parts.append(text)
         cfgs = resolve_configs("importer")
-        rows = parse_questions("\n\n".join(parts), [(c["id"], c["name"]) for c in categories],
-                              cfgs=cfgs)
+        rows = await run_in_threadpool(
+            parse_questions, "\n\n".join(parts),
+            [(c["id"], c["name"]) for c in categories], cfgs)
     except AIError as exc:
         return page(request, "question_ai_import.html", error=str(exc), text=text, set_title=set_title)
 

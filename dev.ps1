@@ -12,10 +12,27 @@ function Get-ServerPid {
     return $null
 }
 
+function Clear-ProxyEnv {
+    # 清掉进程里的代理环境变量再启动服务。
+    # 本机把代理指向 127.0.0.1:7890 且软件常没运行；同名大小写变体
+    # （HTTPS_PROXY / https_proxy）在 Windows 环境块里并存时，.NET 构建
+    # 环境字典会抛「已添加了具有相同键的项」，Start-Process 因此起不来。
+    # 服务内部所有外部请求都用 ProxyHandler({}) 直连，不依赖这些变量。
+    foreach ($name in @('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy',
+                        'ALL_PROXY', 'all_proxy')) {
+        for ($i = 0; $i -lt 4; $i++) {
+            $cur = [System.Environment]::GetEnvironmentVariable($name, 'Process')
+            if ([string]::IsNullOrEmpty($cur)) { break }
+            [System.Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+    }
+}
+
 switch ($Action.ToLower()) {
     "start" {
         $existing = Get-ServerPid
         if ($existing) { Write-Host "已在运行 (PID $existing)，无需重复启动"; exit }
+        Clear-ProxyEnv
         Start-Process -FilePath "$Root\.venv\Scripts\python.exe" `
             -ArgumentList '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', "$Port", '--reload', '--log-config', 'logging.json' `
             -WorkingDirectory $Root -WindowStyle Hidden `
