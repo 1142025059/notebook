@@ -1043,3 +1043,5 @@ details.aicap { padding: 0; }
 .cat-new-details > summary { list-style: none; }
 .cat-new-details > summary::-webkit-details-marker { display: none; }
 .summary-form { max-width: 920px; }
+.section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.section-head .section-title { margin: 0; }

@@ -100,6 +100,35 @@ class APIV1Test(unittest.TestCase):
         r = self.client.get(f"/api/v1/questions/{question_id}")
         self.assertEqual(r.json()["question"]["answer"], "回答一")
 
+    def test_clear_processed_history(self):
+        r = self.client.post("/api/v1/imports/questions", json={
+            "category": "Redis", "items": [{"title": "已入库题目", "answer": "回答"}],
+        })
+        batch_id = r.json()["import"]["id"]
+        with db.db() as conn:
+            item_id = conn.execute(
+                "SELECT id FROM import_items WHERE batch_id = ?", (batch_id,)
+            ).fetchone()["id"]
+
+        self.client.post(f"/approvals/items/{item_id}/action", data={
+            "action": "approve", "category_id": self.category_id,
+            "title": "已入库题目", "content": "回答",
+        }, follow_redirects=False)
+
+        r = self.client.get("/approvals?back=/summaries")
+        self.assertIn("清空已处理", r.text)
+
+        r = self.client.post("/approvals/history/clear",
+                             data={"back": "/summaries"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM import_batches"
+            ).fetchone()["c"], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 1)
+
     def test_summaries_api_and_category_delete_guard(self):
         r = self.client.post("/summaries", data={
             "category_id": self.category_id, "title": "总结一", "content": "正文",

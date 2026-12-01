@@ -412,3 +412,9 @@ def delete_batch(conn, batch_id: int) -> None:
     if batch["status"] == "pending":
         raise BatchError("待审批批次不能直接删除，请先入库或驳回")
     conn.execute("DELETE FROM import_batches WHERE id = ?", (batch_id,))
+
+
+def clear_processed_batches(conn) -> int:
+    """清空所有已处理（已通过/已驳回）的审批记录，不影响已入库内容。"""
+    cur = conn.execute("DELETE FROM import_batches WHERE status != 'pending'")
+    return cur.rowcount
