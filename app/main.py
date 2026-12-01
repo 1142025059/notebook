@@ -948,7 +948,10 @@ def summary_home(request: Request):
         total = conn.execute(
             "SELECT COUNT(*) AS c FROM knowledge_summaries"
         ).fetchone()["c"]
-    return page(request, "summary_home.html", categories=categories, total=total)
+        pending_batches = list_pending_batches(conn, limit=5)
+        pending_count = count_pending_batches(conn)
+    return page(request, "summary_home.html", categories=categories, total=total,
+                pending_batches=pending_batches, pending_count=pending_count)
 
 
 @app.get("/summaries/categories/{category_id}")

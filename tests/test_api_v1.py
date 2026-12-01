@@ -107,6 +107,15 @@ class APIV1Test(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["import"]["counts"]["pending"], 1)
 
+    def test_approval_inbox_on_both_homes(self):
+        for path in ("/", "/summaries"):
+            r = self.client.get(path)
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("审批列表", r.text)
+        # 审批入口不放进侧栏，只放在两个首页的头部
+        self.assertNotIn('href="/approvals">审批', self.client.get("/").text)
+        self.assertNotIn("返回题库", self.client.get("/summaries").text)
+
 
 if __name__ == "__main__":
     unittest.main()
