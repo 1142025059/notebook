@@ -81,6 +81,18 @@ class APIV1Test(unittest.TestCase):
         self.assertEqual(r.status_code, 303)
         self.assertIn("back=%2Fsummaries", r.headers["location"])
 
+        # 已处理批次可以删除审批记录，但题目保留
+        r = self.client.post(f"/approvals/{batch_id}/delete",
+                             data={"back": "/summaries"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT id FROM import_batches WHERE id = ?", (batch_id,)
+            ).fetchone())
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 1)
+
         r = self.client.get("/api/v1/questions")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(len(r.json()["questions"]), 1)

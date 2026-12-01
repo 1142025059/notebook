@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app.db as db
-from app.imports import (BatchError, approve_batch, approve_item, delete_item,
-                         get_batch, get_batch_detail, reject_batch, save_item,
-                         stage_questions, stage_summaries)
+from app.imports import (BatchError, approve_batch, approve_item, delete_batch,
+                         delete_item, get_batch, get_batch_detail, reject_batch,
+                         save_item, stage_questions, stage_summaries)
 
 
 class ImportApprovalTest(unittest.TestCase):
@@ -108,6 +108,22 @@ class ImportApprovalTest(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) AS c FROM question_sets WHERE name = '整批'"
             ).fetchone()["c"], 1)
+
+    def test_delete_processed_batch_keeps_content(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, self.category_id, [
+                {"title": "保留题目"},
+            ], label="清单")
+            approve_batch(conn, batch["id"])
+            delete_batch(conn, batch["id"])
+            self.assertIsNone(get_batch(conn, batch["id"]))
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 1)
+
+            pending = stage_questions(conn, self.category_id, [{"title": "待审批"}])
+            with self.assertRaises(BatchError):
+                delete_batch(conn, pending["id"])
 
     def test_summary_stage_and_approve(self):
         with db.db() as conn:

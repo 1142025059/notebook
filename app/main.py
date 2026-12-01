@@ -46,8 +46,8 @@ from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
 from .api import router as api_router
 from .db import backup_to, db, init_db, now, ROOT
 from .imports import (BatchError, approve_batch, approve_item, count_pending_batches,
-                      delete_item, get_batch_detail, list_batches, list_pending_batches,
-                      reject_batch, save_item)
+                      delete_batch, delete_item, get_batch_detail, list_batches,
+                      list_pending_batches, reject_batch, save_item)
 from .summaries import (SummaryError, create_summary, delete_summary, get_summary,
                         list_summaries, load_summary_categories, update_summary)
 from .knowledge import (
@@ -272,6 +272,18 @@ def approval_reject(batch_id: int, back: str = Form("")):
     except (BatchError, ValueError) as exc:
         return _approval_redirect(batch_id, back, error=str(exc))
     return _approval_redirect(None, back, note=f"已驳回 {count} 条")
+
+
+@app.post("/approvals/{batch_id}/delete")
+def approval_delete_history(batch_id: int, back: str = Form("")):
+    """删除已处理批次的审批记录，不删除已入库内容。"""
+    back = safe_back(back, "/")
+    try:
+        with db() as conn:
+            delete_batch(conn, batch_id)
+    except (BatchError, ValueError) as exc:
+        return _approval_redirect(None, back, error=str(exc))
+    return _approval_redirect(None, back, note="已删除审批记录")
 
 
 @app.get("/export")

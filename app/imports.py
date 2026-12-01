@@ -402,3 +402,13 @@ def reject_batch(conn, batch_id: int) -> int:
         (ts, batch_id),
     )
     return cur.rowcount
+
+
+def delete_batch(conn, batch_id: int) -> None:
+    """删除已处理批次的审批记录；已入库的题目/知识总结保持不动。"""
+    batch = _batch_row(conn, batch_id)
+    if batch is None:
+        raise BatchError("批次不存在")
+    if batch["status"] == "pending":
+        raise BatchError("待审批批次不能直接删除，请先入库或驳回")
+    conn.execute("DELETE FROM import_batches WHERE id = ?", (batch_id,))

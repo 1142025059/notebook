@@ -52,6 +52,13 @@
       <span class="muted">{{ b.category_name }}</span>
       <span class="muted">入库 {{ b.approved }} / 跳过 {{ b.skipped }} / 共 {{ b.total }} 条</span>
       <span class="muted">{{ b.updated_at[:16] }}</span>
+      <div class="qitem-actions">
+        <form method="post" action="/approvals/{{ b.id }}/delete"
+              onsubmit="return confirm('删除这条审批记录？已入库的题目/知识总结不会删除。')">
+          <input type="hidden" name="back" value="{{ back }}">
+          <button class="btn small danger" type="submit">删除记录</button>
+        </form>
+      </div>
     </div>
   </li>
   {% endfor %}

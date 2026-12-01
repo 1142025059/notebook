@@ -31,6 +31,13 @@
       <button class="btn danger" type="submit">全部驳回</button>
     </form>
     {% endif %}
+    {% if batch.status != 'pending' %}
+    <form method="post" action="/approvals/{{ batch.id }}/delete"
+          onsubmit="return confirm('删除这条审批记录？已入库的题目/知识总结不会删除。')">
+      <input type="hidden" name="back" value="{{ back }}">
+      <button class="btn danger" type="submit">删除记录</button>
+    </form>
+    {% endif %}
     <a class="btn" href="/approvals?back={{ back|urlencode }}">返回</a>
   </div>
 </div>
