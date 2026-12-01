@@ -219,9 +219,7 @@ def ai_config_page(request: Request):
     """能力列表：每个能力一张小卡片（标题 + 简短介绍 + 配置概况），点进去做实际配置。"""
     cards = []
     for cap in CAPABILITIES:
-        schemes = get_schemes(cap["key"])
         active_scheme = get_active_scheme(cap["key"])
-        scheme_info = get_scheme(cap["key"], active_scheme)
         configs = get_capability_configs(cap["key"], active_scheme)
         complete = [
             c for c in configs
@@ -230,8 +228,7 @@ def ai_config_page(request: Request):
         ]
         cards.append({**cap, "configured": bool(complete),
                       "model": complete[0]["model"] if complete else "",
-                      "count": len(complete),
-                      "scheme_name": scheme_info["name"] if len(schemes) > 1 and scheme_info else ""})
+                      "count": len(complete)})
     return page(request, "ai_config.html", cards=cards)
 
 
