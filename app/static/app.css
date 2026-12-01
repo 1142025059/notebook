@@ -745,8 +745,25 @@ details.aicap { padding: 0; }
   background: var(--bad-soft);
   border-radius: 8px;
 }
-.chat-input-row { display: flex; gap: 8px; padding: 12px 14px; border-top: 1px solid var(--border); }
-.chat-input-row input { flex: 1; min-width: 0; }
+.chat-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border);
+}
+.chat-input-row textarea {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  max-height: 132px;
+  overflow-y: hidden;
+}
+.btn.stop { background: #9ca3af; border-color: #9ca3af; color: #fff; }
+.btn.stop:hover { background: #6b7280; border-color: #6b7280; color: #fff; opacity: 1; }
 .chat-footnote { margin-top: 10px; font-size: 12.5px; }
 
 /* 聊天页底部的上下文用量指示（类似 ZCode）：圆环 + 已用 / 窗口 tokens */

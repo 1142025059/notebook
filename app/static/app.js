@@ -197,3 +197,73 @@
     if (el && el.nbSetUsage) el.nbSetUsage(usage);
   };
 })();
+
+// ---------- 聊天输入框：多行输入 + 发送 / 停止按钮 ----------
+// 三处聊天页共用：textarea 随内容自动增高（最多约 6 行）；Enter 发送、
+// Shift+Enter 换行，中文输入法选词中的 Enter 不发送；流式回复期间按钮
+// 变成灰色的「停止」，点击后由页面回调中止本轮。
+(function () {
+  var MAX_HEIGHT = 132;
+
+  window.nbChatInput = function (form, input, btn, onStop) {
+    var busy = false;
+    var composing = false;
+
+    function autosize() {
+      input.style.height = 'auto';
+      var height = Math.min(input.scrollHeight, MAX_HEIGHT);
+      input.style.height = height + 'px';
+      input.style.overflowY = input.scrollHeight > MAX_HEIGHT ? 'auto' : 'hidden';
+    }
+
+    input.addEventListener('compositionstart', function () { composing = true; });
+    input.addEventListener('compositionend', function () { composing = false; });
+    input.addEventListener('input', autosize);
+    input.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (composing || e.isComposing || e.keyCode === 229) return;   // 输入法选词中
+      if (busy) return;                        // 生成中 Enter 只换行，不发送
+      e.preventDefault();
+      if (form.requestSubmit) form.requestSubmit();
+      else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+
+    btn.addEventListener('click', function (e) {
+      if (!busy) return;                       // 空闲时交给表单默认提交
+      e.preventDefault();
+      if (onStop) onStop();
+    });
+
+    function setBusy(next) {
+      busy = !!next;
+      btn.textContent = busy ? '停止' : '发送';
+      btn.classList.toggle('stop', busy);
+      btn.classList.toggle('primary', !busy);
+      btn.type = busy ? 'button' : 'submit';
+      btn.title = busy ? '停止生成' : '发送（Enter），换行（Shift+Enter）';
+    }
+
+    setBusy(false);
+    autosize();
+    return { busy: function () { return busy; }, setBusy: setBusy, autosize: autosize };
+  };
+
+  // 通知服务端撤销本轮（删掉已落库的用户消息）；请求失败也不阻塞界面上的停止。
+  window.nbChatStop = function (url, turnId) {
+    if (!turnId) return;
+    try {
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ turn_id: turnId }),
+        keepalive: true
+      }).catch(function () {});
+    } catch (_) { /* 不支持 keepalive 的浏览器忽略 */ }
+  };
+
+  // 每轮一个唯一 id：停止接口按它找到服务端正在跑的那一轮
+  window.nbTurnId = function () {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + Math.random().toString(36).slice(2);
+  };
+})();

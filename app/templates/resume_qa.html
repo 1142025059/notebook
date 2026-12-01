@@ -44,8 +44,9 @@
       {% endfor %}
     </div>
     <form class="chat-input-row" id="chat-form">
-      <input type="text" id="chat-input" maxlength="4000" autocomplete="off"
-             placeholder="针对这份简历提问，如「这段项目经历可能被怎么追问？」">
+      <textarea id="chat-input" rows="1" maxlength="4000" autocomplete="off"
+                title="Enter 发送，Shift+Enter 换行"
+                placeholder="针对这份简历提问，如「这段项目经历可能被怎么追问？」"></textarea>
       <button class="btn primary" type="submit" id="chat-send">发送</button>
     </form>
     <div class="ctx-usage" id="ctx-usage"
@@ -65,10 +66,25 @@
   var form = document.getElementById('chat-form');
   var input = document.getElementById('chat-input');
   var sendBtn = document.getElementById('chat-send');
+  var abortCtrl = null;
+  var turnId = '';
+  var composer = null;
   log.scrollTop = log.scrollHeight;
 
-  // app.js 是 defer 加载，晚于模板内联脚本执行：等 DOMContentLoaded 再初始化指示器
+  function stopTurn() {
+    if (!abortCtrl) return;
+    nbChatStop('/resumes/{{ current.id }}/ask/stop', turnId);
+    abortCtrl.abort();
+  }
+
+  // 生成中关闭 / 刷新页面：服务端那一轮也撤销，避免留下半轮记录
+  window.addEventListener('pagehide', function () {
+    if (abortCtrl) nbChatStop('/resumes/{{ current.id }}/ask/stop', turnId);
+  });
+
+  // app.js 是 defer 加载，晚于模板内联脚本执行：等 DOMContentLoaded 再初始化
   document.addEventListener('DOMContentLoaded', function () {
+    composer = nbChatInput(form, input, sendBtn, stopTurn);
     nbCtxInit(document.getElementById('ctx-usage'));
   });
   var ctxForm = document.getElementById('ctx-form');
@@ -144,10 +160,15 @@
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var content = input.value.trim();
-    if (!content || sendBtn.disabled) return;
-    sendBtn.disabled = true;
+    if (!content || (composer && composer.busy())) return;
+    if (composer) composer.setBusy(true);
     input.value = '';
-    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
+    if (composer) composer.autosize();
+    var finished = false;
+    var ctrl = new AbortController();
+    abortCtrl = ctrl;
+    turnId = nbTurnId();
+    var userDiv = bubble('user', content);   // 乐观上屏，失败 / 停止时移除
     var asstDiv = null;
     sayText = '';
     shownLen = 0;
@@ -157,7 +178,8 @@
     fetch('/resumes/{{ current.id }}/ask/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: content })
+      body: JSON.stringify({ content: content, turn_id: turnId }),
+      signal: ctrl.signal
     }).then(function (res) {
       // 表单校验类错误直接回 JSON，不是流
       if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
@@ -185,6 +207,7 @@
           startTyping(asstDiv);            // 上屏交给打字机节奏
           renderMarkdown(asstDiv, sayText);
         } else if (ev === 'done') {
+          finished = true;
           if (typing) { typing.remove(); typing = null; }
           stopTyping();
           clearTimeout(renderTimer);
@@ -196,6 +219,8 @@
           }
           if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
           if (data.usage) nbCtxUpdate(data.usage);
+        } else if (ev === 'stopped') {
+          ctrl.abort();      // 服务端已撤销本轮，统一走停止后的清理
         } else if (ev === 'error') {
           throw new Error(data.error || '调用失败，请重试');
         }
@@ -213,16 +238,29 @@
       }
       return reader.read().then(pump);
     }).catch(function (err) {
-      // 失败时服务端已回滚本轮消息，移除乐观上屏的气泡，输入还回输入框
+      if (finished) return;   // done 已处理，停止只是晚到的竞态
+      // 失败 / 停止时服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
       if (userDiv) userDiv.remove();
       if (asstDiv) asstDiv.remove();
       if (typing) typing.remove();
       stopTyping();
       clearTimeout(renderTimer);
-      errorTip(err.message || '网络异常，请重试');
-      input.value = content;
+      var stopped = err && err.name === 'AbortError';
+      var restored = false;
+      if (!input.value.trim()) {
+        input.value = content;
+        restored = true;
+      }
+      if (composer) composer.autosize();
+      if (stopped) {
+        hint('已停止本轮生成' + (restored ? '，内容已放回输入框' : ''));
+      } else {
+        errorTip((err && err.message) || '网络异常，请重试');
+      }
     }).finally(function () {
-      sendBtn.disabled = false;
+      abortCtrl = null;
+      turnId = '';
+      if (composer) composer.setBusy(false);
       input.focus();
       log.scrollTop = log.scrollHeight;
     });

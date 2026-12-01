@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +16,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
+from .ai import chat_turn
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes)
@@ -1601,10 +1603,24 @@ def resume_quiz_page(request: Request, resume_id: int):
 
 class QuizSendIn(BaseModel):
     content: str = ""
+    turn_id: str = ""     # 客户端生成本轮 id，停止接口按它找到并撤销这一轮
 
 
 def _sse_event(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _normalize_turn_id(raw: str) -> str:
+    raw = (raw or "").strip()
+    return raw[:64] or uuid.uuid4().hex
+
+
+def _rollback_user_message(table: str, msg_id: int):
+    """给一轮回复准备回滚回调：删掉本轮乐观落库的用户消息。"""
+    def rollback():
+        with db() as conn:
+            conn.execute(f"DELETE FROM {table} WHERE id = ?", (msg_id,))
+    return rollback
 
 
 def _last_chat_usage(conn, table: str, key_col: str, key_val: int) -> dict | None:
@@ -1652,70 +1668,92 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
+    turn = chat_turn.register(
+        _normalize_turn_id(body.turn_id),
+        _rollback_user_message("resume_chat_messages", user_msg_id),
+    )
+
     def sse():
         try:
-            cfgs = resolve_configs("resume_quiz")
-            messages = build_messages(
-                resume["content"],
-                history + [{"role": "user", "content": content}],
-                budget_tokens=get_context_window("resume_quiz"),
-            )
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        try:
-            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）；
-            # 面试出题调高采样温度，让开场切入点和提问路线每次都不一样
-            gen = stream_turn(messages, cfgs, temperature=0.8)
-            while True:
-                try:
-                    text = next(gen)
-                except StopIteration as st:
-                    reply = st.value
-                    break
-                yield _sse_event("delta", {"t": text})
-        except GeneratorExit:
-            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
-            with db() as conn:
-                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-            raise
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        usage = reply.get("usage") or {}
-        # 题目本身就是本轮对话内容的一部分：say 没带问题时补上，保证聊天里看得到题
-        stored = reply["say"]
-        if reply["question"] and reply["question"] not in reply["say"]:
-            stored = reply["say"] + "\n\n" + reply["question"]
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO resume_chat_messages (resume_id, role, content, "
-                "prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                (resume_id, stored, usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
-            )
-            question_saved = False
-            if reply["question"] and conn.execute(
-                "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
-                (resume_id, reply["question"]),
-            ).fetchone() is None:
-                ts = now()
-                conn.execute(
-                    "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (resume_id, reply["question"], ts, ts),
+            try:
+                cfgs = resolve_configs("resume_quiz")
+                messages = build_messages(
+                    resume["content"],
+                    history + [{"role": "user", "content": content}],
+                    budget_tokens=get_context_window("resume_quiz"),
                 )
-                question_saved = True
-            conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?", (now(), resume_id))
-        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
-                                  "done": reply["done"], "usage": reply.get("usage")})
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            try:
+                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）；
+                # 面试出题调高采样温度，让开场切入点和提问路线每次都不一样
+                gen = stream_turn(messages, cfgs, temperature=0.8)
+                while True:
+                    try:
+                        text = next(gen)
+                    except StopIteration as st:
+                        reply = st.value
+                        break
+                    if turn.cancelled:
+                        gen.close()
+                        yield _sse_event("stopped", {})
+                        return
+                    yield _sse_event("delta", {"t": text})
+            except GeneratorExit:
+                # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+                with db() as conn:
+                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                raise
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            usage = reply.get("usage") or {}
+            # 题目本身就是本轮对话内容的一部分：say 没带问题时补上，保证聊天里看得到题
+            stored = reply["say"]
+            if reply["question"] and reply["question"] not in reply["say"]:
+                stored = reply["say"] + "\n\n" + reply["question"]
+
+            def store():
+                with db() as conn:
+                    conn.execute(
+                        "INSERT INTO resume_chat_messages (resume_id, role, content, "
+                        "prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                        (resume_id, stored, usage.get("prompt_tokens", 0) or 0,
+                         usage.get("completion_tokens", 0) or 0, now()),
+                    )
+                    question_saved = False
+                    if reply["question"] and conn.execute(
+                        "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+                        (resume_id, reply["question"]),
+                    ).fetchone() is None:
+                        ts = now()
+                        conn.execute(
+                            "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?)",
+                            (resume_id, reply["question"], ts, ts),
+                        )
+                        question_saved = True
+                    conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?",
+                                 (now(), resume_id))
+                return {"question_saved": question_saved}
+
+            saved = turn.finish(store)
+            if saved is None:      # 落库前用户点了停止：不写回复
+                yield _sse_event("stopped", {})
+                return
+            yield _sse_event("done", {"reply": stored,
+                                      "question_saved": saved["question_saved"],
+                                      "done": reply["done"], "usage": reply.get("usage")})
+        finally:
+            chat_turn.unregister(turn)
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
@@ -1731,6 +1769,12 @@ def resume_quiz_reset(resume_id: int):
             return redirect("/resumes")
         conn.execute("DELETE FROM resume_chat_messages WHERE resume_id = ?", (resume_id,))
     return redirect(f"/resumes/{resume_id}/quiz")
+
+
+@app.post("/resumes/{resume_id}/quiz/stop")
+def resume_quiz_stop(body: QuizSendIn):
+    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
 # ---------- 简历询问 AI：复用知识问答的能力，以简历为上下文 ----------
@@ -1793,71 +1837,94 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
+    turn = chat_turn.register(
+        _normalize_turn_id(body.turn_id),
+        _rollback_user_message("qa_chat_messages", user_msg_id),
+    )
+
     def sse():
         try:
-            cfgs = resolve_configs("resume_ask")
-            messages = build_resume_ask_messages(
-                history + [{"role": "user", "content": content}],
-                resume_text=resume["content"],
-                budget_tokens=get_context_window("resume_ask"),
-            )
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        try:
-            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
-            gen = stream_turn(messages, cfgs)
-            while True:
-                try:
-                    text = next(gen)
-                except StopIteration as st:
-                    reply = st.value
-                    break
-                yield _sse_event("delta", {"t": text})
-        except GeneratorExit:
-            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            raise
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        stored = reply["say"]
-        # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
-        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
-        draft_title = reply["question"] or _fallback_draft_title(content, reply)
-        usage = reply.get("usage") or {}
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                (session_id, stored, usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
-            )
-            question_saved = False
-            if draft_title and conn.execute(
-                "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
-                (resume_id, draft_title),
-            ).fetchone() is None:
-                ts = now()
-                conn.execute(
-                    "INSERT INTO resume_questions (resume_id, title, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (resume_id, draft_title, ts, ts),
+            try:
+                cfgs = resolve_configs("resume_ask")
+                messages = build_resume_ask_messages(
+                    history + [{"role": "user", "content": content}],
+                    resume_text=resume["content"],
+                    budget_tokens=get_context_window("resume_ask"),
                 )
-                question_saved = True
-            conn.execute(
-                "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
-            )
-        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
-                                  "usage": reply.get("usage")})
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            try:
+                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
+                gen = stream_turn(messages, cfgs)
+                while True:
+                    try:
+                        text = next(gen)
+                    except StopIteration as st:
+                        reply = st.value
+                        break
+                    if turn.cancelled:
+                        gen.close()
+                        yield _sse_event("stopped", {})
+                        return
+                    yield _sse_event("delta", {"t": text})
+            except GeneratorExit:
+                # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                raise
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            stored = reply["say"]
+            # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
+            # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
+            draft_title = reply["question"] or _fallback_draft_title(content, reply)
+            usage = reply.get("usage") or {}
+
+            def store():
+                with db() as conn:
+                    conn.execute(
+                        "INSERT INTO qa_chat_messages (session_id, role, content, "
+                        "prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                        (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                         usage.get("completion_tokens", 0) or 0, now()),
+                    )
+                    question_saved = False
+                    if draft_title and conn.execute(
+                        "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
+                        (resume_id, draft_title),
+                    ).fetchone() is None:
+                        ts = now()
+                        conn.execute(
+                            "INSERT INTO resume_questions "
+                            "(resume_id, title, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?)",
+                            (resume_id, draft_title, ts, ts),
+                        )
+                        question_saved = True
+                    conn.execute(
+                        "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
+                        (now(), session_id),
+                    )
+                return {"question_saved": question_saved}
+
+            saved = turn.finish(store)
+            if saved is None:      # 落库前用户点了停止：不写回复
+                yield _sse_event("stopped", {})
+                return
+            yield _sse_event("done", {"reply": stored,
+                                      "question_saved": saved["question_saved"],
+                                      "usage": reply.get("usage")})
+        finally:
+            chat_turn.unregister(turn)
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
@@ -1877,6 +1944,12 @@ def resume_ask_reset(resume_id: int):
         if row:
             conn.execute("DELETE FROM qa_chat_messages WHERE session_id = ?", (row["id"],))
     return redirect(f"/resumes/{resume_id}/ask")
+
+
+@app.post("/resumes/{resume_id}/ask/stop")
+def resume_ask_stop(body: QuizSendIn):
+    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
 @app.post("/resumes/questions/{rq_id}/update")
@@ -2060,75 +2133,104 @@ def qa_send(session_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
+    turn = chat_turn.register(
+        _normalize_turn_id(body.turn_id),
+        _rollback_user_message("qa_chat_messages", user_msg_id),
+    )
+
     def sse():
         try:
-            cfgs = resolve_configs("qa_chat")
-            messages = build_qa_messages(
-                history + [{"role": "user", "content": content}],
-                budget_tokens=get_context_window("qa_chat"),
-            )
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        try:
-            # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
-            gen = stream_turn(messages, cfgs)
-            while True:
-                try:
-                    text = next(gen)
-                except StopIteration as st:
-                    reply = st.value
-                    break
-                yield _sse_event("delta", {"t": text})
-        except GeneratorExit:
-            # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            raise
-        except AIError as exc:
-            with db() as conn:
-                conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
-            yield _sse_event("error", {"error": str(exc)})
-            return
-
-        stored = reply["say"]
-        # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
-        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
-        draft_title = reply["question"] or _fallback_draft_title(content, reply)
-        usage = reply.get("usage") or {}
-        with db() as conn:
-            conn.execute(
-                "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                (session_id, stored, usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
-            )
-            question_saved = False
-            if draft_title and conn.execute(
-                "SELECT id FROM qa_questions WHERE session_id = ? AND title = ?",
-                (session_id, draft_title),
-            ).fetchone() is None:
-                ts = now()
-                conn.execute(
-                    "INSERT INTO qa_questions (session_id, title, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    (session_id, draft_title, ts, ts),
+            try:
+                cfgs = resolve_configs("qa_chat")
+                messages = build_qa_messages(
+                    history + [{"role": "user", "content": content}],
+                    budget_tokens=get_context_window("qa_chat"),
                 )
-                question_saved = True
-            conn.execute(
-                "UPDATE qa_sessions SET updated_at = ? WHERE id = ?", (now(), session_id)
-            )
-        yield _sse_event("done", {"reply": stored, "question_saved": question_saved,
-                                  "usage": reply.get("usage")})
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            try:
+                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
+                gen = stream_turn(messages, cfgs)
+                while True:
+                    try:
+                        text = next(gen)
+                    except StopIteration as st:
+                        reply = st.value
+                        break
+                    if turn.cancelled:
+                        gen.close()
+                        yield _sse_event("stopped", {})
+                        return
+                    yield _sse_event("delta", {"t": text})
+            except GeneratorExit:
+                # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                raise
+            except AIError as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            stored = reply["say"]
+            # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
+            # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
+            draft_title = reply["question"] or _fallback_draft_title(content, reply)
+            usage = reply.get("usage") or {}
+
+            def store():
+                with db() as conn:
+                    conn.execute(
+                        "INSERT INTO qa_chat_messages (session_id, role, content, "
+                        "prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                        (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                         usage.get("completion_tokens", 0) or 0, now()),
+                    )
+                    question_saved = False
+                    if draft_title and conn.execute(
+                        "SELECT id FROM qa_questions WHERE session_id = ? AND title = ?",
+                        (session_id, draft_title),
+                    ).fetchone() is None:
+                        ts = now()
+                        conn.execute(
+                            "INSERT INTO qa_questions "
+                            "(session_id, title, created_at, updated_at) "
+                            "VALUES (?, ?, ?, ?)",
+                            (session_id, draft_title, ts, ts),
+                        )
+                        question_saved = True
+                    conn.execute(
+                        "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
+                        (now(), session_id),
+                    )
+                return {"question_saved": question_saved}
+
+            saved = turn.finish(store)
+            if saved is None:      # 落库前用户点了停止：不写回复
+                yield _sse_event("stopped", {})
+                return
+            yield _sse_event("done", {"reply": stored,
+                                      "question_saved": saved["question_saved"],
+                                      "usage": reply.get("usage")})
+        finally:
+            chat_turn.unregister(turn)
 
     return StreamingResponse(
         sse(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/qa/{session_id}/stop")
+def qa_stop(body: QuizSendIn):
+    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
 @app.post("/qa/{session_id}/reset")
