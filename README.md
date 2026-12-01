@@ -50,7 +50,7 @@ dev.bat restart  :: 重启
 | `modules` | 分类：Redis、MySQL、操作系统等（表名沿用 module） | `name` 唯一 |
 | `questions` | 题目 | `module_id`、`title`（Markdown 题干）、`status` |
 | `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content`、`updated_at` |
-| `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`reviewed_answer_updated_at`、`model` |
+| `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
 | `review_references` | 评审参考缓存：标准回答 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`fingerprint`、`model` |
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
 
@@ -70,11 +70,12 @@ app/
   render.py          Markdown 渲染（markdown-it-py）、标题提取
   ai/llm.py          通用 LLM 客户端（.env 配置，OpenAI 兼容接口）
   ai/importer.py     AI 一键导入：面经拆题与分类映射
-  ai/reviewer.py     AI 评审工作流：参考生成 → 逐点判定 → 规则算分
+  ai/reviewer.py     AI 评审工作流：两步逐点评分 / 先生成答案再打分
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
-  prompts/reviewer_reference.md 参考生成提示词：标准回答 + 要点清单
-  prompts/reviewer.md 逐点评审提示词：逐点判定 + 评语
+  prompts/reviewer_reference.md 两步方案-参考生成：标准回答 + 要点清单
+  prompts/reviewer.md 两步方案-逐点评审：逐点判定 + 评语
+  prompts/reviewer_legacy.md 旧方案：先生成答案再打分
   prompts/importer.md 面经拆题智能体的提示词
 .env.example        AI 配置模板（复制为 .env 填入真实值）
 logging.json         uvicorn 日志格式（带时间戳）
@@ -89,7 +90,10 @@ data/notebook.db     本地数据库（不入库）
 已接入的 AI 能力：
 
 - **AI 导入拆题**（首页「AI 导入」按钮，LLM 调用）：粘贴面经/笔记文本 → 拆成独立题目并挑分类（`app/ai/importer.py`，提示词 `app/prompts/importer.md`）→ 批量创建页人工微调后入库。
-- **AI 评审填入**（工作流）：先生成标准回答和要点清单（按题目缓存），再把用户回答逐点判成 `covered` / `partial` / `wrong` / `missing` 并引用原文；评分不交给模型，由 `app/ai/reviewer.py` 按核心要点缺失/错误和表达情况计算，评语从逐点判定生成（提示词 `app/prompts/reviewer_reference.md` + `reviewer.md`）。
+- **AI 评审填入**（工作流，两套方案）：
+  - **两步逐点评分**（默认）：先生成标准回答和要点清单（按题目缓存），再把用户回答逐点判成 `covered` / `partial` / `wrong` / `missing` 并引用原文；评分不交给模型，由 `app/ai/reviewer.py` 按核心要点缺失/错误和表达情况计算，评语从逐点判定生成（提示词 `app/prompts/reviewer_reference.md` + `reviewer.md`）。
+  - **先生成答案再打分**（旧方案）：单次调用，先写标准回答，再拿标准回答对比用户回答给出 0-5 分和评语（提示词 `app/prompts/reviewer_legacy.md`）。
+  - 两套方案的 API 配置和提示词完全独立，在「AI 配置 → AI 评审填入」页用「评审方案」切换；「当前使用」的方案才会在题目详情页的「AI 填入」里生效。
 
 ## 当前进度
 
@@ -97,7 +101,7 @@ data/notebook.db     本地数据库（不入库）
 - [x] 题目：新建（批量，一行一题）、编辑、删除，Markdown 题干
 - [x] 状态：正常 / 已掌握 / 错题，按状态与分类筛选，按关键词搜索
 - [x] 回答：一题一份，Markdown 与代码高亮；修改不清评审，按时间戳比对提示评审可能过时
-- [x] 评审：AI 两步工作流（参考生成 → 逐点判定 → 规则算分），评分 / 评价 / 标准回答可编辑，评分依据可展开查看
+- [x] 评审：两套 AI 方案（两步逐点评分 / 先生成答案再打分），方案独立配置、可随时切换；评分 / 评价 / 标准回答可编辑，评分依据可展开查看
 - [x] AI 一键导入：粘贴面经/笔记 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [x] AI 评审接入模型（两步工作流）
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）

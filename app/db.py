@@ -63,6 +63,9 @@ CREATE TABLE IF NOT EXISTS reviews (
     judgments       TEXT NOT NULL DEFAULT '',
     score_reason    TEXT NOT NULL DEFAULT '',
     expression      TEXT NOT NULL DEFAULT '',
+    -- 产生这次评审的方案：point（两步逐点评分）/ legacy（先生成答案再打分）；
+    -- 旧评审或人工评审可以为空。
+    scheme          TEXT NOT NULL DEFAULT '',
     reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
     provider        TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
@@ -132,9 +135,12 @@ CREATE TABLE IF NOT EXISTS ai_providers (
 );
 
 -- 每个 AI 能力的 API 配置（多条，sort_order 从小到大依次优先，失败自动降级）。
+-- scheme 用于同一能力下的多套方案（如 AI 评审的两步逐点评分 / 先生成答案再打分），
+-- 方案之间配置完全独立；普通能力只有 default。
 CREATE TABLE IF NOT EXISTS ai_capability_configs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     capability     TEXT NOT NULL,
+    scheme         TEXT NOT NULL DEFAULT 'default',
     provider_id    INTEGER NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
     model          TEXT NOT NULL DEFAULT '',
     context_window INTEGER NOT NULL DEFAULT 0,
@@ -145,13 +151,20 @@ CREATE TABLE IF NOT EXISTS ai_capability_configs (
 CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_cap
     ON ai_capability_configs(capability, sort_order, id);
 
--- AI 能力的系统提示词：一个能力可有多份，按 role 分组（单次调用能力只有
--- default，工作流能力如 AI 评审有 reference / evaluate）；每个角色各有一份
--- is_active=1 的提示词生效。唯一索引在 _migrate_ai_prompt_roles 里创建，
--- 旧库要先补 role 列才能建。
+-- 能力当前使用的方案；没有记录时用 capabilities.py 里的默认方案。
+CREATE TABLE IF NOT EXISTS ai_capability_settings (
+    capability    TEXT PRIMARY KEY,
+    active_scheme TEXT NOT NULL DEFAULT 'default',
+    updated_at    TEXT NOT NULL
+);
+
+-- AI 能力的系统提示词：一个能力可有多份，按 scheme + role 分组；每个方案
+-- 的每个角色各有一份 is_active=1 的提示词生效。唯一索引在
+-- _migrate_ai_prompt_roles 里创建，旧库要先补 scheme / role 列才能建。
 CREATE TABLE IF NOT EXISTS ai_prompts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     capability TEXT NOT NULL,
+    scheme     TEXT NOT NULL DEFAULT 'default',
     role       TEXT NOT NULL DEFAULT 'default',
     name       TEXT NOT NULL DEFAULT '',
     content    TEXT NOT NULL DEFAULT '',
@@ -310,7 +323,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_chat_usage(conn)
     _migrate_ai_multi_config(conn)
     _migrate_ai_prompt_roles(conn)
+    _migrate_ai_capability_scheme(conn)
     _migrate_review_evidence(conn)
+    _migrate_ai_review_schemes(conn)
+    _migrate_ai_review_schemes_fix(conn)
     _migrate_seed_ai_prompts(conn)
 
 
@@ -358,86 +374,201 @@ def _migrate_ai_multi_config(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_ai_prompt_roles(conn: sqlite3.Connection) -> None:
-    """提示词增加 role 维度：能力下每个角色各有一份激活提示词。
+    """提示词增加 scheme + role 维度：方案下每个角色各有一份激活提示词。
 
-    旧库只有 capability 维度；补 role 列后把唯一索引改成
-    (capability, role) WHERE is_active=1，工作流能力才能同时激活
-    reference / evaluate 两份提示词。
+    旧库只有 capability 维度；补齐列后把唯一索引改成
+    (capability, scheme, role) WHERE is_active=1，AI 评审的不同方案
+    才能各自激活自己的提示词（point 的 reference/evaluate、legacy 的 default）。
     """
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_prompts)")}
     if not cols:
         return
     if "role" not in cols:
         conn.execute("ALTER TABLE ai_prompts ADD COLUMN role TEXT NOT NULL DEFAULT 'default'")
-    # 手工改库可能留下同一角色多条激活，先收敛再建唯一索引
+    if "scheme" not in cols:
+        conn.execute("ALTER TABLE ai_prompts ADD COLUMN scheme TEXT NOT NULL DEFAULT 'default'")
+    # 手工改库可能留下同一方案角色多条激活，先收敛再建唯一索引
     conn.execute(
         "UPDATE ai_prompts SET is_active = 0 "
         "WHERE is_active = 1 AND id NOT IN ("
-        "  SELECT MIN(id) FROM ai_prompts WHERE is_active = 1 GROUP BY capability, role"
+        "  SELECT MIN(id) FROM ai_prompts "
+        "  WHERE is_active = 1 GROUP BY capability, scheme, role"
         ")"
     )
     conn.execute("DROP INDEX IF EXISTS idx_ai_prompts_active")
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_prompts_active "
-        "ON ai_prompts(capability, role) WHERE is_active = 1"
+        "ON ai_prompts(capability, scheme, role) WHERE is_active = 1"
     )
 
 
 def _migrate_review_evidence(conn: sqlite3.Connection) -> None:
-    """评审补充逐点判定字段：旧评审没有这些列，补空列，人工评审照常可用。"""
+    """评审补充逐点判定字段与方案字段：旧评审补空列，人工评审照常可用。"""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
     if not cols:
         return
-    for name in ("key_points", "judgments", "score_reason", "expression"):
+    for name in ("key_points", "judgments", "score_reason", "expression", "scheme"):
         if name not in cols:
             conn.execute(f"ALTER TABLE reviews ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
 
 
-def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
-    """把 prompts/*.md 按角色种进数据库。
-
-    reviewer 是两步工作流：reviewer_reference.md → reference，
-    reviewer.md → evaluate；其余能力仍是单角色 default。
-    """
-    prompts_dir = ROOT / "app" / "prompts"
-    if not prompts_dir.is_dir():
+def _migrate_ai_capability_scheme(conn: sqlite3.Connection) -> None:
+    """API 配置补充 scheme 维度，让同一能力的不同评审方案配置互相独立。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_capability_configs)")}
+    if not cols:
         return
+    if "scheme" not in cols:
+        conn.execute(
+            "ALTER TABLE ai_capability_configs ADD COLUMN scheme TEXT NOT NULL DEFAULT 'default'"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_scheme "
+        "ON ai_capability_configs(capability, scheme, sort_order, id)"
+    )
 
-    # 旧版 reviewer 提示词是单次调用协议（score/comment/standard_answer），
-    # 不能直接拿来逐点评审。保留内容备查，停用并标成“旧版”，
-    # 新流程按 role 重新种 reference / evaluate。
+
+def _migrate_ai_review_schemes(conn: sqlite3.Connection) -> None:
+    """AI 评审拆成两套方案：point（两步逐点评分）/ legacy（先生成答案再打分）。
+
+    一次性迁移（PRAGMA user_version=2 守卫）：
+    - 现有 reviewer API 配置归到 point；
+    - reference / evaluate 提示词归到 point；
+    - 旧的单次评审提示词归到 legacy，停用并标成“旧版”；
+    - 给 legacy 种一份新的“先生成答案再打分”提示词并激活；
+    - reviewer 默认使用 point。
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 2:
+        return
+    ts = now()
+
+    conn.execute(
+        "UPDATE ai_capability_configs SET scheme = 'point' "
+        "WHERE capability = 'reviewer' AND scheme = 'default'"
+    )
+    conn.execute(
+        "UPDATE ai_prompts SET scheme = 'point' "
+        "WHERE capability = 'reviewer' AND scheme = 'default' "
+        "AND role IN ('reference', 'evaluate')"
+    )
     for row in conn.execute(
-        "SELECT id, name FROM ai_prompts WHERE capability = 'reviewer' AND role = 'default'"
+        "SELECT id, name FROM ai_prompts "
+        "WHERE capability = 'reviewer' AND scheme = 'default' AND role = 'default'"
     ).fetchall():
         name = row["name"] or "默认"
         if not name.startswith("旧版"):
             name = ("旧版：" + name)[:40]
         conn.execute(
-            "UPDATE ai_prompts SET is_active = 0, name = ?, updated_at = ? WHERE id = ?",
-            (name, now(), row["id"]),
+            "UPDATE ai_prompts SET scheme = 'legacy', is_active = 0, name = ?, updated_at = ? "
+            "WHERE id = ?",
+            (name, ts, row["id"]),
         )
 
+    # legacy 方案里先放一份“先生成答案再打分”的提示词；旧的单次评审提示词
+    # 留在同一方案下但保持停用，用户可以手动切回去对比。
+    conn.execute(
+        "UPDATE ai_prompts SET is_active = 0 "
+        "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
+    )
+    legacy_path = ROOT / "app" / "prompts" / "reviewer_legacy.md"
+    try:
+        legacy_content = legacy_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        legacy_content = ""
+    if legacy_content:
+        conn.execute(
+            "INSERT INTO ai_prompts "
+            "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
+            "VALUES ('reviewer', 'legacy', 'default', '默认', ?, 1, ?, ?)",
+            (legacy_content, ts, ts),
+        )
+
+    conn.execute(
+        "INSERT OR IGNORE INTO ai_capability_settings "
+        "(capability, active_scheme, updated_at) VALUES ('reviewer', 'point', ?)",
+        (ts,),
+    )
+    conn.execute("PRAGMA user_version = 2")
+
+
+def _migrate_ai_review_schemes_fix(conn: sqlite3.Connection) -> None:
+    """修正 legacy 方案首次迁移时可能把“旧版单次评审”当成激活提示词的问题。
+
+    早期启动可能在 reviewer_legacy.md 尚未落盘时先跑了 user_version=2 的迁移，
+    结果 legacy 方案只留下旧的单次评审提示词。这里一次性把激活项换成
+    “先生成答案再打分”的新提示词；已经正常迁移过的库不会重复处理。
+    """
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
+        return
+    rows = conn.execute(
+        "SELECT id, name, content, is_active FROM ai_prompts "
+        "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
+    ).fetchall()
+    has_new = any("先生成答案再打分" in (row["content"] or "") for row in rows)
+    legacy_active = any(
+        row["is_active"] and (row["name"] or "").startswith("旧版") for row in rows
+    )
+    if legacy_active and not has_new:
+        path = ROOT / "app" / "prompts" / "reviewer_legacy.md"
+        try:
+            content = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            content = ""
+        if content:
+            ts = now()
+            conn.execute(
+                "UPDATE ai_prompts SET is_active = 0 "
+                "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
+            )
+            conn.execute(
+                "INSERT INTO ai_prompts "
+                "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
+                "VALUES ('reviewer', 'legacy', 'default', '默认', ?, 1, ?, ?)",
+                (content, ts, ts),
+            )
+    conn.execute("PRAGMA user_version = 3")
+
+
+def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
+    """把 prompts/*.md 按 scheme + role 种进数据库。
+
+    reviewer 有两套方案：
+    - point：reviewer_reference.md → reference，reviewer.md → evaluate；
+    - legacy：reviewer_legacy.md → default。
+    其余能力仍是单方案 single default。
+    """
+    prompts_dir = ROOT / "app" / "prompts"
+    if not prompts_dir.is_dir():
+        return
+
     # 提示词名称统一叫“默认”，角色由分组标题表达；旧种子叫角色名，顺手归一。
-    for role, seeded_name in (("reference", "参考生成"), ("evaluate", "逐点评审")):
+    for scheme, role, seeded_name in (
+        ("point", "reference", "参考生成"),
+        ("point", "evaluate", "逐点评审"),
+    ):
         if not conn.execute(
-            "SELECT 1 FROM ai_prompts WHERE capability = 'reviewer' AND role = ? AND name = '默认'",
-            (role,),
+            "SELECT 1 FROM ai_prompts "
+            "WHERE capability = 'reviewer' AND scheme = ? AND role = ? AND name = '默认'",
+            (scheme, role),
         ).fetchone():
             conn.execute(
                 "UPDATE ai_prompts SET name = '默认' "
-                "WHERE capability = 'reviewer' AND role = ? AND name = ?",
-                (role, seeded_name),
+                "WHERE capability = 'reviewer' AND scheme = ? AND role = ? AND name = ?",
+                (scheme, role, seeded_name),
             )
 
     seeds = {
-        "reviewer_reference.md": ("reviewer", "reference", "默认"),
-        "reviewer.md": ("reviewer", "evaluate", "默认"),
+        "reviewer_reference.md": ("reviewer", "point", "reference", "默认"),
+        "reviewer.md": ("reviewer", "point", "evaluate", "默认"),
+        "reviewer_legacy.md": ("reviewer", "legacy", "default", "默认"),
     }
     for path in sorted(prompts_dir.glob("*.md")):
-        capability, role, name = seeds.get(path.name, (path.stem, "default", "默认"))
+        capability, scheme, role, name = seeds.get(
+            path.name, (path.stem, "default", "default", "默认")
+        )
         rows = conn.execute(
-            "SELECT id, is_active FROM ai_prompts WHERE capability = ? AND role = ? ORDER BY id",
-            (capability, role),
+            "SELECT id, is_active FROM ai_prompts "
+            "WHERE capability = ? AND scheme = ? AND role = ? ORDER BY id",
+            (capability, scheme, role),
         ).fetchall()
         if rows:
             if not any(r["is_active"] for r in rows):
@@ -445,7 +576,7 @@ def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
                     "UPDATE ai_prompts SET is_active = 1, updated_at = ? WHERE id = ?",
                     (now(), rows[0]["id"]),
                 )
-            continue   # 该角色已有提示词（用户后来新建过），不再覆盖
+            continue   # 该方案角色已有提示词（用户后来新建过），不再覆盖
         try:
             content = path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -454,9 +585,10 @@ def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
             continue
         ts = now()
         conn.execute(
-            "INSERT INTO ai_prompts (capability, role, name, content, is_active, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 1, ?, ?)",
-            (capability, role, name, content, ts, ts),
+            "INSERT INTO ai_prompts "
+            "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+            (capability, scheme, role, name, content, ts, ts),
         )
 
 

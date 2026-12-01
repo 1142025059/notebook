@@ -16,19 +16,22 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
-                              get_prompt_role, get_prompt_roles)
+                              get_default_scheme, get_prompt_role, get_prompt_roles,
+                              get_scheme, get_schemes)
 from .ai.importer import parse_questions
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
     check_provider,
     fingerprint,
+    get_active_scheme,
     get_capability_configs,
     get_context_window,
     get_provider,
     get_providers,
     list_model_infos,
     resolve_configs,
+    set_active_scheme,
     test_chat_model,
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
@@ -214,7 +217,10 @@ def ai_config_page(request: Request):
     """能力列表：每个能力一张小卡片（标题 + 简短介绍 + 配置概况），点进去做实际配置。"""
     cards = []
     for cap in CAPABILITIES:
-        configs = get_capability_configs(cap["key"])
+        schemes = get_schemes(cap["key"])
+        active_scheme = get_active_scheme(cap["key"])
+        scheme_info = get_scheme(cap["key"], active_scheme)
+        configs = get_capability_configs(cap["key"], active_scheme)
         complete = [
             c for c in configs
             if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
@@ -222,7 +228,8 @@ def ai_config_page(request: Request):
         ]
         cards.append({**cap, "configured": bool(complete),
                       "model": complete[0]["model"] if complete else "",
-                      "count": len(complete)})
+                      "count": len(complete),
+                      "scheme_name": scheme_info["name"] if len(schemes) > 1 and scheme_info else ""})
     return page(request, "ai_config.html", cards=cards)
 
 
@@ -352,10 +359,17 @@ async def ai_model_test(request: Request):
     return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
 
 
-def _render_ai_config_detail(request: Request, capability: str,
+def _render_ai_config_detail(request: Request, capability: str, scheme: str = "",
                              saved_note: str = "", error: str = ""):
     cap = get_capability(capability)
-    configs = get_capability_configs(capability)
+    schemes = get_schemes(capability)
+    active_scheme = get_active_scheme(capability)
+    selected_scheme = scheme or active_scheme
+    scheme_info = get_scheme(capability, selected_scheme)
+    if scheme_info is None:
+        selected_scheme = get_default_scheme(capability)
+        scheme_info = get_scheme(capability, selected_scheme)
+    configs = get_capability_configs(capability, selected_scheme)
     for config in configs:
         window = config.get("context_window") or 0
         if window in CONTEXT_WINDOW_TIERS:
@@ -369,12 +383,13 @@ def _render_ai_config_detail(request: Request, capability: str,
             config["window_custom"] = ""
     with db() as conn:
         prompts = conn.execute(
-            "SELECT id, capability, role, name, content, is_active, updated_at "
-            "FROM ai_prompts WHERE capability = ? ORDER BY role, is_active DESC, id",
-            (capability,),
+            "SELECT id, capability, scheme, role, name, content, is_active, updated_at "
+            "FROM ai_prompts WHERE capability = ? AND scheme = ? "
+            "ORDER BY role, is_active DESC, id",
+            (capability, selected_scheme),
         ).fetchall()
     prompt_groups = []
-    for role in get_prompt_roles(capability):
+    for role in get_prompt_roles(capability, selected_scheme):
         items = [p for p in prompts if p["role"] == role["key"]]
         prompt_groups.append({
             "role": role,
@@ -393,6 +408,9 @@ def _render_ai_config_detail(request: Request, capability: str,
     return page(
         request, "ai_config_detail.html",
         cap=cap, providers=get_providers(), configs=configs,
+        schemes=schemes, selected_scheme=selected_scheme,
+        scheme_info=scheme_info, active_scheme=active_scheme,
+        is_active_scheme=(selected_scheme == active_scheme),
         prompt_groups=prompt_groups, prompt_summary=prompt_summary,
         configured=bool(complete), config_count=len(complete),
         primary_model=complete[0]["model"] if complete else "",
@@ -436,7 +454,19 @@ def ai_config_models(provider_id: int = 0):
 def ai_config_detail_page(request: Request, capability: str):
     if get_capability(capability) is None:
         return redirect("/ai-config")
-    return _render_ai_config_detail(request, capability)
+    return _render_ai_config_detail(
+        request, capability, scheme=request.query_params.get("scheme", ""))
+
+
+@app.post("/ai-config/{capability}/scheme")
+def ai_capability_scheme_set(request: Request, capability: str, scheme: str = Form(...)):
+    """切换能力当前方案；配置和提示词都按方案独立保存。"""
+    if get_capability(capability) is None:
+        return redirect("/ai-config")
+    if get_scheme(capability, scheme) is None:
+        return _render_ai_config_detail(request, capability, error="评审方案不存在")
+    set_active_scheme(capability, scheme)
+    return redirect(f"/ai-config/{capability}?scheme={scheme}")
 
 
 MAX_CONFIG_ROWS = 10
@@ -445,17 +475,21 @@ CONTEXT_WINDOW_TIERS = (200_000, 500_000, 1_000_000)  # 上下文预算快选档
 
 @app.post("/ai-config/{capability}/configs")
 async def ai_capability_configs_save(capability: str, request: Request):
-    """保存该能力的全部 API 配置：按表单顺序写优先级（排在前面的先尝试）。"""
+    """保存该能力某方案的全部 API 配置：按表单顺序写优先级（排在前面的先尝试）。"""
     cap = get_capability(capability)
     if cap is None:
         return redirect("/ai-config")
     form = await request.form()
+    scheme = (form.get("scheme") or "").strip() or get_active_scheme(capability)
+    if get_scheme(capability, scheme) is None:
+        return _render_ai_config_detail(request, capability, error="评审方案不存在")
     provider_ids = form.getlist("provider_id")
     models = form.getlist("model")
     windows = form.getlist("context_window")
     customs = form.getlist("context_window_custom")
     if not (len(provider_ids) == len(models) == len(windows) == len(customs)):
-        return _render_ai_config_detail(request, capability, error="表单数据不完整，请重试")
+        return _render_ai_config_detail(
+            request, capability, scheme, error="表单数据不完整，请重试")
     rows = []
     for idx in range(len(provider_ids)):
         pid_raw = (provider_ids[idx] or "").strip()
@@ -465,50 +499,61 @@ async def ai_capability_configs_save(capability: str, request: Request):
             window_raw = (customs[idx] or "").strip()
             if not window_raw:
                 return _render_ai_config_detail(
-                    request, capability,
+                    request, capability, scheme,
                     error=f"第 {idx + 1} 条配置选择了自定义窗口，请填写 token 数")
         if not (pid_raw or model or window_raw):
             continue   # 整行为空：忽略
         if not pid_raw or not model:
             return _render_ai_config_detail(
-                request, capability, error=f"第 {idx + 1} 条配置需要同时选择全局配置和填写模型")
+                request, capability, scheme,
+                error=f"第 {idx + 1} 条配置需要同时选择全局配置和填写模型")
         try:
             provider_id = int(pid_raw)
         except ValueError:
-            return _render_ai_config_detail(request, capability, error="全局配置参数不合法，请重试")
+            return _render_ai_config_detail(
+                request, capability, scheme, error="全局配置参数不合法，请重试")
         if get_provider(provider_id) is None:
-            return _render_ai_config_detail(request, capability, error="所选的全局配置不存在，请重试")
+            return _render_ai_config_detail(
+                request, capability, scheme, error="所选的全局配置不存在，请重试")
         try:
             context_window = int(window_raw) if window_raw else 0
         except ValueError:
             return _render_ai_config_detail(
-                request, capability,
+                request, capability, scheme,
                 error=f"第 {idx + 1} 条配置的上下文窗口要填整数（tokens），不填按 0 处理")
         if context_window < 0 or context_window > 10_000_000:
             return _render_ai_config_detail(
-                request, capability, error=f"第 {idx + 1} 条配置的上下文窗口超出范围（0 ~ 10,000,000）")
+                request, capability, scheme,
+                error=f"第 {idx + 1} 条配置的上下文窗口超出范围（0 ~ 10,000,000）")
         rows.append((provider_id, model, context_window or 200_000))
         if len(rows) > MAX_CONFIG_ROWS:
             return _render_ai_config_detail(
-                request, capability, error=f"最多保存 {MAX_CONFIG_ROWS} 条 API 配置")
+                request, capability, scheme,
+                error=f"最多保存 {MAX_CONFIG_ROWS} 条 API 配置")
     ts = now()
     with db() as conn:
-        conn.execute("DELETE FROM ai_capability_configs WHERE capability = ?", (capability,))
+        conn.execute(
+            "DELETE FROM ai_capability_configs WHERE capability = ? AND scheme = ?",
+            (capability, scheme),
+        )
         for order, (provider_id, model, context_window) in enumerate(rows):
             conn.execute(
                 "INSERT INTO ai_capability_configs "
-                "(capability, provider_id, model, context_window, sort_order, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (capability, provider_id, model, context_window, order, ts, ts),
+                "(capability, scheme, provider_id, model, context_window, sort_order, "
+                " created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (capability, scheme, provider_id, model, context_window, order, ts, ts),
             )
-    saved_note = (f"已保存 {len(rows)} 条 API 配置，按从上到下的顺序依次优先"
-                  if rows else f"已清空「{cap['name']}」的 API 配置，该能力在重新配置前不可用")
-    return _render_ai_config_detail(request, capability, saved_note=saved_note)
+    scheme_info = get_scheme(capability, scheme)
+    label = f"「{scheme_info['name']}」" if len(get_schemes(capability)) > 1 and scheme_info else ""
+    saved_note = (f"已保存{label} {len(rows)} 条 API 配置，按从上到下的顺序依次优先"
+                  if rows else f"已清空{label}的 API 配置，该方案在重新配置前不可用")
+    return _render_ai_config_detail(request, capability, scheme, saved_note=saved_note)
 
 
 def _prompt_row(conn, capability: str, prompt_id: int):
     return conn.execute(
-        "SELECT id, capability, role, name, content, is_active FROM ai_prompts "
+        "SELECT id, capability, scheme, role, name, content, is_active FROM ai_prompts "
         "WHERE id = ? AND capability = ?",
         (prompt_id, capability),
     ).fetchone()
@@ -531,52 +576,62 @@ def _validate_prompt(name: str, content: str) -> str:
     return ""
 
 
-def _prompt_role_from_form(form, capability: str):
+def _prompt_role_from_form(form, capability: str, scheme: str):
     role = (form.get("role") or "").strip() or DEFAULT_PROMPT_ROLE
-    return role if get_prompt_role(capability, role) is not None else None
+    return role if get_prompt_role(capability, role, scheme) is not None else None
 
 
-def _prompt_role_label(capability: str, role: str) -> str:
-    info = get_prompt_role(capability, role)
+def _prompt_role_label(capability: str, scheme: str, role: str) -> str:
+    info = get_prompt_role(capability, role, scheme)
     name = info["name"] if info else role
-    return f"「{name}」" if len(get_prompt_roles(capability)) > 1 else ""
+    return f"「{name}」" if len(get_prompt_roles(capability, scheme)) > 1 else ""
+
+
+def _prompt_scheme_from_form(form, capability: str) -> str:
+    scheme = (form.get("scheme") or "").strip() or get_active_scheme(capability)
+    return scheme if get_scheme(capability, scheme) is not None else ""
 
 
 @app.post("/ai-config/{capability}/prompts")
 async def ai_prompt_create(capability: str, request: Request):
-    """新建一份提示词；该角色还没有激活提示词时，新建的这份自动激活。"""
+    """在指定方案下新建一份提示词；该角色还没有激活提示词时自动激活。"""
     if get_capability(capability) is None:
         return redirect("/ai-config")
     form = await request.form()
-    role = _prompt_role_from_form(form, capability)
+    scheme = _prompt_scheme_from_form(form, capability)
+    if not scheme:
+        return _render_ai_config_detail(request, capability, error="评审方案不存在")
+    role = _prompt_role_from_form(form, capability, scheme)
     if role is None:
-        return _render_ai_config_detail(request, capability, error="提示词角色不存在")
+        return _render_ai_config_detail(request, capability, scheme, error="提示词角色不存在")
     name, content = _prompt_form_values(form)
     error = _validate_prompt(name, content)
     if error:
-        return _render_ai_config_detail(request, capability, error=error)
+        return _render_ai_config_detail(request, capability, scheme, error=error)
     ts = now()
     with db() as conn:
         if conn.execute(
-            "SELECT 1 FROM ai_prompts WHERE capability = ? AND role = ? AND name = ?",
-            (capability, role, name),
+            "SELECT 1 FROM ai_prompts "
+            "WHERE capability = ? AND scheme = ? AND role = ? AND name = ?",
+            (capability, scheme, role, name),
         ).fetchone():
             return _render_ai_config_detail(
-                request, capability, error=f"该角色下已存在名为「{name}」的提示词")
+                request, capability, scheme,
+                error=f"该方案角色下已存在名为「{name}」的提示词")
         active = conn.execute(
             "SELECT 1 FROM ai_prompts "
-            "WHERE capability = ? AND role = ? AND is_active = 1",
-            (capability, role),
+            "WHERE capability = ? AND scheme = ? AND role = ? AND is_active = 1",
+            (capability, scheme, role),
         ).fetchone()
         conn.execute(
             "INSERT INTO ai_prompts "
-            "(capability, role, name, content, is_active, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (capability, role, name, content, 0 if active else 1, ts, ts),
+            "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (capability, scheme, role, name, content, 0 if active else 1, ts, ts),
         )
-    label = _prompt_role_label(capability, role)
+    label = _prompt_role_label(capability, scheme, role)
     note = f"已新建{label}提示词「{name}」" + ("" if active else "，并设为当前激活")
-    return _render_ai_config_detail(request, capability, saved_note=note)
+    return _render_ai_config_detail(request, capability, scheme, saved_note=note)
 
 
 @app.post("/ai-config/{capability}/prompts/{prompt_id}/update")
@@ -584,30 +639,34 @@ async def ai_prompt_update(capability: str, prompt_id: int, request: Request):
     if get_capability(capability) is None:
         return redirect("/ai-config")
     form = await request.form()
+    scheme = _prompt_scheme_from_form(form, capability)
     name, content = _prompt_form_values(form)
     error = _validate_prompt(name, content)
     if error:
-        return _render_ai_config_detail(request, capability, error=error)
+        return _render_ai_config_detail(request, capability, scheme, error=error)
     with db() as conn:
         row = _prompt_row(conn, capability, prompt_id)
         if row is None:
-            return _render_ai_config_detail(request, capability, error="提示词不存在")
-        if get_prompt_role(capability, row["role"]) is None:
+            return _render_ai_config_detail(request, capability, scheme, error="提示词不存在")
+        scheme = row["scheme"]
+        if get_prompt_role(capability, row["role"], scheme) is None:
             return _render_ai_config_detail(
-                request, capability, error="这份提示词属于已停用的旧角色，不能再编辑")
+                request, capability, scheme, error="这份提示词属于已停用的旧角色，不能再编辑")
         if conn.execute(
             "SELECT 1 FROM ai_prompts "
-            "WHERE capability = ? AND role = ? AND name = ? AND id != ?",
-            (capability, row["role"], name, prompt_id),
+            "WHERE capability = ? AND scheme = ? AND role = ? AND name = ? AND id != ?",
+            (capability, scheme, row["role"], name, prompt_id),
         ).fetchone():
             return _render_ai_config_detail(
-                request, capability, error=f"该角色下已存在名为「{name}」的提示词")
+                request, capability, scheme,
+                error=f"该方案角色下已存在名为「{name}」的提示词")
         conn.execute(
             "UPDATE ai_prompts SET name = ?, content = ?, updated_at = ? WHERE id = ?",
             (name, content, now(), prompt_id),
         )
     return _render_ai_config_detail(
-        request, capability, saved_note=f"已保存提示词「{name}」，下一次调用立即生效")
+        request, capability, scheme,
+        saved_note=f"已保存提示词「{name}」，下一次调用立即生效")
 
 
 @app.post("/ai-config/{capability}/prompts/{prompt_id}/activate")
@@ -618,17 +677,20 @@ def ai_prompt_activate(capability: str, prompt_id: int, request: Request):
         row = _prompt_row(conn, capability, prompt_id)
         if row is None:
             return _render_ai_config_detail(request, capability, error="提示词不存在")
-        if get_prompt_role(capability, row["role"]) is None:
+        scheme = row["scheme"]
+        if get_prompt_role(capability, row["role"], scheme) is None:
             return _render_ai_config_detail(
-                request, capability, error="这份提示词属于已停用的旧角色，不能激活")
+                request, capability, scheme, error="这份提示词属于已停用的旧角色，不能激活")
         conn.execute(
-            "UPDATE ai_prompts SET is_active = 0 WHERE capability = ? AND role = ?",
-            (capability, row["role"]),
+            "UPDATE ai_prompts SET is_active = 0 "
+            "WHERE capability = ? AND scheme = ? AND role = ?",
+            (capability, scheme, row["role"]),
         )
         conn.execute("UPDATE ai_prompts SET is_active = 1, updated_at = ? WHERE id = ?",
                      (now(), prompt_id))
     return _render_ai_config_detail(
-        request, capability, saved_note=f"已激活提示词「{row['name']}」，下一次调用立即生效")
+        request, capability, scheme,
+        saved_note=f"已激活提示词「{row['name']}」，下一次调用立即生效")
 
 
 @app.post("/ai-config/{capability}/prompts/{prompt_id}/delete")
@@ -639,25 +701,29 @@ def ai_prompt_delete(capability: str, prompt_id: int, request: Request):
         row = _prompt_row(conn, capability, prompt_id)
         if row is None:
             return _render_ai_config_detail(request, capability, error="提示词不存在")
-        if get_prompt_role(capability, row["role"]) is None:
+        scheme = row["scheme"]
+        if get_prompt_role(capability, row["role"], scheme) is None:
             return _render_ai_config_detail(
-                request, capability, error="这份提示词属于已停用的旧角色，不能删除")
+                request, capability, scheme, error="这份提示词属于已停用的旧角色，不能删除")
         count = conn.execute(
-            "SELECT COUNT(*) AS c FROM ai_prompts WHERE capability = ? AND role = ?",
-            (capability, row["role"]),
+            "SELECT COUNT(*) AS c FROM ai_prompts "
+            "WHERE capability = ? AND scheme = ? AND role = ?",
+            (capability, scheme, row["role"]),
         ).fetchone()["c"]
         if count <= 1:
-            label = _prompt_role_label(capability, row["role"]) or "该角色"
+            label = _prompt_role_label(capability, scheme, row["role"]) or "该角色"
             return _render_ai_config_detail(
-                request, capability, error=f"{label}至少保留一份提示词，不能全部删掉")
+                request, capability, scheme, error=f"{label}至少保留一份提示词，不能全部删掉")
         conn.execute("DELETE FROM ai_prompts WHERE id = ?", (prompt_id,))
         if row["is_active"]:
             nxt = conn.execute(
-                "SELECT id FROM ai_prompts WHERE capability = ? AND role = ? ORDER BY id LIMIT 1",
-                (capability, row["role"]),
+                "SELECT id FROM ai_prompts "
+                "WHERE capability = ? AND scheme = ? AND role = ? ORDER BY id LIMIT 1",
+                (capability, scheme, row["role"]),
             ).fetchone()
             conn.execute("UPDATE ai_prompts SET is_active = 1 WHERE id = ?", (nxt["id"],))
-    return _render_ai_config_detail(request, capability, saved_note=f"已删除提示词「{row['name']}」")
+    return _render_ai_config_detail(
+        request, capability, scheme, saved_note=f"已删除提示词「{row['name']}」")
 
 
 # ---------- 题目列表：总览 / 单个分类 ----------
@@ -1129,12 +1195,20 @@ def question_detail(request: Request, question_id: int):
             ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+    review_scheme = (review["scheme"] or "").strip() if review is not None else ""
+    review_scheme_info = get_scheme("reviewer", review_scheme) if review_scheme else None
+    active_scheme = get_active_scheme("reviewer")
+    active_scheme_info = get_scheme("reviewer", active_scheme)
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
                 question_set=question_set, answer=answer, review=review,
                 review_evidence=_review_evidence(review),
                 review_status_labels=REVIEW_STATUS_LABELS,
                 review_status_badges=REVIEW_STATUS_BADGES,
+                review_scheme_name=review_scheme_info["name"] if review_scheme_info else "",
+                review_scheme=review_scheme,
+                active_scheme_name=active_scheme_info["name"] if active_scheme_info else "",
+                active_scheme=active_scheme,
                 edit_answer=edit == "answer", edit_review=edit == "review",
                 ai_error=request.query_params.get("ai_error", ""),
                 ai_done=request.query_params.get("ai_done", ""))
@@ -1169,24 +1243,26 @@ def answer_save(question_id: int, content: str = Form("")):
 def _upsert_review(conn, question_id: int, score: int, comment: str, standard_answer: str,
                    reviewed_answer_updated_at: str, provider: str = "", model: str = "",
                    key_points: str = "", judgments: str = "", score_reason: str = "",
-                   expression: str = "") -> None:
+                   expression: str = "", scheme: str = "") -> None:
     conn.execute(
         """
         INSERT INTO reviews (question_id, score, comment, standard_answer,
-                             key_points, judgments, score_reason, expression,
+                             key_points, judgments, score_reason, expression, scheme,
                              reviewed_answer_updated_at, provider, model, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(question_id) DO UPDATE SET
             score = excluded.score, comment = excluded.comment,
             standard_answer = excluded.standard_answer,
             key_points = excluded.key_points, judgments = excluded.judgments,
             score_reason = excluded.score_reason, expression = excluded.expression,
+            scheme = excluded.scheme,
             reviewed_answer_updated_at = excluded.reviewed_answer_updated_at,
             provider = excluded.provider, model = excluded.model,
             created_at = excluded.created_at
         """,
         (question_id, score, comment, standard_answer, key_points, judgments,
-         score_reason, expression, reviewed_answer_updated_at, provider, model, now()),
+         score_reason, expression, scheme, reviewed_answer_updated_at, provider,
+         model, now()),
     )
 
 
@@ -1209,8 +1285,8 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
         # 人工保存：分数没改则保留 AI 逐点判定供对照；分数改了就清掉证据，
         # 避免“人工给 5 分、评分依据却写着 AI 算出 3 分”的矛盾。
         existing = conn.execute(
-            "SELECT score, key_points, judgments, score_reason, expression FROM reviews "
-            "WHERE question_id = ?",
+            "SELECT score, key_points, judgments, score_reason, expression, scheme "
+            "FROM reviews WHERE question_id = ?",
             (question_id,),
         ).fetchone()
         keep_evidence = bool(existing and existing["score"] == score)
@@ -1222,6 +1298,7 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
             judgments=existing["judgments"] if keep_evidence else "",
             score_reason=existing["score_reason"] if keep_evidence else "",
             expression=existing["expression"] if keep_evidence else "",
+            scheme=existing["scheme"] if keep_evidence else "",
         )
     return redirect(f"/questions/{question_id}")
 
@@ -1265,6 +1342,7 @@ def answer_review(answer_id: int, back: str = Form("")):
             judgments=result.judgments_json(),
             score_reason=result.score_reason,
             expression=result.expression,
+            scheme=result.scheme,
         )
     return redirect(_review_back(back, question_id, ai_done="1"))
 
@@ -1315,6 +1393,7 @@ def answer_review_stream(answer_id: int, back: str = Form("")):
                             judgments=result.judgments_json(),
                             score_reason=result.score_reason,
                             expression=result.expression,
+                            scheme=result.scheme,
                         )
                     yield _sse_event("done", {
                         "redirect": _review_back(back, question_id, ai_done="1"),

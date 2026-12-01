@@ -23,7 +23,8 @@ from urllib.parse import urlsplit
 
 from ..db import db, now
 from .llm import (AIError, chat, chat_messages, chat_messages_stream,
-                  extract_json_object, load_active_prompt, resolve_configs)
+                  extract_json_object, get_active_scheme, load_active_prompt,
+                  resolve_configs)
 
 STATUSES = ("covered", "partial", "wrong", "missing")
 STATUS_LABELS = {
@@ -89,6 +90,7 @@ class ReviewResult:
     expression: str
     provider: str = ""
     model: str = ""
+    scheme: str = ""  # point / legacy；人工评审为空
 
     def key_points_json(self) -> str:
         return json.dumps([asdict(point) for point in self.key_points], ensure_ascii=False)
@@ -103,11 +105,15 @@ def provider_of(base_url: str) -> str:
 
 
 def load_reference_prompt() -> str:
-    return load_active_prompt("reviewer", "reference")
+    return load_active_prompt("reviewer", "reference", "point")
 
 
 def load_evaluate_prompt() -> str:
-    return load_active_prompt("reviewer", "evaluate")
+    return load_active_prompt("reviewer", "evaluate", "point")
+
+
+def load_legacy_prompt() -> str:
+    return load_active_prompt("reviewer", "default", "legacy")
 
 
 def _text(value) -> str:
@@ -216,8 +222,11 @@ def _match_text(text: str) -> str:
 
 
 def _quote_in_answer(quote: str, answer: str) -> bool:
-    normalized = _match_text(quote)
-    return len(normalized) >= 2 and normalized in _match_text(answer)
+    """引用校验：允许模型用省略号拼接多段原文，但每一段都必须能在回答里找到。"""
+    normalized_answer = _match_text(answer)
+    parts = [_match_text(part) for part in re.split(r"\.{3,}|…+", quote)]
+    parts = [part for part in parts if len(part) >= 2]
+    return bool(parts) and all(part in normalized_answer for part in parts)
 
 
 def parse_evaluation(raw: str, reference: Reference, answer: str,
@@ -462,13 +471,99 @@ def build_result(reference: Reference, evaluation: Evaluation) -> ReviewResult:
         expression=evaluation.expression,
         provider=evaluation.provider,
         model=evaluation.model,
+        scheme="point",
     )
+
+
+def parse_legacy_review(raw: str, provider: str = "", model: str = "") -> ReviewResult:
+    """解析旧方案（先生成答案再打分）的单次调用结果。"""
+    data = extract_json_object(raw)
+    standard_answer = _text(data.get("standard_answer"))
+    if not standard_answer:
+        raise AIError("模型没有返回标准回答（standard_answer），请重试")
+    try:
+        score = int(round(float(data.get("score"))))
+    except (TypeError, ValueError):
+        raise AIError("模型没有返回 0-5 的整数评分，请重试")
+    if not 0 <= score <= 5:
+        raise AIError(f"模型返回的评分 {score} 不在 0-5 范围内，请重试")
+    comment = _text(data.get("comment"))
+    if not comment:
+        raise AIError("模型没有返回评语（comment），请重试")
+    return ReviewResult(
+        score=score,
+        comment=comment,
+        standard_answer=standard_answer,
+        key_points=[],
+        judgments=[],
+        score_reason="旧方案：模型先写标准回答，再综合评分（未逐点核对）",
+        expression="",
+        provider=provider,
+        model=model,
+        scheme="legacy",
+    )
+
+
+def _legacy_messages(question_title: str, answer_content: str,
+                     module_name: str) -> list[dict]:
+    return [
+        {"role": "system", "content": load_legacy_prompt()},
+        {
+            "role": "user",
+            "content": (
+                "题目分类：" + (module_name or "未分类")
+                + "\n\n题目：" + question_title
+                + "\n\n用户的回答：\n" + answer_content
+            ),
+        },
+    ]
+
+
+def legacy_answer(question_title: str, answer_content: str, module_name: str = "",
+                  cfgs=None, used_out: dict | None = None) -> ReviewResult:
+    """旧方案同步评审：单次调用，先写标准回答再打分。"""
+    cfgs = cfgs or resolve_configs("reviewer", "legacy")
+    raw = chat_messages(
+        _legacy_messages(question_title, answer_content, module_name),
+        cfgs=cfgs,
+        used_out=used_out,
+    )
+    used = used_out or {}
+    return parse_legacy_review(raw, provider=provider_of(used.get("base_url", "")),
+                               model=used.get("model", ""))
+
+
+def stream_legacy_review(question_title: str, answer_content: str,
+                         module_name: str = "", cfgs=None):
+    """旧方案流式评审：单次调用，逐段外发模型输出的 JSON 文本。"""
+    yield {"type": "status", "text": "正在生成标准回答并打分…"}
+    cfgs = cfgs or resolve_configs("reviewer", "legacy")
+    used: dict = {}
+    text = ""
+    for delta in chat_messages_stream(
+        _legacy_messages(question_title, answer_content, module_name),
+        cfgs=cfgs,
+        used_out=used,
+    ):
+        text += delta
+        yield {"type": "delta", "text": delta}
+    yield {
+        "type": "result",
+        "result": parse_legacy_review(
+            text,
+            provider=provider_of(used.get("base_url", "")),
+            model=used.get("model", ""),
+        ),
+    }
 
 
 def review_answer(question_id: int, question_title: str, answer_content: str,
                   module_name: str = "") -> ReviewResult:
-    """同步版完整评审：参考（命中缓存则复用）→ 逐点判定 → 规则算分。"""
-    cfgs = resolve_configs("reviewer")
+    """同步版评审：按当前方案走两步逐点评分或先生成答案再打分。"""
+    if get_active_scheme("reviewer") == "legacy":
+        return legacy_answer(question_title, answer_content, module_name,
+                             cfgs=resolve_configs("reviewer", "legacy"))
+    cfgs = resolve_configs("reviewer", "point")
     reference, _ = ensure_reference(question_id, question_title, module_name, cfgs)
     used: dict = {}
     evaluation = evaluate_answer(reference, question_title, answer_content,
@@ -478,15 +573,17 @@ def review_answer(question_id: int, question_title: str, answer_content: str,
 
 def stream_review(question_id: int, question_title: str, answer_content: str,
                   module_name: str = "", cfgs=None):
-    """流式版完整评审，按事件逐段产出，供 SSE 端点转发。
+    """流式版评审，按当前方案产出事件，供 SSE 端点转发。
 
-    事件：
-    - status：阶段提示（准备参考 / 逐点评审中）；
-    - meta：参考已就绪，带标准回答和要点清单；
-    - delta：逐点评审模型的生成增量；
-    - result：完整 ReviewResult，调用方落库后再发 done。
+    point 方案事件：status → meta → delta → result；
+    legacy 方案事件：status → delta → result（单次调用，先写答案再打分）。
     """
-    cfgs = cfgs or resolve_configs("reviewer")
+    if get_active_scheme("reviewer") == "legacy":
+        yield from stream_legacy_review(question_title, answer_content, module_name,
+                                        cfgs=cfgs)
+        return
+
+    cfgs = cfgs or resolve_configs("reviewer", "point")
     yield {"type": "status", "text": "正在准备参考要点…"}
     reference, cached = ensure_reference(question_id, question_title, module_name, cfgs)
     yield {

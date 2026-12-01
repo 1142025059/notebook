@@ -14,8 +14,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from ..db import db
-from .capabilities import get_capability, get_prompt_role, get_prompt_roles
+from ..db import db, now
+from .capabilities import (get_capability, get_default_scheme, get_prompt_role,
+                           get_prompt_roles, get_scheme, get_schemes)
 from .context import DEFAULT_CONTEXT_BUDGET
 
 REQUIRED_FIELDS = ("base_url", "api_key", "model")
@@ -46,15 +47,51 @@ def get_provider(provider_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
-def get_capability_configs(capability: str) -> list[dict]:
-    """某能力的 API 配置，按优先顺序（sort_order, id）返回，含所引用的全局配置。"""
+def get_active_scheme(capability: str) -> str:
+    """该能力当前使用的方案；没有设置或设置无效时回落到默认方案。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT active_scheme FROM ai_capability_settings WHERE capability = ?",
+            (capability,),
+        ).fetchone()
+    scheme = (row["active_scheme"] if row is not None else "") or ""
+    if scheme and get_scheme(capability, scheme) is not None:
+        return scheme
+    return get_default_scheme(capability)
+
+
+def set_active_scheme(capability: str, scheme: str) -> None:
+    """切换能力当前方案；调用方负责先校验 scheme 属于该能力。"""
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO ai_capability_settings (capability, active_scheme, updated_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(capability) DO UPDATE SET "
+            "active_scheme = excluded.active_scheme, updated_at = excluded.updated_at",
+            (capability, scheme, now()),
+        )
+
+
+def _resolve_scheme(capability: str, scheme: str | None) -> str:
+    return scheme if scheme else get_active_scheme(capability)
+
+
+def _scheme_label(capability: str, scheme: str) -> str:
+    if len(get_schemes(capability)) <= 1:
+        return ""
+    info = get_scheme(capability, scheme)
+    return f"（{info['name']}）" if info else f"（{scheme}）"
+
+
+def get_capability_configs(capability: str, scheme: str | None = None) -> list[dict]:
+    """某能力某方案的 API 配置，按优先顺序（sort_order, id）返回，含所引用的全局配置。"""
+    scheme = _resolve_scheme(capability, scheme)
     with db() as conn:
         rows = conn.execute(
-            "SELECT c.id, c.capability, c.provider_id, c.model, c.context_window, c.sort_order, "
-            "       p.name AS provider_name, p.base_url, p.api_key "
+            "SELECT c.id, c.capability, c.scheme, c.provider_id, c.model, c.context_window, "
+            "       c.sort_order, p.name AS provider_name, p.base_url, p.api_key "
             "FROM ai_capability_configs c JOIN ai_providers p ON p.id = c.provider_id "
-            "WHERE c.capability = ? ORDER BY c.sort_order, c.id",
-            (capability,),
+            "WHERE c.capability = ? AND c.scheme = ? ORDER BY c.sort_order, c.id",
+            (capability, scheme),
         ).fetchall()
     return [dict(r) for r in rows]
 
@@ -63,35 +100,36 @@ def _complete(config: dict) -> bool:
     return all((config.get(field) or "").strip() for field in REQUIRED_FIELDS)
 
 
-def is_configured(capability: str) -> bool:
-    """该能力至少有一条完整配置（接口地址 / API Key / 模型都非空）。"""
-    return any(_complete(c) for c in get_capability_configs(capability))
+def is_configured(capability: str, scheme: str | None = None) -> bool:
+    """该能力某方案至少有一条完整配置（接口地址 / API Key / 模型都非空）。"""
+    return any(_complete(c) for c in get_capability_configs(capability, scheme))
 
 
-def resolve_configs(capability: str) -> list[tuple[str, str, str]]:
-    """该能力的全部完整配置，按优先顺序返回 [(base_url, api_key, model), ...]。
+def resolve_configs(capability: str, scheme: str | None = None) -> list[tuple[str, str, str]]:
+    """某能力某方案的全部完整配置，按优先顺序返回 [(base_url, api_key, model), ...]。
 
     调用方按顺序逐条尝试；建连失败等错误自动切下一条。
     """
+    scheme = _resolve_scheme(capability, scheme)
     cap = get_capability(capability)
     name = cap["name"] if cap else capability
-    configs = [c for c in get_capability_configs(capability) if _complete(c)]
+    configs = [c for c in get_capability_configs(capability, scheme) if _complete(c)]
     if not configs:
         raise AIError(
-            f"AI 能力「{name}」尚未配置完整（至少需要一条「全局配置 + 模型」），"
-            "请到「AI 配置」页配置"
+            f"AI 能力「{name}」{_scheme_label(capability, scheme)}尚未配置完整"
+            "（至少需要一条「全局配置 + 模型」），请到「AI 配置」页配置"
         )
     return [(c["base_url"].rstrip("/"), c["api_key"], c["model"]) for c in configs]
 
 
-def resolve_config(capability: str) -> tuple[str, str, str]:
-    """兼容包装：取优先级最高的一条配置。"""
-    return resolve_configs(capability)[0]
+def resolve_config(capability: str, scheme: str | None = None) -> tuple[str, str, str]:
+    """兼容包装：取某方案优先级最高的一条配置。"""
+    return resolve_configs(capability, scheme)[0]
 
 
-def get_context_window(capability: str) -> int:
-    """该能力实际使用的上下文预算（tokens）：第一条（主）配置的值，未设置按默认 200k。"""
-    for config in get_capability_configs(capability):
+def get_context_window(capability: str, scheme: str | None = None) -> int:
+    """该能力某方案实际使用的上下文预算：第一条（主）配置的值，未设置按默认 200k。"""
+    for config in get_capability_configs(capability, scheme):
         if _complete(config):
             try:
                 value = max(0, int(config.get("context_window") or 0))
@@ -101,26 +139,31 @@ def get_context_window(capability: str) -> int:
     return DEFAULT_CONTEXT_BUDGET
 
 
-def _prompt_file(capability: str, role: str) -> Path:
-    """角色 → 兜底提示词文件：评审参考和逐点评审各用一份，其余能力一份。"""
+def _prompt_file(capability: str, scheme: str, role: str) -> Path:
+    """方案角色 → 兜底提示词文件。"""
     if capability == "reviewer":
-        return PROMPTS_DIR / (
-            "reviewer_reference.md" if role == "reference" else "reviewer.md"
-        )
+        if scheme == "point":
+            return PROMPTS_DIR / (
+                "reviewer_reference.md" if role == "reference" else "reviewer.md"
+            )
+        if scheme == "legacy":
+            return PROMPTS_DIR / "reviewer_legacy.md"
     return PROMPTS_DIR / f"{capability}.md"
 
 
-def load_active_prompt(capability: str, role: str = "default") -> str:
-    """该能力当前角色激活的提示词：优先数据库，旧提示词文件仅作迁移种子/兜底。"""
+def load_active_prompt(capability: str, role: str = "default",
+                       scheme: str | None = None) -> str:
+    """某能力某方案某角色当前激活的提示词：优先数据库，文件仅作种子/兜底。"""
+    scheme = _resolve_scheme(capability, scheme)
     with db() as conn:
         row = conn.execute(
             "SELECT content FROM ai_prompts "
-            "WHERE capability = ? AND role = ? AND is_active = 1",
-            (capability, role),
+            "WHERE capability = ? AND scheme = ? AND role = ? AND is_active = 1",
+            (capability, scheme, role),
         ).fetchone()
     if row is not None and (row["content"] or "").strip():
         return row["content"]
-    path = _prompt_file(capability, role)
+    path = _prompt_file(capability, scheme, role)
     if path.is_file():
         try:
             text = path.read_text(encoding="utf-8").strip()
@@ -130,10 +173,17 @@ def load_active_prompt(capability: str, role: str = "default") -> str:
             return text
     cap = get_capability(capability)
     name = cap["name"] if cap else capability
-    role_info = get_prompt_role(capability, role)
+    scheme_info = get_scheme(capability, scheme)
+    scheme_name = scheme_info["name"] if scheme_info else scheme
+    role_info = get_prompt_role(capability, role, scheme)
     role_name = role_info["name"] if role_info else role
-    roles = get_prompt_roles(capability)
-    prefix = f"「{role_name}」" if len(roles) > 1 else ""
+    roles = get_prompt_roles(capability, scheme)
+    parts = []
+    if len(get_schemes(capability)) > 1:
+        parts.append(f"「{scheme_name}」")
+    if len(roles) > 1:
+        parts.append(f"「{role_name}」")
+    prefix = "".join(parts)
     raise AIError(
         f"AI 能力「{name}」{prefix}还没有可用的提示词，请到「AI 配置」页新建或激活一份"
     )

@@ -61,6 +61,34 @@
 {% if saved_note %}<div class="flash">{{ saved_note }}</div>{% endif %}
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
+{# 评审方案：同一能力可有多套方案，API 配置和提示词互相独立 #}
+{% if schemes|length > 1 %}
+<section class="card scheme-picker">
+  <div class="scheme-picker-head">
+    <div>
+      <h2 class="section-title">评审方案</h2>
+      <p class="muted">{{ cap.desc }}</p>
+    </div>
+    {% if not is_active_scheme %}
+    <form method="post" action="/ai-config/{{ cap.key }}/scheme">
+      <input type="hidden" name="scheme" value="{{ selected_scheme }}">
+      <button class="btn primary small" type="submit">设为当前方案</button>
+    </form>
+    {% endif %}
+  </div>
+  <div class="scheme-tabs">
+    {% for s in schemes %}
+    <a class="scheme-tab {% if s.key == selected_scheme %}on{% endif %}"
+       href="/ai-config/{{ cap.key }}?scheme={{ s.key }}">
+      <span class="scheme-tab-name">{{ s.name }}</span>
+      {% if s.key == active_scheme %}<span class="badge badge-mastered">当前使用</span>{% endif %}
+    </a>
+    {% endfor %}
+  </div>
+  <p class="muted scheme-desc">{{ scheme_info.desc }}</p>
+</section>
+{% endif %}
+
 {# API 配置：多条有序，从上往下依次优先，失败自动降级 #}
 <details class="card aicap">
   <summary>
@@ -82,6 +110,7 @@
     </p>
     {% endif %}
     <form method="post" action="/ai-config/{{ cap.key }}/configs">
+      <input type="hidden" name="scheme" value="{{ selected_scheme }}">
       <div class="cfg-rows" id="config-rows">
         {% for c in configs %}
         {{ cfg_row(c, providers) }}
@@ -129,6 +158,7 @@
             <span class="muted">{{ p.updated_at[:16] }}</span>
           </summary>
           <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts/{{ p.id }}/update">
+            <input type="hidden" name="scheme" value="{{ selected_scheme }}">
             <label>名称
               <input type="text" name="name" value="{{ p.name }}" maxlength="40" required>
             </label>
@@ -156,6 +186,7 @@
         <details class="prompt-item prompt-new">
           <summary>{% if group.role.key == 'default' %}＋ 新建提示词{% else %}＋ 新建{{ group.role.name }}提示词{% endif %}</summary>
           <form class="stack" method="post" action="/ai-config/{{ cap.key }}/prompts">
+            <input type="hidden" name="scheme" value="{{ selected_scheme }}">
             <input type="hidden" name="role" value="{{ group.role.key }}">
             <label>名称
               <input type="text" name="name" maxlength="40" placeholder="如 简洁版 / 严格版" required>

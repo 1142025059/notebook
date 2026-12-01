@@ -101,11 +101,12 @@
       <textarea name="standard_answer" rows="8" data-md placeholder="支持 Markdown">{{ review.standard_answer if review else '' }}</textarea>
     </label>
     <div class="form-actions">
-      {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
+      {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}{% if review_scheme_name %} · {{ review_scheme_name }}{% endif %}</span>{% endif %}
       <div class="btn-group">
         {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
                 data-ai-review="{{ answer.id }}"
-                onclick="return confirm('将调用 AI 生成参考要点并逐点评审（两次模型调用），覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
+                title="当前方案：{{ active_scheme_name }}"
+                onclick="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
         <a class="btn small ghost" href="/questions/{{ question.id }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
@@ -117,14 +118,14 @@
     {% if review %}
     <div class="review-head">
       {{ ui.score(review.score) }}
+      {% if review_scheme_name %}<span class="badge badge-mid">{{ review_scheme_name }}</span>{% endif %}
       <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
     </div>
     {% if review.comment %}<h4>评价</h4><div class="md">{{ review.comment|md }}</div>{% endif %}
-    {% if review.score_reason or review_evidence %}
+    {% if review_evidence %}
     <details class="review-evidence">
       <summary>评分依据（AI 逐点判定）</summary>
       {% if review.score_reason %}<p class="muted kp-reason">{{ review.score_reason }}</p>{% endif %}
-      {% if review_evidence %}
       <ul class="kp-list">
         {% for e in review_evidence %}
         <li class="kp-item">
@@ -138,8 +139,9 @@
         </li>
         {% endfor %}
       </ul>
-      {% endif %}
     </details>
+    {% elif review.score_reason %}
+    <p class="muted kp-reason">{{ review.score_reason }}</p>
     {% endif %}
     {% if review.standard_answer %}<h4>标准回答</h4><div class="md">{{ review.standard_answer|md }}</div>{% endif %}
     {% else %}
@@ -147,12 +149,17 @@
     {% endif %}
   </div>
   <div class="form-actions">
-    <span class="muted">评分 0-5，由 AI 逐点判定后按规则计算，可人工修改</span>
+    {% if active_scheme == 'legacy' %}
+    <span class="muted">评分 0-5 · 当前方案：先生成答案再打分（模型综合评分），可人工修改</span>
+    {% else %}
+    <span class="muted">评分 0-5 · 当前方案：两步逐点评分（规则算分），可人工修改</span>
+    {% endif %}
     <div class="btn-group">
       {% if answer %}
       <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
-            onsubmit="return confirm('将调用 AI 生成参考要点并逐点评审（两次模型调用），覆盖当前内容，会产生模型费用。继续吗？')">
-        <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}">AI 填入</button>
+            onsubmit="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">
+        <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}"
+                title="当前方案：{{ active_scheme_name }}">AI 填入</button>
       </form>
       {% endif %}
       <a class="btn small" href="/questions/{{ question.id }}?edit=review">{{ '编辑评审' if review else '填写评审' }}</a>
@@ -251,6 +258,18 @@
           judgments.hidden = false;
           judgments.querySelector('.stream-judgments').textContent =
             '已判定 ' + count + ' 个要点…';
+        }
+        // 旧方案是单次调用，标准回答和分数都在同一条流里；point 方案不会命中。
+        if (hasField(raw, 'standard_answer')) {
+          var answer = sec('answer');
+          answer.hidden = false;
+          answer.querySelector('.stream-text').textContent = fieldOf(raw, 'standard_answer');
+        }
+        var scoreMatch = raw.match(/"score"\s*:\s*(\d+)/);
+        if (scoreMatch) {
+          var score = sec('score');
+          score.hidden = false;
+          score.querySelector('.stream-score').textContent = scoreMatch[1] + ' / 5';
         }
         if (hasField(raw, 'comment')) {
           var box = sec('comment');

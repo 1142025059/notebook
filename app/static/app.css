@@ -416,6 +416,25 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .cap-model { font-size: 12px; color: var(--primary); word-break: break-all; }
 .badge-mid { background: var(--mid-soft); color: var(--mid); }
 .aicap-kind { background: var(--ai-soft); color: var(--ai); }
+.scheme-picker-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.scheme-picker-head .section-title { margin: 0 0 4px; }
+.scheme-picker-head p { margin: 0; }
+.scheme-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+.scheme-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.scheme-tab:hover { border-color: var(--primary); text-decoration: none; }
+.scheme-tab.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.scheme-tab-name { font-weight: 600; }
+.scheme-desc { margin: 10px 0 0; }
 .aicap-status { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .aicap form { display: flex; flex-direction: column; gap: 12px; }
 .aicap-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }

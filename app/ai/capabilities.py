@@ -28,17 +28,37 @@ CAPABILITIES = [
         "key": "reviewer",
         "name": "AI 评审填入",
         "kind": "工作流",
-        "desc": "两步评审：先生成标准回答和要点清单，再逐点判定用户回答，按规则算分并写评语。",
-        "prompt_roles": [
+        "desc": "支持两套评审方案：两步逐点评分 / 先生成答案再打分；方案之间 API 配置和提示词互相独立。",
+        "default_scheme": "point",
+        "schemes": [
             {
-                "key": "reference",
-                "name": "参考生成",
-                "desc": "只看题目，生成标准回答和要点清单；结果按题目缓存，同一题重复评审时复用。",
+                "key": "point",
+                "name": "两步逐点评分",
+                "desc": "先生成标准回答和要点清单，再逐点判定用户回答，分数由规则计算。",
+                "prompt_roles": [
+                    {
+                        "key": "reference",
+                        "name": "参考生成",
+                        "desc": "只看题目，生成标准回答和要点清单；结果按题目缓存，同一题重复评审时复用。",
+                    },
+                    {
+                        "key": "evaluate",
+                        "name": "逐点评审",
+                        "desc": "拿参考要点清单逐条判定用户回答，输出判定和评语；分数由代码按规则计算。",
+                    },
+                ],
             },
             {
-                "key": "evaluate",
-                "name": "逐点评审",
-                "desc": "拿参考要点清单逐条判定用户回答，输出判定和评语；分数由代码按规则计算。",
+                "key": "legacy",
+                "name": "先生成答案再打分",
+                "desc": "单次调用：先写标准回答，再拿标准回答对比用户回答给出 0-5 分和评语（旧方案）。",
+                "prompt_roles": [
+                    {
+                        "key": "default",
+                        "name": "评审提示词",
+                        "desc": "输出顺序固定为 standard_answer → score → comment，先写答案再打分。",
+                    },
+                ],
             },
         ],
     },
@@ -69,6 +89,7 @@ KIND_LABELS = {
 }
 
 
+DEFAULT_SCHEME = "default"
 DEFAULT_PROMPT_ROLE = "default"
 
 
@@ -79,19 +100,51 @@ def get_capability(key: str):
     return None
 
 
-def get_prompt_roles(key: str) -> list[dict]:
-    """该能力的提示词角色；单次调用能力默认只有一份 default。"""
+def get_schemes(key: str) -> list[dict]:
+    """该能力的方案列表；普通能力只有一个 default 方案。"""
     cap = get_capability(key)
     if cap is None:
         return []
-    roles = cap.get("prompt_roles")
+    schemes = cap.get("schemes")
+    if schemes:
+        return schemes
+    return [{
+        "key": DEFAULT_SCHEME,
+        "name": "默认方案",
+        "desc": "",
+        "prompt_roles": [{"key": DEFAULT_PROMPT_ROLE, "name": "提示词", "desc": ""}],
+    }]
+
+
+def get_default_scheme(key: str) -> str:
+    cap = get_capability(key)
+    if cap is None:
+        return DEFAULT_SCHEME
+    return cap.get("default_scheme") or get_schemes(key)[0]["key"]
+
+
+def get_scheme(key: str, scheme: str):
+    for item in get_schemes(key):
+        if item["key"] == scheme:
+            return item
+    return None
+
+
+def get_prompt_roles(key: str, scheme: str = "") -> list[dict]:
+    """某方案下的提示词角色；不传 scheme 用该能力的默认方案。"""
+    if get_capability(key) is None:
+        return []
+    info = get_scheme(key, scheme or get_default_scheme(key))
+    if info is None:
+        return []
+    roles = info.get("prompt_roles")
     if roles:
         return roles
     return [{"key": DEFAULT_PROMPT_ROLE, "name": "提示词", "desc": ""}]
 
 
-def get_prompt_role(key: str, role: str):
-    for item in get_prompt_roles(key):
+def get_prompt_role(key: str, role: str, scheme: str = ""):
+    for item in get_prompt_roles(key, scheme):
         if item["key"] == role:
             return item
     return None

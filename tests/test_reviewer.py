@@ -1,9 +1,11 @@
 import json
 import unittest
 
+from app.ai.capabilities import get_default_scheme, get_prompt_roles, get_schemes
 from app.ai.llm import AIError
 from app.ai.reviewer import (Evaluation, Judgment, KeyPoint, Reference,
-                             compute_score, parse_evaluation, parse_reference)
+                             _quote_in_answer, compute_score, parse_evaluation,
+                             parse_legacy_review, parse_reference)
 
 
 def make_reference(core: int = 3, minor: int = 2) -> Reference:
@@ -177,6 +179,59 @@ class ParseEvaluationTest(unittest.TestCase):
         evaluation = parse_evaluation(raw, self.reference, self.answer)
         self.assertEqual(evaluation.judgments[0].status, "covered")
         self.assertEqual(evaluation.judgments[2].status, "missing")
+
+
+class LegacyReviewTest(unittest.TestCase):
+    def test_valid_legacy_review(self):
+        raw = json.dumps({
+            "standard_answer": "标准回答",
+            "score": 2,
+            "comment": "缺少要点",
+        }, ensure_ascii=False)
+        result = parse_legacy_review(raw)
+        self.assertEqual(result.score, 2)
+        self.assertEqual(result.scheme, "legacy")
+        self.assertEqual(result.key_points, [])
+        self.assertEqual(result.judgments, [])
+
+    def test_score_out_of_range_is_rejected(self):
+        raw = json.dumps({"standard_answer": "答案", "score": 6, "comment": "评语"},
+                         ensure_ascii=False)
+        with self.assertRaises(AIError):
+            parse_legacy_review(raw)
+
+    def test_missing_answer_is_rejected(self):
+        raw = json.dumps({"standard_answer": "", "score": 3, "comment": "评语"},
+                         ensure_ascii=False)
+        with self.assertRaises(AIError):
+            parse_legacy_review(raw)
+
+
+class QuoteMatchTest(unittest.TestCase):
+    def test_ellipsis_joined_quotes_are_allowed(self):
+        answer = "第一段内容。中间无关。第二段内容。"
+        self.assertTrue(_quote_in_answer("第一段内容。…第二段内容。", answer))
+
+    def test_unknown_quote_segment_is_rejected(self):
+        answer = "第一段内容。中间无关。第二段内容。"
+        self.assertFalse(_quote_in_answer("第一段内容。…不存在的第二段。", answer))
+
+
+class SchemeTest(unittest.TestCase):
+    def test_reviewer_schemes(self):
+        self.assertEqual(get_default_scheme("reviewer"), "point")
+        self.assertEqual([s["key"] for s in get_schemes("reviewer")],
+                         ["point", "legacy"])
+
+    def test_reviewer_prompt_roles_by_scheme(self):
+        self.assertEqual([r["key"] for r in get_prompt_roles("reviewer", "point")],
+                         ["reference", "evaluate"])
+        self.assertEqual([r["key"] for r in get_prompt_roles("reviewer", "legacy")],
+                         ["default"])
+
+    def test_single_scheme_capability(self):
+        self.assertEqual(get_default_scheme("importer"), "default")
+        self.assertEqual([r["key"] for r in get_prompt_roles("importer")], ["default"])
 
 
 if __name__ == "__main__":
