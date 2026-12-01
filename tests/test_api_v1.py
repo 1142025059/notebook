@@ -72,6 +72,7 @@ class APIV1Test(unittest.TestCase):
         self.assertIn('href="/summaries"', r.text)
         r = self.client.get(f"/approvals/{batch_id}?back=/summaries")
         self.assertIn('name="back" value="/summaries"', r.text)
+        self.assertIn("data-md", r.text)
 
         r = self.client.post(f"/approvals/items/{item_id}/action", data={
             "action": "approve", "category_id": self.category_id,

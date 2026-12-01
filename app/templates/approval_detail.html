@@ -86,7 +86,7 @@
         <input type="text" name="title" value="{{ item.title }}" maxlength="2000" required>
       </label>
       <label>{{ '回答（可选，Markdown）' if batch.kind == 'question' else '正文（Markdown）' }}
-        <textarea name="content" rows="{{ 5 if batch.kind == 'question' else 10 }}"
+        <textarea name="content" rows="{{ 5 if batch.kind == 'question' else 10 }}" data-md
                   {% if batch.kind == 'summary' %}required{% endif %}>{{ item.content }}</textarea>
       </label>
     </div>
