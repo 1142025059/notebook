@@ -3,7 +3,7 @@
 {% block title %}审批 · Notebook{% endblock %}
 {% block content %}
 <div class="breadcrumb">
-  <a href="/approvals">审批列表</a>
+  <a href="/approvals?back={{ back|urlencode }}">审批列表</a>
   <span>/</span>
   <span>{{ batch.label or '批次' }} #{{ batch.id }}</span>
 </div>
@@ -22,14 +22,16 @@
     {% if batch.counts.pending %}
     <form method="post" action="/approvals/{{ batch.id }}/approve-all"
           onsubmit="return confirm('把这批剩余的 {{ batch.counts.pending }} 条全部入库？')">
+      <input type="hidden" name="back" value="{{ back }}">
       <button class="btn primary" type="submit">全部入库</button>
     </form>
     <form method="post" action="/approvals/{{ batch.id }}/reject"
           onsubmit="return confirm('驳回后剩余 {{ batch.counts.pending }} 条不会入库，确定？')">
+      <input type="hidden" name="back" value="{{ back }}">
       <button class="btn danger" type="submit">全部驳回</button>
     </form>
     {% endif %}
-    <a class="btn" href="/approvals">返回</a>
+    <a class="btn" href="/approvals?back={{ back|urlencode }}">返回</a>
   </div>
 </div>
 
@@ -71,6 +73,7 @@
 
   {% if item.status == 'pending' %}
   <form method="post" action="/approvals/items/{{ item.id }}/action">
+    <input type="hidden" name="back" value="{{ back }}">
     <div class="approval-item-fields">
       <label>分类
         <select name="category_id" required>

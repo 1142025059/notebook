@@ -7,7 +7,7 @@
     <h1>审批列表</h1>
     <p class="muted">Agent 通过 MCP 提交的题目和知识总结会先进入这里，逐条核查后再入库。</p>
   </div>
-  <a class="btn" href="/">返回</a>
+  <a class="btn" href="{{ back }}">返回</a>
 </div>
 
 {% if note %}<div class="flash">{{ note }}</div>{% endif %}
@@ -16,7 +16,7 @@
 <ul class="qlist">
   {% for b in pending %}
   <li class="qitem">
-    <a class="qitem-title" href="/approvals/{{ b.id }}">
+    <a class="qitem-title" href="/approvals/{{ b.id }}?back={{ back|urlencode }}">
       {{ b.label or ('待审批' + ('题目' if b.kind == 'question' else '知识总结')) }} #{{ b.id }}
     </a>
     <div class="qitem-meta">
@@ -41,7 +41,7 @@
 <ul class="qlist">
   {% for b in history %}
   <li class="qitem">
-    <a class="qitem-title" href="/approvals/{{ b.id }}">{{ b.label or '批次' }} #{{ b.id }}</a>
+    <a class="qitem-title" href="/approvals/{{ b.id }}?back={{ back|urlencode }}">{{ b.label or '批次' }} #{{ b.id }}</a>
     <div class="qitem-meta">
       <span class="badge {{ 'badge-mastered' if b.status == 'completed' else 'badge-wrong' }}">
         {{ '已通过' if b.status == 'completed' else '已驳回' }}

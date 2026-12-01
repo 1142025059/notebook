@@ -2,7 +2,7 @@
   <summary class="btn">审批列表{% if pending_count %} <span class="badge badge-mid">{{ pending_count }}</span>{% endif %}</summary>
   <div class="approval-menu">
     {% for b in pending_batches %}
-    <a class="approval-item" href="/approvals/{{ b.id }}">
+    <a class="approval-item" href="/approvals/{{ b.id }}?back={{ request.url.path|urlencode }}">
       <span class="approval-kind">{{ '题目' if b.kind == 'question' else '总结' }}</span>
       <span class="approval-main">{{ b.label or b.category_name }}</span>
       <span class="approval-sub muted">{{ b.category_name }} · {{ b.pending }} 条 · {{ b.created_at[:16] }}</span>
@@ -10,6 +10,6 @@
     {% else %}
     <div class="approval-empty muted">暂无待审批</div>
     {% endfor %}
-    <a class="approval-all" href="/approvals">查看全部</a>
+    <a class="approval-all" href="/approvals?back={{ request.url.path|urlencode }}">查看全部</a>
   </div>
 </details>

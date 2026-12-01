@@ -65,11 +65,20 @@ class APIV1Test(unittest.TestCase):
         self.assertEqual(self.client.get("/approvals").status_code, 200)
         self.assertEqual(self.client.get(f"/approvals/{batch_id}").status_code, 200)
 
+        # 从知识总结进入时，审批列表和详情都要保留来源，返回能回到 /summaries
+        r = self.client.get("/summaries")
+        self.assertIn(f"/approvals/{batch_id}?back=", r.text)
+        r = self.client.get("/approvals?back=/summaries")
+        self.assertIn('href="/summaries"', r.text)
+        r = self.client.get(f"/approvals/{batch_id}?back=/summaries")
+        self.assertIn('name="back" value="/summaries"', r.text)
+
         r = self.client.post(f"/approvals/items/{item_id}/action", data={
             "action": "approve", "category_id": self.category_id,
-            "title": "题目一", "content": "回答一",
+            "title": "题目一", "content": "回答一", "back": "/summaries",
         }, follow_redirects=False)
         self.assertEqual(r.status_code, 303)
+        self.assertIn("back=%2Fsummaries", r.headers["location"])
 
         r = self.client.get("/api/v1/questions")
         self.assertEqual(r.status_code, 200)

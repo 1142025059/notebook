@@ -184,8 +184,16 @@ def home(request: Request):
 
 # ---------- 审批：MCP 提交的题目/知识总结待审批批次 ----------
 
+def _approval_redirect(batch_id: int | None, back: str, **params):
+    """审批操作后回到来源链：列表或详情都带上 back，最终能回题库/知识总结。"""
+    params["back"] = back
+    base = f"/approvals/{batch_id}" if batch_id else "/approvals"
+    return redirect(f"{base}?{urlencode(params)}")
+
+
 @app.get("/approvals")
-def approval_list_page(request: Request):
+def approval_list_page(request: Request, back: str = ""):
+    back = safe_back(back, "/")
     with db() as conn:
         pending = list_batches(conn, "pending")
         history = (list_batches(conn, "completed", limit=50)
@@ -193,19 +201,20 @@ def approval_list_page(request: Request):
     history.sort(key=lambda b: b["created_at"], reverse=True)
     history = history[:50]
     return page(request, "approval_list.html", pending=pending, history=history,
-                note=request.query_params.get("note", ""),
+                back=back, note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
 
 @app.get("/approvals/{batch_id}")
-def approval_detail_page(request: Request, batch_id: int):
+def approval_detail_page(request: Request, batch_id: int, back: str = ""):
+    back = safe_back(back, "/")
     with db() as conn:
         detail = get_batch_detail(conn, batch_id)
         categories = load_categories(conn)
     if detail is None:
-        return redirect("/approvals")
+        return _approval_redirect(None, back)
     return page(request, "approval_detail.html", batch=detail["batch"],
-                items=detail["items"], categories=categories,
+                items=detail["items"], categories=categories, back=back,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -213,23 +222,24 @@ def approval_detail_page(request: Request, batch_id: int):
 @app.post("/approvals/items/{item_id}/action")
 def approval_item_action(item_id: int, action: str = Form(...),
                          category_id: int = Form(0), title: str = Form(""),
-                         content: str = Form("")):
+                         content: str = Form(""), back: str = Form("")):
+    back = safe_back(back, "/")
     with db() as conn:
         row = conn.execute(
             "SELECT batch_id FROM import_items WHERE id = ?", (item_id,)
         ).fetchone()
     if row is None:
-        return redirect("/approvals")
+        return _approval_redirect(None, back)
     batch_id = row["batch_id"]
 
     if action not in ("save", "approve", "delete"):
-        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": "未知操作"}))
+        return _approval_redirect(batch_id, back, error="未知操作")
     try:
         with db() as conn:
             if action == "delete":
                 result = delete_item(conn, item_id)
                 if result["batch_deleted"]:
-                    return redirect("/approvals?" + urlencode({"note": "批次已清空并删除"}))
+                    return _approval_redirect(None, back, note="批次已清空并删除")
                 note = "已删除该条目"
             elif action == "save":
                 save_item(conn, item_id, category_id, title, content)
@@ -238,29 +248,30 @@ def approval_item_action(item_id: int, action: str = Form(...),
                 result = approve_item(conn, item_id, category_id, title, content)
                 note = "该条目已入库" if result.get("already") else "已入库"
     except (BatchError, ValueError) as exc:
-        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
-    return redirect(f"/approvals/{batch_id}?" + urlencode({"note": note}))
+        return _approval_redirect(batch_id, back, error=str(exc))
+    return _approval_redirect(batch_id, back, note=note)
 
 
 @app.post("/approvals/{batch_id}/approve-all")
-def approval_approve_all(batch_id: int):
+def approval_approve_all(batch_id: int, back: str = Form("")):
+    back = safe_back(back, "/")
     try:
         with db() as conn:
             result = approve_batch(conn, batch_id)
     except (BatchError, ValueError) as exc:
-        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
-    return redirect(f"/approvals/{batch_id}?" + urlencode(
-        {"note": f"已入库 {result['approved']} 条"}))
+        return _approval_redirect(batch_id, back, error=str(exc))
+    return _approval_redirect(batch_id, back, note=f"已入库 {result['approved']} 条")
 
 
 @app.post("/approvals/{batch_id}/reject")
-def approval_reject(batch_id: int):
+def approval_reject(batch_id: int, back: str = Form("")):
+    back = safe_back(back, "/")
     try:
         with db() as conn:
             count = reject_batch(conn, batch_id)
     except (BatchError, ValueError) as exc:
-        return redirect(f"/approvals/{batch_id}?" + urlencode({"error": str(exc)}))
-    return redirect("/approvals?" + urlencode({"note": f"已驳回 {count} 条"}))
+        return _approval_redirect(batch_id, back, error=str(exc))
+    return _approval_redirect(None, back, note=f"已驳回 {count} 条")
 
 
 @app.get("/export")
