@@ -23,7 +23,8 @@ import json
 
 from . import llm
 from .context import estimate_tokens, usable_budget
-from .kb_tools import (TOOL_NAMES, TOOLS, ToolError, clip, run_tool, source_brief)
+from .kb_tools import (TOOL_NAMES, ToolError, clip, run_tool, select_tools,
+                       source_brief)
 
 MAX_STEPS = 6                 # 工具循环轮数上限
 MAX_HISTORY_SHARE = 0.6       # 历史最多占上下文预算的比例，其余留给本轮工具输出
@@ -36,27 +37,52 @@ class AgentError(Exception):
     """Agent 无法完成本轮（未配置、模型不支持工具、没给回答）。"""
 
 
-def build_system_prompt(sources: list) -> str:
-    """系统提示词 = 能力提示词（AI 配置页可改）+ 本次可检索的知识库清单。"""
+def build_system_prompt(sources: list, tool_names: list[str] | None = None) -> str:
+    """系统提示词 = 能力提示词（AI 配置页可改）+ 本次可检索的知识库清单。
+
+    tool_names 是这次启用的工具（None = 全部）：禁用某个工具后，提示词里
+    与之相关的检索方法要去掉，否则模型会照着叫一个不存在的工具。
+    """
     prompt = llm.load_active_prompt("knowledge_agent")
+    enabled = set(TOOL_NAMES) if tool_names is None else set(tool_names)
+    can_list = "list_files" in enabled
+    can_grep = "grep" in enabled
+    can_read = "read" in enabled
+
     lines = [prompt, "", "## 当前知识库", ""]
-    if sources:
+    if not enabled:
+        lines.append("（本次没有启用任何检索工具：不要尝试调工具，直接按通用知识回答并说明依据）")
+    elif sources:
         lines.extend("- " + source_brief(src) for src in sources)
         if any(src["source_type"] == "folder" for src in sources):
-            lines.extend([
-                "", "## 源码检索方法", "",
+            method = ["", "## 源码检索方法", ""]
+            method.append(
                 "用户指定仓库、源码目录，或追问该仓库的实现分支时，先读取该来源的代码再回答。"
-                "用 source 限定来源，名称重复时用 id。",
-                "已知命令名、函数或宏时，直接用 grep 的 content 模式定位。"
-                "布局不熟时先用 list_files，关键词太宽时再用 files 模式。",
-                "用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。"
-                "涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。",
-                "搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。",
-            ])
+                "用 source 限定来源，名称重复时用 id。"
+            )
+            if can_grep:
+                tip = ("已知命令名、函数或宏时，直接用 grep 的 content 模式定位。"
+                       "关键词太宽时用 files 模式找候选文件。")
+                if can_list:
+                    tip = "布局不熟时先用 list_files。" + tip
+                method.append(tip)
+            elif can_list:
+                method.append("用 list_files 逐层看目录，再按路径取内容。")
+            if can_read:
+                method.append(
+                    "用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。"
+                    "涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。"
+                )
+            method.append("搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。")
+            lines.extend(method)
     else:
         lines.append("（知识库现在是空的：任何问题都不必检索，直接按通用知识回答并说明依据）")
+
     lines.append("")
     lines.append("检索时 source 可以填来源名称或 id；留空表示全部来源。")
+    if tool_names is not None and enabled != set(TOOL_NAMES):
+        if enabled:
+            lines.append("本次只启用了这些工具：" + "、".join(sorted(enabled)) + "，其它工具不可用。")
     return "\n".join(lines)
 
 
@@ -131,13 +157,15 @@ def prepare_history(rows, budget_tokens: int) -> list[dict]:
     return kept
 
 
-def build_messages(sources: list, history: list[dict], question: str = "") -> list[dict]:
+def build_messages(sources: list, history: list[dict], question: str = "",
+                   tool_names: list[str] | None = None) -> list[dict]:
     """拼装下一次请求的 messages：system(提示词 + 知识库清单) + 历史 + 本轮问题。
 
     与发送路径共用同一份实现，「查看上下文」页展示的就是真正会发出去的内容。
     历史里包含上一轮的工具调用与结果（见 prepare_history）。
     """
-    messages: list[dict] = [{"role": "system", "content": build_system_prompt(sources)}]
+    messages: list[dict] = [{"role": "system",
+                              "content": build_system_prompt(sources, tool_names)}]
     messages.extend(history)
     if question:
         messages.append({"role": "user", "content": question})
@@ -191,8 +219,11 @@ def brief_args_json(tool: str, raw: str) -> str:
 
 
 def run(sources: list, history: list[dict], question: str, cfgs,
-        budget_tokens: int = 0):
+        budget_tokens: int = 0, tool_names: list[str] | None = None):
     """跑一轮 Agent。
+
+    tool_names 是本次启用的工具（None = 全部）；只把启用的工具发给模型，
+    没勾选的工具既不出现在请求里，也不会出现在系统提示词的检索方法里。
 
     生成器 yield 事件（供 SSE 转发）：
       ("text", 文本增量)                      回答正文，流式
@@ -202,7 +233,8 @@ def run(sources: list, history: list[dict], question: str, cfgs,
       {"answer","steps","usage","model","truncated"}
     """
     sources = list(sources or [])
-    messages: list[dict] = build_messages(sources, history, question)
+    tools = select_tools(tool_names)
+    messages: list[dict] = build_messages(sources, history, question, tool_names)
 
     steps: list[dict] = []
     answer_parts: list[str] = []
@@ -221,7 +253,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 "content": "（工具调用次数已到上限。请直接基于上面查到的内容回答，"
                            "标出出处；确实还缺信息就说明缺什么。）",
             })
-        turn_tools = [] if final_only else TOOLS
+        turn_tools = [] if final_only else tools
 
         gen = llm.chat_tools_stream(messages, cfgs, turn_tools,
                                     timeout=180, used_out=used)

@@ -400,6 +400,65 @@ TOOLS = [
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
 
+# ---------- 工具元信息：AI 配置页按「读 / 写」分组展示，并供能力勾选启用 ----------
+#
+# TOOLS 里是发给模型的 schema，这里补上给人看的分类与说明。新增工具时两边都要加：
+# category 决定它落在「只读」还是「写」分组里——写操作要单独一组，因为授权风险
+# 完全不同（只读最多查错，写会改数据），界面上也不该和读工具混在一起。
+TOOL_CATEGORIES = (("read", "只读工具"), ("write", "写工具"))
+
+TOOL_META = {
+    "list_files": {
+        "category": "read",
+        "title": "列目录",
+        "desc": "列出文件夹来源的一层目录和文件名，用来摸清源码布局或找测试、配置。",
+        "params": "source（必填）、path（相对目录，留空列根目录）",
+    },
+    "grep": {
+        "category": "read",
+        "title": "全文检索",
+        "desc": "在知识库里逐行跑正则：直接拿命中行和行号，或用文件模式找候选文件。",
+        "params": "pattern（必填）、source、glob、mode（files / content）",
+    },
+    "read": {
+        "category": "read",
+        "title": "读取片段",
+        "desc": "读取来源里指定行范围的内容，返回带行号的文本，用于确认实现分支与边界。",
+        "params": "source（必填）、path（文件夹来源必填）、start、end",
+    },
+}
+
+DEFAULT_TOOL_NAMES = tuple(t["function"]["name"] for t in TOOLS)
+
+
+def tool_catalog() -> list[dict]:
+    """按读 / 写分组的工具清单，顺序沿用 TOOLS 的定义顺序。"""
+    catalog = []
+    for key, name in TOOL_CATEGORIES:
+        items = []
+        for spec in TOOLS:
+            tool_name = spec["function"]["name"]
+            meta = TOOL_META.get(tool_name, {})
+            if meta.get("category", "read") != key:
+                continue
+            items.append({
+                "name": tool_name,
+                "title": meta.get("title", tool_name),
+                "desc": meta.get("desc", ""),
+                "params": meta.get("params", ""),
+                "category": key,
+            })
+        catalog.append({"key": key, "name": name, "tools": items})
+    return catalog
+
+
+def select_tools(names) -> list[dict]:
+    """按启用名单过滤工具 schema。names 为 None 表示不限制（用全部工具）。"""
+    if names is None:
+        return list(TOOLS)
+    wanted = {str(n) for n in names}
+    return [t for t in TOOLS if t["function"]["name"] in wanted]
+
 
 def run_tool(sources: list, name: str, args: dict) -> dict:
     """执行一次工具调用。返回 {ok, text, truncated}；参数错误抛 ToolError。"""

@@ -21,7 +21,9 @@ from starlette.concurrency import run_in_threadpool
 from .ai import chat_turn
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
-                              get_scheme, get_schemes)
+                              get_scheme, get_schemes, supports_tools)
+from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
+from .ai.tool_settings import get_enabled_tool_names, save_enabled_tool_names
 from .ai.importer import parse_questions
 from .ai.importer_url import fetch_url_text
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
@@ -509,6 +511,14 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         f"{group['role']['name']}：{group['active_name'] or '未配置'}"
         for group in prompt_groups
     )
+    # 智能体能力：可用工具按读/写分组，勾选项来自 ai_capability_settings.tools
+    tool_groups: list[dict] = []
+    enabled_tools: list[str] = []
+    if supports_tools(capability):
+        tool_groups = tool_catalog()
+        with db() as conn:
+            saved_tools = get_enabled_tool_names(conn, capability)
+        enabled_tools = list(DEFAULT_TOOL_NAMES) if saved_tools is None else saved_tools
     complete = [
         c for c in configs
         if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
@@ -523,6 +533,8 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         prompt_groups=prompt_groups, prompt_summary=prompt_summary,
         configured=bool(complete), config_count=len(complete),
         primary_model=complete[0]["model"] if complete else "",
+        tool_groups=tool_groups, enabled_tools=enabled_tools,
+        tool_total=sum(len(g["tools"]) for g in tool_groups),
         saved_note=saved_note, error=error,
     )
 
@@ -565,6 +577,24 @@ def ai_config_detail_page(request: Request, capability: str):
         return redirect("/ai-config")
     return _render_ai_config_detail(
         request, capability, scheme=request.query_params.get("scheme", ""))
+
+
+@app.post("/ai-config/{capability}/tools")
+async def ai_capability_tools_save(capability: str, request: Request):
+    """保存智能体的可用工具名单：勾上的是启用，全不勾表示这个智能体不查资料。"""
+    if get_capability(capability) is None:
+        return redirect("/ai-config")
+    if not supports_tools(capability):
+        return _render_ai_config_detail(request, capability, error="该能力不支持配置工具")
+    form = await request.form()
+    picked = [name for name in form.getlist("tools") if name in TOOL_NAMES]
+    with db() as conn:
+        saved = save_enabled_tool_names(conn, capability, picked)
+    if saved:
+        note = f"已保存可用工具：{len(saved)} 个"
+    else:
+        note = "已保存可用工具：全部关闭（这个智能体将不会检索知识库）"
+    return _render_ai_config_detail(request, capability, saved_note=note)
 
 
 @app.post("/ai-config/{capability}/scheme")
@@ -2795,7 +2825,8 @@ async def agent_context_page(request: Request, session_id: int):
         history = prepare_history(get_agent_history(conn, session_id), budget)
         sources = load_agent_sources(conn)
         usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
-    messages = build_agent_messages(sources, history, draft)
+        tool_names = get_enabled_tool_names(conn, "knowledge_agent")
+    messages = build_agent_messages(sources, history, draft, tool_names)
     for message in messages:
         if (message["role"] == "assistant" and message.get("tool_calls")
                 and not (message.get("content") or "").strip()):
@@ -2848,8 +2879,11 @@ def agent_send(session_id: int, body: QuizSendIn):
         try:
             try:
                 cfgs = resolve_configs("knowledge_agent")
+                with db() as conn:
+                    tool_names = get_enabled_tool_names(conn, "knowledge_agent")
                 gen = run_knowledge_agent(sources, history, content, cfgs,
-                                          budget_tokens=budget)
+                                          budget_tokens=budget,
+                                          tool_names=tool_names)
             except (AIError, AgentError) as exc:
                 with db() as conn:
                     conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))

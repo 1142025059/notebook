@@ -81,6 +81,8 @@ CAPABILITIES = [
         "desc": "先判断问题要不要查资料，再自己用 grep / read 在知识库里取证；"
                 "查不到就退回通用知识并说明依据。回答带「来源·路径:行号」出处，"
                 "每次工具调用都能回看。",
+        # 支持在「AI 配置」页勾选这个智能体可用的工具（读 / 写分组）
+        "tools": True,
     },
     {
         "key": "resume_ask",
@@ -106,6 +108,12 @@ def get_capability(key: str):
         if item["key"] == key:
             return item
     return None
+
+
+def supports_tools(key: str) -> bool:
+    """该能力是否支持在配置页勾选可用工具（智能体类）。"""
+    cap = get_capability(key)
+    return bool(cap and cap.get("tools"))
 
 
 def get_schemes(key: str) -> list[dict]:

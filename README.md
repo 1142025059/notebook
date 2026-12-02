@@ -118,6 +118,7 @@ app/
   ai/llm.py          通用 LLM 客户端（.env 配置，OpenAI 兼容接口）
   ai/importer.py     AI 一键导入：面经拆题与分类映射（长文本分块并发）
   ai/importer_url.py AI 一键导入：网页链接抓取正文（已知站点容器 + 通用打分兜底）
+  ai/tool_settings.py 智能体可用工具名单的读写（存 ai_capability_settings.tools）
   ai/reviewer.py     AI 评审工作流：两步逐点评分 / 先生成答案再打分
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
@@ -144,7 +145,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 已接入的 AI 能力：
 
 - **AI 导入拆题**（首页「AI 导入」按钮，LLM 调用）：三种输入可任意组合 —— 面经链接（服务端抓网页正文，`app/ai/importer_url.py`）、粘贴文本、上传截图（视觉模型转录）→ 拆成独立题目并挑分类（`app/ai/importer.py`，提示词 `app/prompts/importer.md`）→ 批量创建页人工微调后入库。链接抓取只做规则提取（不发 LLM、不需要额外配置），需要登录或纯 JS 渲染的页面抓不到正文时会直接报错提示改为粘贴。
-- **知识问答 Agent**（侧栏「知识问答 Agent」，智能体）：检索整个知识库作答，`app/ai/knowledge_agent.py` 负责「先判断要不要查 → grep/read 循环 → 带出处作答」，`app/ai/kb_tools.py` 负责工具与路径白名单（文件夹来源现场扫盘、网页/PDF 搜已解析文本），提示词 `app/prompts/knowledge_agent.md`。工具调用走 OpenAI function calling 协议，流式解析 `tool_calls` 分片（`app/ai/llm.py` 的 `chat_tools_stream`），因此**必须选支持工具调用的模型**。仓库多大都不影响上下文长度，只影响单次检索耗时。
+- **知识问答 Agent**（侧栏「知识问答 Agent」，智能体）：检索整个知识库作答，`app/ai/knowledge_agent.py` 负责「先判断要不要查 → grep/read 循环 → 带出处作答」，`app/ai/kb_tools.py` 负责工具与路径白名单（文件夹来源现场扫盘、网页/PDF 搜已解析文本），提示词 `app/prompts/knowledge_agent.md`。工具调用走 OpenAI function calling 协议，流式解析 `tool_calls` 分片（`app/ai/llm.py` 的 `chat_tools_stream`），因此**必须选支持工具调用的模型**。仓库多大都不影响上下文长度，只影响单次检索耗时。可用工具在「AI 配置 → 知识问答 Agent → 可用工具」里按**只读 / 写**分组勾选，名单存 `ai_capability_settings.tools`（`app/ai/tool_settings.py`）：没勾的工具既不出现在请求里，也不会出现在系统提示词的检索方法里；全不勾就是纯对话、不查库。
 
 ### AI 调用耗时
 

@@ -33,14 +33,15 @@ def fake_turns(turns, captured):
     return fake
 
 
-def drive(sources, turns, question="rehash 是怎么实现的？", history=None, captured=None):
-    """跑完一轮 Agent，返回 (事件列表, 结果)。"""
+def drive(sources, turns, question="rehash 是怎么实现的？", history=None, captured=None,
+          tool_names=None):
+    """跑完一轮 Agent，返回 (事件列表, 结果)。tool_names=None 表示用全部工具。"""
     captured = captured if captured is not None else []
     turns = list(turns)
     with patch.object(knowledge_agent.llm, "chat_tools_stream", fake_turns(turns, captured)), \
             patch.object(knowledge_agent.llm, "load_active_prompt", return_value="你是知识问答助手"):
         gen = knowledge_agent.run(sources, history or [], question,
-                                  [("http://fake", "k", "m")])
+                                  [("http://fake", "k", "m")], tool_names=tool_names)
         events = []
         while True:
             try:

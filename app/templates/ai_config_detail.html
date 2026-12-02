@@ -126,6 +126,77 @@
   </div>
 </details>
 
+{# 可用工具：智能体能力才有；左侧按读 / 写分组勾选，右侧看已启用工具的说明 #}
+{% if tool_groups %}
+<details class="card aicap">
+  <summary>
+    <span class="aicap-sum-name">可用工具</span>
+    {% if enabled_tools %}
+    <span class="badge badge-mastered">已启用 {{ enabled_tools|length }} / {{ tool_total }}</span>
+    {% else %}
+    <span class="badge badge-mid">全部关闭 · 不检索知识库</span>
+    {% endif %}
+  </summary>
+  <div class="aicap-body">
+    <p class="muted">
+      这个智能体只能调用勾选的工具。只读工具只会查资料；写工具会改动数据，等接入后单独归到「写工具」组，按需开启。
+    </p>
+    <form method="post" action="/ai-config/{{ cap.key }}/tools">
+      <div class="tool-picker">
+        <aside class="tool-rail">
+          <div class="tool-rail-head">
+            <span>工具库</span>
+            <div class="tool-rail-actions">
+              <button type="button" class="btn small" id="tools-all">全选</button>
+              <button type="button" class="btn small" id="tools-none">清空</button>
+            </div>
+          </div>
+          {% for group in tool_groups %}
+          <div class="tool-group">
+            <div class="tool-group-head">
+              <span class="tool-dot {{ group.key }}"></span>{{ group.name }}
+              <span class="tool-count">{{ group.tools|length }}</span>
+            </div>
+            {% for t in group.tools %}
+            <label class="tool-item {% if t.name in enabled_tools %}on{% endif %}" data-tool="{{ t.name }}">
+              <input type="checkbox" name="tools" value="{{ t.name }}"
+                     {% if t.name in enabled_tools %}checked{% endif %}>
+              <span class="tool-item-name">{{ t.title }}</span>
+              <code class="tool-item-code">{{ t.name }}</code>
+            </label>
+            {% endfor %}
+            {% if not group.tools %}
+            <p class="tool-group-empty">暂无{{ group.name }}</p>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </aside>
+        <div class="tool-detail">
+          {% for group in tool_groups %}{% for t in group.tools %}
+          <article class="tool-card {% if t.name not in enabled_tools %}off{% endif %}" data-tool="{{ t.name }}">
+            <header class="tool-card-head">
+              <code class="tool-card-name">{{ t.name }}</code>
+              <span class="tool-card-title">{{ t.title }}</span>
+              <span class="tool-tag {{ group.key }}">{{ group.name }}</span>
+            </header>
+            <p class="tool-card-desc">{{ t.desc }}</p>
+            <p class="tool-card-params"><span>参数</span>{{ t.params }}</p>
+          </article>
+          {% endfor %}{% endfor %}
+          <p class="tool-empty" id="tool-empty" {% if enabled_tools %}hidden{% endif %}>
+            没勾选任何工具：这个智能体会直接按通用知识回答，不再检索知识库。
+          </p>
+        </div>
+      </div>
+      <div class="aicap-actions tools-actions">
+        <span class="muted" id="tool-summary">已启用 {{ enabled_tools|length }} / {{ tool_total }}</span>
+        <button class="btn primary small" type="submit">保存工具</button>
+      </div>
+    </form>
+  </div>
+</details>
+{% endif %}
+
 {# 提示词：按角色分组，每个角色一份激活；默认折叠，激活项高亮 #}
 <details class="card aicap">
   <summary>
@@ -443,6 +514,46 @@
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') modal.hidden = true;
   });
+})();
+
+// —— 可用工具：勾选状态、右侧说明、计数与全选/清空 ——
+(function () {
+  var picker = document.querySelector('.tool-picker');
+  if (!picker) return;
+  var items = picker.querySelectorAll('.tool-item');
+  var summary = document.getElementById('tool-summary');
+  var empty = document.getElementById('tool-empty');
+
+  function sync() {
+    var on = 0;
+    Array.prototype.forEach.call(items, function (item) {
+      var box = item.querySelector('input[type=checkbox]');
+      var card = picker.querySelector('.tool-card[data-tool="' + item.dataset.tool + '"]');
+      var checked = box.checked;
+      item.classList.toggle('on', checked);
+      if (card) card.classList.toggle('off', !checked);
+      if (checked) on++;
+    });
+    if (summary) summary.textContent = '已启用 ' + on + ' / ' + items.length;
+    if (empty) empty.hidden = on > 0;
+  }
+
+  picker.addEventListener('change', function (e) {
+    if (e.target.matches('input[type=checkbox]')) sync();
+  });
+
+  var allBtn = document.getElementById('tools-all');
+  var noneBtn = document.getElementById('tools-none');
+  function setAll(value) {
+    Array.prototype.forEach.call(items, function (item) {
+      item.querySelector('input[type=checkbox]').checked = value;
+    });
+    sync();
+  }
+  if (allBtn) allBtn.addEventListener('click', function () { setAll(true); });
+  if (noneBtn) noneBtn.addEventListener('click', function () { setAll(false); });
+
+  sync();
 })();
 </script>
 {% endblock %}

@@ -514,6 +514,109 @@ details.aicap { padding: 0; }
 .cfg-test-note.ok { color: var(--good); }
 .cfg-test-note.err { color: var(--bad); }
 
+/* 可用工具：左栏按读 / 写分组勾选，右侧只列已启用工具的说明 */
+.tool-picker {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.tool-rail {
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tool-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.tool-rail-actions { display: flex; gap: 4px; }
+.tool-rail-actions .btn { padding: 2px 8px; font-size: 12px; }
+.tool-group + .tool-group { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border); }
+.tool-group-head { display: flex; align-items: center; gap: 6px; padding: 2px; font-size: 12px; color: var(--muted); }
+.tool-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.tool-dot.read { background: var(--primary); }
+.tool-dot.write { background: var(--mid); }
+.tool-count {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border-radius: 999px;
+}
+.tool-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.tool-item:hover { border-color: var(--border); }
+.tool-item.on { color: var(--text); border-color: var(--primary); }
+.tool-item input[type="checkbox"] { flex: none; margin: 0; accent-color: var(--primary); }
+.tool-item-name { font-weight: 500; }
+.tool-item-code {
+  margin-left: auto;
+  font: 11px "Cascadia Code", Consolas, monospace;
+  color: var(--muted);
+}
+.tool-group-empty { margin: 4px 2px 0; font-size: 12px; color: var(--muted); }
+
+.tool-detail { display: flex; flex-direction: column; gap: 8px; }
+.tool-card {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.tool-card.off { display: none; }
+.tool-card-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tool-card-name {
+  padding: 1px 6px;
+  font: 12px "Cascadia Code", Consolas, monospace;
+  color: var(--text);
+  background: var(--bg);
+  border-radius: 6px;
+}
+.tool-card-title { font-size: 13px; font-weight: 600; }
+.tool-tag { margin-left: auto; padding: 1px 7px; font-size: 11px; border-radius: 999px; }
+.tool-tag.read { color: var(--primary); background: var(--primary-soft); }
+.tool-tag.write { color: var(--mid); background: var(--mid-soft); }
+.tool-card-desc { margin: 6px 0 0; font-size: 13px; line-height: 1.6; }
+.tool-card-params { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.tool-card-params span {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  color: var(--muted);
+  background: var(--bg);
+  border-radius: 4px;
+}
+.tool-empty {
+  margin: 0;
+  padding: 16px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+.tools-actions { justify-content: space-between; }
+
 /* 提示词：多份列表，激活项高亮 */
 .prompt-group { margin-top: 16px; }
 .prompt-group:first-of-type { margin-top: 8px; }
@@ -1433,3 +1536,9 @@ body.lightbox-open { overflow: hidden; }
 .agent-step-out { flex-basis: 100%; padding-left: 18px; opacity: .8; }
 .agent-step.bad .agent-step-tool,
 .agent-step.bad .agent-step-out { color: var(--bad); }
+
+/* 可用工具：窄屏时左栏堆到上面，勾选后下方看说明 */
+@media (max-width: 720px) {
+  .tool-picker { grid-template-columns: minmax(0, 1fr); }
+  .tool-rail-actions .btn { padding: 4px 10px; }
+}
