@@ -14,6 +14,8 @@ import gzip
 import ipaddress
 import re
 import socket
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,6 +27,16 @@ TIMEOUT = 20                      # 秒；抓网页比调模型要求低，超�
 MAX_BYTES = 3 * 1024 * 1024       # 抓取上限，超出只读前 3MB
 MAX_TEXT = 60000                  # 提取正文上限（字符），避免把整站塞给模型
 MIN_TEXT = 80                     # 少于这个长度认为没抓到正文
+
+# 礼貌抓取的自我约束：写库是本地个人工具，但目标站点是用户日常在用的，
+# 别因为反复点「解析」把人家当成爬虫。
+MIN_HOST_INTERVAL = 2.0           # 同一域名两次抓取的间隔下限（秒）
+CACHE_TTL = 600                   # 同一链接的抓取结果缓存时长（秒）
+CACHE_MAX = 16                    # 缓存条目上限
+
+_HOST_LOCK = threading.Lock()
+_HOST_LAST: dict[str, float] = {}
+_CACHE: dict[str, tuple[float, str]] = {}
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -301,9 +313,48 @@ def _fetch(url: str) -> str:
     return _decode(body, charset)
 
 
+def _throttle(host: str) -> None:
+    """同一域名两次抓取至少间隔 MIN_HOST_INTERVAL，避免连点造成的请求突发。"""
+    with _HOST_LOCK:
+        now_mono = time.monotonic()
+        last = _HOST_LAST.get(host)
+        wait = 0.0
+        if last is not None:
+            wait = MIN_HOST_INTERVAL - (now_mono - last)
+        if wait > 0:
+            time.sleep(min(wait, MIN_HOST_INTERVAL))
+        _HOST_LAST[host] = time.monotonic()
+
+
+def _cache_get(url: str) -> str | None:
+    hit = _CACHE.get(url)
+    if hit is None:
+        return None
+    stamp, text = hit
+    if time.monotonic() - stamp > CACHE_TTL:
+        _CACHE.pop(url, None)
+        return None
+    return text
+
+
+def _cache_put(url: str, text: str) -> None:
+    if len(_CACHE) >= CACHE_MAX:
+        oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
+        _CACHE.pop(oldest, None)
+    _CACHE[url] = (time.monotonic(), text)
+
+
 def fetch_url_text(url: str) -> str:
-    """抓取链接并返回「标题 + 正文」纯文本；抓不到正文抛 AIError。"""
+    """抓取链接并返回「标题 + 正文」纯文本；抓不到正文抛 AIError。
+
+    同一链接在 CACHE_TTL 内重复解析直接用上次结果（重新点「解析」不会
+    再去打扰对方站点一次）。
+    """
     normalized = _check_url(url)
+    cached = _cache_get(normalized)
+    if cached is not None:
+        return cached
+    _throttle(urllib.parse.urlsplit(normalized).hostname or "")
     html = _fetch(normalized)
     title, text = extract_content(html)
     if len(text) < MIN_TEXT:
@@ -312,4 +363,6 @@ def fetch_url_text(url: str) -> str:
     header = f"来源链接：{normalized}"
     if title:
         header += f"\n标题：{title}"
-    return f"{header}\n\n{text}"
+    result = f"{header}\n\n{text}"
+    _cache_put(normalized, result)
+    return result

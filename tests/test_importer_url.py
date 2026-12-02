@@ -1,6 +1,8 @@
+import time
 import unittest
 from unittest.mock import patch
 
+from app.ai import importer_url
 from app.ai.importer_url import _check_url, extract_content, fetch_url_text
 from app.ai.llm import AIError
 
@@ -86,6 +88,10 @@ class UrlGuardTest(unittest.TestCase):
 
 
 class FetchUrlTextTest(unittest.TestCase):
+    def setUp(self):
+        importer_url._CACHE.clear()
+        importer_url._HOST_LAST.clear()
+
     def test_returns_header_and_body(self):
         with patch("app.ai.importer_url._fetch", return_value=PAGE_WITH_KNOWN):
             text = fetch_url_text("https://www.nowcoder.com/feed/main/detail/35c1")
@@ -97,6 +103,30 @@ class FetchUrlTextTest(unittest.TestCase):
         with patch("app.ai.importer_url._fetch", return_value=PAGE_EMPTY):
             with self.assertRaises(AIError):
                 fetch_url_text("https://example.com/login")
+
+    def test_same_link_reuses_cache(self):
+        with patch("app.ai.importer_url._fetch", return_value=PAGE_WITH_KNOWN) as fetch:
+            first = fetch_url_text("https://www.nowcoder.com/feed/main/detail/35c1")
+            second = fetch_url_text("https://www.nowcoder.com/feed/main/detail/35c1")
+        self.assertEqual(first, second)
+        self.assertEqual(fetch.call_count, 1)   # 重复点解析不再打扰对方站点
+
+    def test_failed_fetch_is_not_cached(self):
+        with patch.object(importer_url, "MIN_HOST_INTERVAL", 0.0), \
+             patch("app.ai.importer_url._fetch", return_value=PAGE_EMPTY) as fetch:
+            for _ in range(2):
+                with self.assertRaises(AIError):
+                    fetch_url_text("https://example.com/login")
+        self.assertEqual(fetch.call_count, 2)
+
+    def test_same_host_is_throttled(self):
+        with patch.object(importer_url, "MIN_HOST_INTERVAL", 0.05), \
+             patch("app.ai.importer_url._fetch", return_value=PAGE_WITH_KNOWN):
+            fetch_url_text("https://example.com/a")
+            start = time.monotonic()
+            fetch_url_text("https://example.com/b")
+            elapsed = time.monotonic() - start
+        self.assertGreaterEqual(elapsed, 0.04)
 
 
 if __name__ == "__main__":

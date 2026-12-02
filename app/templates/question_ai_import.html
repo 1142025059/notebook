@@ -25,7 +25,7 @@
   </label>
   <label>面经链接（可选，三项至少提供一项）
     <input type="url" name="url" value="{{ url }}" placeholder="https://www.nowcoder.com/feed/main/detail/...">
-    <span class="muted">支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端会抓取正文后拆题；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。</span>
+    <span class="muted">支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端会抓取正文后拆题；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。同一链接 10 分钟内重复解析会复用上次抓到的正文，不会重复请求对方站点。</span>
   </label>
   <label>待整理文本（与链接、图片至少提供一项）
     <textarea name="text" rows="10"
