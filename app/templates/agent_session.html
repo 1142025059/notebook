@@ -90,7 +90,7 @@
   </div>
 </section>
 <p class="muted chat-footnote">
-  每轮最多 {{ max_steps }} 次检索：模型先判断要不要查，再决定 grep 还是 read。
+  每条提问最多 {{ max_steps }} 轮检索，模型可以浏览目录、搜索内容和按行阅读。
   出处格式为「来源·路径:行号」，可回知识库核对。
   模型与提示词在 <a href="/ai-config/knowledge_agent">AI 配置</a> 页调整（需要支持工具调用的模型）。
 </p>

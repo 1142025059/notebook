@@ -1,10 +1,11 @@
-"""知识问答 Agent 的只读工具层：在「知识库」里 grep、read。
+"""知识问答 Agent 的只读工具层：浏览目录、搜索内容、按行阅读。
 
 知识库有三类来源，取数方式不同：
 - 网页 / PDF：解析好的纯文本存在 `knowledge_sources.content` 里，直接搜文本；
 - 文件夹：只登记了本地路径，内容没有预先读取，搜的时候现场扫盘。
 
-工具统一成两个，都按「来源 + 路径」寻址：
+工具按「来源 + 路径」寻址：
+- `list_files(source, path)`：列出文件夹来源下的一层目录和文件。
 - `grep(pattern, source, glob, mode)`：files 模式只回「文件 + 命中次数」
   （先判断该读哪几个），content 模式回具体行；`source` 留空表示全库搜。
 - `read(source, path, start, end)`：文本来源按内容行读，文件夹来源按文件读。
@@ -12,7 +13,7 @@
 几条硬约束：
 - 文件夹路径先 resolve 再校验落在该来源目录内，越界一律拒绝；
 - 输出必有上限，超了明确告知「已截断」，让模型自己缩小范围；
-- 只用标准库，不依赖 ripgrep（这台机器上没有）。
+- 只用标准库。
 """
 
 import fnmatch
@@ -31,14 +32,16 @@ TEXT_EXTS = {
     ".kt", ".rs", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".sh",
     ".ps1", ".bat", ".sql", ".html", ".css", ".scss", ".vue", ".md",
     ".txt", ".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf",
-    ".xml", ".gradle", ".properties", ".proto", ".tf", ".env",
+    ".xml", ".gradle", ".properties", ".proto", ".tf", ".env", ".tcl", ".in",
 }
+TEXT_NAMES = {"makefile", "gnumakefile", "dockerfile", "cmakelists.txt"}
 
 TEXT_TYPES = ("pdf", "url")      # 内容已落库的来源
 FOLDER_TYPE = "folder"           # 内容按路径现场读的来源
 
 MAX_CONTENT_HITS = 80            # content 模式最多返回的命中行
 MAX_FILE_HITS = 60               # files 模式最多返回的文件数
+MAX_LIST_ENTRIES = 80
 PER_SOURCE_HITS = 24             # 单个来源最多贡献的命中，避免一个来源淹没其它
 MAX_SCAN_FILES = 6000            # 单次搜索最多扫描的文件数
 MAX_SCAN_BYTES = 64 * 1024 * 1024
@@ -80,7 +83,7 @@ def resolve_source(sources: list, needle: str):
 def source_brief(src) -> str:
     kind = "文件夹" if src["source_type"] == FOLDER_TYPE else src["source_type"].upper()
     target = src["uri"] if src["source_type"] == FOLDER_TYPE else f"{len(src['content'] or '')} 字"
-    return f"[{kind}] {src['name']} → {target}"
+    return f"[{kind}] {src['name']}（id={src['id']}）→ {target}"
 
 
 # ---------- 路径安全 ----------
@@ -142,60 +145,90 @@ def _match_glob(rel: str, name: str, pattern: str) -> bool:
     return fnmatch.fnmatch(name.lower(), pattern.lower())
 
 
+def _is_searchable(path: Path) -> bool:
+    return (path.suffix.lower() in TEXT_EXTS or path.name.lower() in TEXT_NAMES)
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+
+
 def _iter_files(root: Path, glob: str):
     """按「根目录优先、同层按名字排序」遍历文本文件。"""
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in FOLDER_SKIP_DIRS)
+        directory = Path(dirpath)
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in FOLDER_SKIP_DIRS
+                             and not _is_link(directory / d))
         for fn in sorted(filenames):
-            path = Path(dirpath) / fn
-            if path.suffix.lower() not in TEXT_EXTS:
-                continue
-            try:
-                rel = path.relative_to(root).as_posix()
-            except ValueError:
-                rel = path.as_posix()
-            if not _match_glob(rel, fn, glob):
-                continue
-            yield path, rel
+            path = directory / fn
+            rel = path.relative_to(root).as_posix()
+            if _is_searchable(path) and _match_glob(rel, fn, glob) and not path.is_symlink():
+                yield path, rel
 
 
-def _grep_folder(src, rx, rx_bytes, glob: str, mode: str, budget: dict) -> list[str]:
+def list_files(sources: list, source: str, path: str = "") -> dict:
+    src = resolve_source(sources, source)
+    if src is None or src["source_type"] != FOLDER_TYPE:
+        raise ToolError("list_files 必须指定文件夹来源")
+    root = Path(src["uri"]).resolve()
+    target = safe_path(root, path or ".")
+    if not target.is_dir():
+        raise ToolError(f"目录不存在：{src['name']}/{path}")
+    try:
+        entries = []
+        for entry in target.iterdir():
+            if _is_link(entry):
+                continue
+            if entry.is_dir():
+                if entry.name.lower() not in FOLDER_SKIP_DIRS:
+                    entries.append((True, entry.name))
+            elif entry.is_file():
+                entries.append((False, entry.name))
+    except OSError as exc:
+        raise ToolError(f"无法列出目录：{path or '.'}") from exc
+    entries.sort(key=lambda entry: (not entry[0], entry[1].casefold(), entry[1]))
+    folder = target.relative_to(root).as_posix()
+    truncated = len(entries) > MAX_LIST_ENTRIES
+    head = f"{src['name']}/{folder}（{len(entries)} 项）"
+    if truncated:
+        head += "（只显示部分条目，可指定子目录或用 grep 限定路径）"
+    lines = [name + ("/" if is_dir else "") for is_dir, name in entries[:MAX_LIST_ENTRIES]]
+    return {"ok": True, "truncated": truncated, "text": "\n".join([head, *lines])}
+
+
+def _grep_folder(src, rx, glob: str, mode: str, budget: dict, limit: int) -> list[str]:
     root = Path(src["uri"])
     if not root.is_dir():
         return [f"{src['name']} · 目录不存在或已被移动：{root}"]
     hits: list[str] = []
-    scanned = 0
+    literal = rx.pattern.encode("ascii") if rx.pattern.isascii() and rx.pattern.isalnum() else None
     for path, rel in _iter_files(root, glob):
-        if budget["files"] <= 0 or budget["bytes"] <= 0 or len(hits) >= PER_SOURCE_HITS:
+        if budget["files"] <= 0 or budget["bytes"] <= 0:
             budget["truncated"] = True
             break
+        budget["files"] -= 1
         data = _read_bytes(path)
         if data is None:
             continue
-        budget["files"] -= 1
         budget["bytes"] -= len(data)
-        scanned += 1
+        if len(data) == MAX_FILE_BYTES:
+            budget["truncated"] = True
+        if literal is not None and literal not in data:
+            continue
         prefix = f"{src['name']}/{rel}"
-        if rx_bytes is not None:
-            if not rx_bytes.search(data):
-                continue
-            if mode == "files":
-                count = sum(1 for _ in rx_bytes.finditer(data))
+        lines = _decode(data).splitlines()
+        if mode == "files":
+            count = sum(1 for line in lines for _ in rx.finditer(line))
+            if count:
                 hits.append(f"{prefix} ({count} 处)")
-                continue
-            text = _decode(data)
         else:
-            text = _decode(data)
-            if not rx.search(text):
-                continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            if not rx.search(line):
-                continue
-            hits.append(f"{prefix}:{lineno}: {line.strip()[:300]}")
-            if len(hits) >= PER_SOURCE_HITS:
-                break
-    if not hits and scanned:
-        return []
+            for lineno, line in enumerate(lines, 1):
+                if rx.search(line):
+                    hits.append(f"{prefix}:{lineno}: {line.strip()[:300]}")
+                    if len(hits) > limit:
+                        break
+        if len(hits) > limit:
+            break
     return hits
 
 
@@ -210,13 +243,7 @@ def grep(sources: list, pattern: str, source: str = "", glob: str = "",
         rx = re.compile(pattern)
     except re.error as exc:
         raise ToolError(f"正则表达式无效：{pattern}（{exc}）")
-    # ASCII 模式先在原始字节上预筛，命中的文件才解码
-    rx_bytes = None
-    if pattern.isascii():
-        try:
-            rx_bytes = re.compile(pattern.encode("ascii"))
-        except re.error:
-            rx_bytes = None
+    glob = (glob or "").replace("\\", "/")
     mode = (mode or "files").strip().lower()
     if mode not in ("files", "content"):
         mode = "files"
@@ -236,23 +263,24 @@ def grep(sources: list, pattern: str, source: str = "", glob: str = "",
             break
         room = min(PER_SOURCE_HITS, overall - len(hits))
         if src["source_type"] in TEXT_TYPES:
-            got = _grep_text(src, rx, room)
+            got = _grep_text(src, rx, room + 1)
         else:
-            got = _grep_folder(src, rx, rx_bytes, glob, mode, budget)
+            got = _grep_folder(src, rx, glob, mode, budget, room)
+        if len(got) > room:
+            budget["truncated"] = True
         if got:
             used_sources += 1
-            hits.extend(got)
+            hits.extend(got[:room])
 
     if not hits:
         scope = f"（限定来源：{one['name']}）" if one else ""
-        return {"ok": True, "hit_count": 0, "truncated": False,
-                "text": f"没有命中：/{pattern}/{scope}"
-                        + (f" glob={glob}" if glob else "")}
-    head = f"命中 {len(hits)} 条，涉及 {used_sources} 个来源"
-    if budget["truncated"] or len(hits) >= overall:
-        head += "（结果已截断，请缩小范围：加 glob、指定 source 或换更精确的模式）"
-    return {"ok": True, "hit_count": len(hits), "truncated": True,
-            "text": head + "\n" + "\n".join(hits)}
+        head = f"本次扫描没有命中：/{pattern}/{scope}" + (f" glob={glob}" if glob else "")
+    else:
+        head = f"命中 {len(hits)} 条，涉及 {used_sources} 个来源"
+    if budget["truncated"]:
+        head += "（扫描或结果受限，请缩小范围：加 glob、指定 source 或换更精确的模式）"
+    return {"ok": True, "hit_count": len(hits), "truncated": budget["truncated"],
+            "text": "\n".join([head, *hits])}
 
 
 # ---------- read ----------
@@ -266,7 +294,7 @@ def read(sources: list, source: str, path: str = "", start: int = 1,
         text = src["content"] or ""
         head_name = f"{src['name']}（{src['source_type']}，已解析全文）"
     else:
-        root = Path(src["uri"])
+        root = Path(src["uri"]).resolve()
         if not root.is_dir():
             raise ToolError(f"来源目录不存在或已被移动：{root}")
         if not (path or "").strip():
@@ -311,22 +339,37 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "list_files",
+            "description": "列出文件夹来源的一层目录和文件名。还不知道源码布局或想找测试、配置时使用。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string", "description": "文件夹来源名称或 id"},
+                    "path": {"type": "string", "description": "相对目录路径，留空列出根目录"},
+                },
+                "required": ["source"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "grep",
             "description": (
-                "在知识库里按正则搜索。files 模式只返回命中的文件名和次数（用来判断该读哪几个），"
-                "content 模式返回命中的具体行和行号（用来定位）。source 留空表示搜全部来源。"
+                "在知识库里逐行搜索正则。已知函数名、宏名或报错时，用 content 直接拿命中行和行号；"
+                "关键词较宽时，用 files 找候选文件。source 留空表示搜全部来源。"
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string",
-                                "description": "正则表达式，例如 dictRehash|rehash_step"},
+                                "description": "单行正则表达式，例如 ^int dictRehash\\("},
                     "source": {"type": "string",
                                "description": "可选，限定某个来源（名称或 id）；留空搜全部"},
                     "glob": {"type": "string",
                              "description": "可选，只在这些文件里搜（仅文件夹来源），如 *.c 或 src/*"},
                     "mode": {"type": "string", "enum": ["files", "content"],
-                             "description": "files=只列文件（默认，先用它），content=列出命中行"},
+                             "description": "files=列出文件（默认），content=列出命中行"},
                 },
                 "required": ["pattern"],
             },
@@ -338,7 +381,7 @@ TOOLS = [
             "name": "read",
             "description": (
                 "读取来源里的指定行范围，返回带行号的内容。网页/PDF 来源直接读解析文本；"
-                "文件夹来源必须给 path（先用 grep 拿到路径）。一次默认 120 行。"
+                "文件夹来源必须给 path。阅读函数、调用点或测试时，用 start/end 指定附近行范围。"
             ),
             "parameters": {
                 "type": "object",
@@ -363,6 +406,8 @@ def run_tool(sources: list, name: str, args: dict) -> dict:
     args = args or {}
     if not sources:
         raise ToolError("知识库里还没有任何来源，无法检索")
+    if name == "list_files":
+        return list_files(sources, str(args.get("source") or ""), path=str(args.get("path") or ""))
     if name == "grep":
         return grep(sources, str(args.get("pattern") or ""),
                     source=str(args.get("source") or ""),

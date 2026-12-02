@@ -7,7 +7,7 @@
       ↓ 模型先判断：这题需要查资料吗？
       不需要 ──────────────────────────────► 直接回答
       需要 ↓
-    grep（先 files 定性、再 content 定位）/ read（精读片段）
+    list_files（看结构）/ grep（找符号与调用点）/ read（精读片段）
       ↓ 结果截断后回灌，不够就再查一轮（最多 MAX_STEPS 轮）
     带出处（来源 + 路径:行号）的回答
 
@@ -40,6 +40,17 @@ def build_system_prompt(sources: list) -> str:
     lines = [prompt, "", "## 当前知识库", ""]
     if sources:
         lines.extend("- " + source_brief(src) for src in sources)
+        if any(src["source_type"] == "folder" for src in sources):
+            lines.extend([
+                "", "## 源码检索方法", "",
+                "用户指定仓库、源码目录，或追问该仓库的实现分支时，先读取该来源的代码再回答。"
+                "用 source 限定来源，名称重复时用 id。",
+                "已知命令名、函数或宏时，直接用 grep 的 content 模式定位。"
+                "布局不熟时先用 list_files，关键词太宽时再用 files 模式。",
+                "用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。"
+                "涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。",
+                "搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。",
+            ])
     else:
         lines.append("（知识库现在是空的：任何问题都不必检索，直接按通用知识回答并说明依据）")
     lines.append("")
@@ -93,7 +104,7 @@ def _brief_args(name: str, args: dict) -> str:
         if args.get("mode") == "content":
             bits.append("(content)")
         return " ".join(b for b in bits if b)
-    if name == "read":
+    if name in ("read", "list_files"):
         span = ""
         if args.get("start") or args.get("end"):
             span = f" 行 {args.get('start') or 1}-{args.get('end') or '…'}"
@@ -202,7 +213,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
             if error_text:
                 text, ok = error_text, False
             elif name not in TOOL_NAMES:
-                text, ok = f"未知工具：{name}（可用：grep、read）", False
+                text, ok = f"未知工具：{name}（可用：{'、'.join(sorted(TOOL_NAMES))}）", False
             else:
                 key = f"{name}:{json.dumps(args, ensure_ascii=False, sort_keys=True)}"
                 if key in seen_calls:
