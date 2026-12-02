@@ -179,6 +179,8 @@ class GalleryRouteTest(GalleryTestBase):
 
         r = self.client.get(f"/gallery/images/{image_id}")
         self.assertEqual(r.status_code, 200)
+        self.assertIn("data-lightbox", r.text)
+        self.assertIn("image-lightbox", r.text)
         r = self.client.get(f"/gallery/images/{image_id}/thumb")
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.headers["content-type"], "image/webp")
@@ -187,6 +189,7 @@ class GalleryRouteTest(GalleryTestBase):
         self.assertEqual(r.headers["content-type"], "image/png")
         r = self.client.get(f"/gallery/categories/{self.category_id}")
         self.assertIn(f"/gallery/images/{image_id}/thumb", r.text)
+        self.assertIn("data-lightbox", r.text)
 
         r = self.client.post(f"/gallery/images/{image_id}/delete",
                              follow_redirects=False)

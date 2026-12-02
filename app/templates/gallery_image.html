@@ -36,6 +36,11 @@
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
 <div class="card gallery-detail">
-  <img src="/gallery/images/{{ image.id }}/file" alt="{{ image.original_name }}">
+  <img src="/gallery/images/{{ image.id }}/file" alt="{{ image.original_name }}"
+       class="gallery-open" data-lightbox data-title="{{ image.original_name }}"
+       title="点击放大">
+  <p class="gallery-open-hint muted">点击图片进入预览，可滚轮缩放、拖动查看。</p>
 </div>
+
+{% include "_image_lightbox.html" %}
 {% endblock %}

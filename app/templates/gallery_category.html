@@ -45,7 +45,12 @@
 
 <div class="gallery-grid">
   {% for img in images %}
-  <a class="gallery-thumb" href="/gallery/images/{{ img.id }}">
+  <a class="gallery-thumb" href="/gallery/images/{{ img.id }}"
+     data-lightbox
+     data-full="/gallery/images/{{ img.id }}/file"
+     data-title="{{ img.original_name }}"
+     data-detail="/gallery/images/{{ img.id }}"
+     title="点击预览">
     <img src="/gallery/images/{{ img.id }}/thumb" alt="{{ img.original_name }}" loading="lazy">
     <span class="gallery-thumb-name">{{ img.original_name }}</span>
   </a>
@@ -55,4 +60,6 @@
   </div>
   {% endfor %}
 </div>
+
+{% include "_image_lightbox.html" %}
 {% endblock %}
