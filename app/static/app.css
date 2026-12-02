@@ -895,7 +895,46 @@ details.aicap { padding: 0; }
 .ctx-ring.warn { background: conic-gradient(var(--mid) var(--p, 0%), var(--border) 0); }
 .ctx-ring.bad { background: conic-gradient(var(--bad) var(--p, 0%), var(--border) 0); }
 
-/* 完整上下文调试页：每条消息一个可折叠块 */
+/* 完整上下文调试页：先按「用户提问」分轮折叠，轮内每条消息再各自可折叠。
+   工具调用链往往几十条，不折叠时很难看出到底问了几个问题、每轮查了多少次。 */
+.ctx-turn-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ctx-turn-toolbar .muted { margin-right: auto; font-size: 12.5px; }
+.ctx-turn-list { display: flex; flex-direction: column; gap: 10px; }
+.ctx-turn {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.ctx-turn > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+.ctx-turn-no {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--primary);
+}
+.ctx-turn-q {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ctx-turn-meta { flex: none; font-size: 12.5px; }
+.ctx-turn-system > summary .ctx-turn-q { color: var(--muted); }
+.ctx-turn-draft { border-color: var(--ai); }
+.badge-draft { background: var(--ai-soft); color: var(--ai); }
+.ctx-turn[open] > .ctx-msg-list { margin-top: 10px; }
 .ctx-msg-list { display: flex; flex-direction: column; gap: 8px; }
 .ctx-msg {
   padding: 8px 12px;
@@ -904,6 +943,15 @@ details.aicap { padding: 0; }
   background: var(--surface);
 }
 .ctx-msg summary { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.ctx-msg-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px/1.6 "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
+  color: var(--ai);
+}
 .ctx-msg-body {
   margin: 8px 0 0;
   padding: 10px 12px;

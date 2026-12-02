@@ -439,3 +439,17 @@ window.nbFolderPicker = function (openBtn, inputEl) {
     if (e.key === 'Escape') modal.hidden = true;
   });
 };
+
+// ---------- 完整上下文调试页：按轮展开 / 收起 ----------
+// 工具调用链一长，逐条点开很累，这里给「展开全部 / 收起全部」两个按钮：
+// 展开时连轮内的每条消息一起打开，收起时连轮带消息一起合上。
+(function () {
+  var list = document.querySelector('[data-ctx-turns]');
+  if (!list) return;
+  document.querySelectorAll('[data-ctx-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var open = btn.getAttribute('data-ctx-toggle') === 'open';
+      list.querySelectorAll('details').forEach(function (d) { d.open = open; });
+    });
+  });
+})();

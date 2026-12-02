@@ -37,14 +37,42 @@
 {% endif %}
 
 <section class="card">
-  <div class="ctx-msg-list">
-    {% for m in messages %}
-    <details class="ctx-msg">
+  <div class="ctx-turn-toolbar">
+    <span class="muted">
+      共 {{ turn_count }} 轮提问，按轮折叠——点开一轮才显示其中的回复与工具调用。
+    </span>
+    <button class="btn small ghost" type="button" data-ctx-toggle="open">展开全部</button>
+    <button class="btn small ghost" type="button" data-ctx-toggle="close">收起全部</button>
+  </div>
+
+  <div class="ctx-turn-list" data-ctx-turns>
+    {% for t in turns %}
+    <details class="ctx-turn {% if t.kind == 'system' %}ctx-turn-system{% else %}ctx-turn-user{% endif %}{% if t.draft %} ctx-turn-draft{% endif %}">
       <summary>
-        <span class="badge">{{ m.role }}</span>
-        <span class="muted">{{ m.content|length }} 字符{% if draft and loop.last %} · 待发送草稿{% endif %}</span>
+        {% if t.kind == 'system' %}
+        <span class="badge">system</span>
+        <span class="ctx-turn-q">提示词{% if has_resume %} + 简历全文{% endif %}</span>
+        {% else %}
+        <span class="ctx-turn-no">第 {{ t.no }} 轮</span>
+        {% if t.draft %}<span class="badge badge-draft">待发送</span>{% endif %}
+        <span class="ctx-turn-q">{{ t.question }}</span>
+        {% endif %}
+        <span class="ctx-turn-meta muted">
+          {{ t.count }} 条{% if t.tools %} · {{ t.tools }} 次工具调用{% endif %} · {{ t.chars_label }} 字符
+        </span>
       </summary>
-      <pre class="ctx-msg-body">{{ m.display if m.display is defined else m.content }}</pre>
+      <div class="ctx-msg-list">
+        {% for m in t.messages %}
+        <details class="ctx-msg">
+          <summary>
+            <span class="badge">{{ m.role }}</span>
+            {% if m.label %}<span class="ctx-msg-label">{{ m.label }}</span>{% endif %}
+            <span class="muted">{% if m.content %}{{ m.content|length }} 字符{% else %}无正文{% endif %}{% if m.is_draft %} · 待发送草稿{% endif %}</span>
+          </summary>
+          <pre class="ctx-msg-body">{{ m.display if m.display is defined else m.content }}</pre>
+        </details>
+        {% endfor %}
+      </div>
     </details>
     {% endfor %}
   </div>

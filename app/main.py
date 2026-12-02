@@ -2542,6 +2542,63 @@ async def _context_draft(request: Request) -> str:
     return clean_empty_headings((form.get("draft") or "").strip())[:MAX_USER_CHARS]
 
 
+def _context_one_line(text: str, limit: int = 70) -> str:
+    """取消息的第一行当标题：去掉 markdown 前缀，过长截断。"""
+    for line in (text or "").splitlines():
+        line = line.strip().lstrip("#>*-+ \t").strip()
+        if line:
+            return line if len(line) <= limit else line[:limit] + "…"
+    return "（空消息）"
+
+
+def _context_turns(messages: list[dict], draft: str = "") -> list[dict]:
+    """把按发送顺序排列的 messages 按「用户提问」切成若干轮，供调试页折叠。
+
+    - 首个 user 之前的内容（system 提示词）单独成一组，标成「提示词」；
+    - 每个 user 消息开启新一轮，带上它之后的所有 assistant / tool；
+    - 末尾的草稿（role=user）自成一组，标「待发送」；
+    - tool 消息从对应 assistant 的 tool_calls 里反查「工具名 + 参数摘要」，
+      这样轮次展开前也能大致看出这轮查了什么，轮次摘要里还能直接数出调了几次。
+    """
+    labels: dict[str, str] = {}
+    for m in messages:
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            name = fn.get("name") or ""
+            brief = brief_args_json(name, fn.get("arguments") or "")
+            labels[call.get("id") or ""] = f"{name} {brief}".strip()
+
+    turns: list[dict] = []
+    for i, m in enumerate(messages):
+        role = m.get("role") or "user"
+        is_draft = bool(draft) and i == len(messages) - 1 and role == "user"
+        if not turns or role == "user":
+            turns.append({
+                "kind": "user" if role == "user" else "system",
+                "no": 0, "question": "", "draft": is_draft,
+                "messages": [], "chars": 0, "tools": 0,
+            })
+        turn = turns[-1]
+        text = m.get("content") or ""
+        turn["messages"].append(dict(
+            m, label=labels.get(m.get("tool_call_id") or "", ""), is_draft=is_draft))
+        turn["chars"] += len(text)
+        if role == "tool":
+            turn["tools"] += 1
+        if role == "user" and not turn["question"]:
+            turn["question"] = _context_one_line(text)
+
+    no = 0
+    for turn in turns:
+        if turn["kind"] == "user":
+            no += 1
+            turn["no"] = no
+        turn["count"] = len(turn["messages"])
+        turn["chars_label"] = (f"{turn['chars'] / 1000:.1f}k" if turn["chars"] >= 1000
+                               else str(turn["chars"]))
+    return turns
+
+
 def _render_chat_context(request: Request, *, capability: str, chat_title: str,
                          chat_url: str, messages: list[dict], history_count: int,
                          draft: str, usage: dict | None, has_resume: bool,
@@ -2555,11 +2612,13 @@ def _render_chat_context(request: Request, *, capability: str, chat_title: str,
     ]
     kept = max(0, len(messages) - 1)   # 减去 system，剩下的是实际保留的历史 + 草稿
     expected = history_count + (1 if draft else 0)
+    turns = _context_turns(messages, draft)
     return page(
         request, "chat_context.html",
         capability=capability, cap=get_capability(capability),
         model=complete[0]["model"] if complete else "（未配置）",
         chat_title=chat_title, chat_url=chat_url, messages=messages,
+        turns=turns, turn_count=sum(1 for t in turns if t["kind"] == "user"),
         context_window=get_context_window(capability), usage=usage,
         draft=draft, has_resume=has_resume, note=note,
         total_chars=sum(len(m["content"]) for m in messages),
@@ -2731,8 +2790,15 @@ def load_agent_sources(conn) -> list[dict]:
 
 
 def get_agent_history(conn, session_id: int) -> list:
+    """会话的完整 transcript（user / assistant / tool）。
+
+    tool_calls 与 tool_call_id 必须一起查出来：重放历史时 assistant(tool_calls)
+    与 tool 消息要成对，缺了就只能发一条 tool_call_id 为空的工具消息；
+    「查看上下文」页也靠它给工具结果标上工具名。
+    """
     return conn.execute(
-        "SELECT id, role, content, step_count, prompt_tokens, completion_tokens, created_at "
+        "SELECT id, role, content, tool_calls, tool_call_id, "
+        "step_count, prompt_tokens, completion_tokens, created_at "
         "FROM agent_messages WHERE session_id = ? ORDER BY id",
         (session_id,),
     ).fetchall()
