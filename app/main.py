@@ -2903,8 +2903,8 @@ def agent_delete(session_id: int):
 
 # ---------- 知识库 ----------
 
-def k_url(base: str, stype: str = "", q: str = "", extra: dict | None = None) -> str:
-    params = dict(extra or {})
+def k_url(base: str, stype: str = "", q: str = "") -> str:
+    params = {}
     if stype:
         params["stype"] = stype
     if q:
@@ -2978,17 +2978,20 @@ def knowledge_home(request: Request):
             ORDER BY m.sort_order, m.id
             """
         ).fetchall()
+        # 标题的份数只算「挂在某个分类下」的来源：首页网格就是按分类数的，
+        # 若把未关联分类的来源也算进来，标题会比所有方块之和多，看着像删了没生效。
+        # 未关联的来源仍可在「总览」里看到和处理。
         stats = conn.execute(
             "SELECT COUNT(*) AS total, "
-            "COALESCE(SUM(status = 'failed'), 0) AS failed, "
-            "COALESCE(SUM(module_id IS NULL), 0) AS unassigned FROM knowledge_sources"
+            "COALESCE(SUM(status = 'failed'), 0) AS failed FROM knowledge_sources "
+            "WHERE module_id IS NOT NULL"
         ).fetchone()
     return page(request, "knowledge_home.html", categories=categories, stats=stats)
 
 
 def render_knowledge_list(request: Request, category_id: int = 0,
-                          stype: str = "", q: str = "", unassigned: bool = False):
-    """知识列表：总览（跨分类）/ 未关联 / 单个分类，结构同题目列表。"""
+                          stype: str = "", q: str = ""):
+    """知识列表：总览（跨分类）或单个分类，结构同题目列表。"""
     if stype not in TYPE_LABELS:
         stype = ""
     q = q.strip()
@@ -3010,8 +3013,6 @@ def render_knowledge_list(request: Request, category_id: int = 0,
         if current is not None:
             sql += " AND k.module_id = ?"
             args.append(current["id"])
-        elif unassigned:
-            sql += " AND k.module_id IS NULL"
         if stype:
             sql += " AND k.source_type = ?"
             args.append(stype)
@@ -3020,14 +3021,8 @@ def render_knowledge_list(request: Request, category_id: int = 0,
             args += [f"%{q}%", f"%{q}%"]
         sql += " ORDER BY k.updated_at DESC, k.id DESC"
 
-        if current is not None:
-            cond = " WHERE module_id = ?"
-            and_cond = " AND module_id = ?"
-        elif unassigned:
-            cond = " WHERE module_id IS NULL"
-            and_cond = " AND module_id IS NULL"
-        else:
-            cond = and_cond = ""
+        cond = " WHERE module_id = ?" if current is not None else ""
+        and_cond = " AND module_id = ?" if current is not None else ""
         cat_args = (current["id"],) if current is not None else ()
         counts = {r[0]: r[1] for r in conn.execute(
             "SELECT source_type, COUNT(*) FROM knowledge_sources" + cond + " GROUP BY source_type",
@@ -3040,21 +3035,20 @@ def render_knowledge_list(request: Request, category_id: int = 0,
         sources = conn.execute(sql, args).fetchall()
 
     base = f"/knowledge/categories/{current['id']}" if current is not None else "/knowledge/overview"
-    extra = {"unassigned": 1} if unassigned else None
-    tab_urls = {key: k_url(base, key, q, extra) for key in TYPE_LABELS}
-    tab_urls[""] = k_url(base, "", q, extra)
+    tab_urls = {key: k_url(base, key, q) for key in TYPE_LABELS}
+    tab_urls[""] = k_url(base, "", q)
 
     return page(
         request, "knowledge_list.html",
         sources=sources, current=current, categories=categories,
         counts=counts, total=sum(counts.values()), failed=failed,
-        stype=stype, q=q, tab_urls=tab_urls, base=base, unassigned=unassigned,
+        stype=stype, q=q, tab_urls=tab_urls, base=base,
     )
 
 
 @app.get("/knowledge/overview")
-def knowledge_overview(request: Request, stype: str = "", q: str = "", unassigned: int = 0):
-    return render_knowledge_list(request, 0, stype, q, unassigned=bool(unassigned))
+def knowledge_overview(request: Request, stype: str = "", q: str = ""):
+    return render_knowledge_list(request, 0, stype, q)
 
 
 @app.get("/knowledge/categories/{category_id}")

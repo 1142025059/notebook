@@ -162,24 +162,27 @@ class AgentRouteTest(unittest.TestCase):
             self.assertIsNone(conn.execute("SELECT id FROM agent_sessions WHERE id = ?",
                                            (session_id,)).fetchone())
 
-    def test_home_counts_match_unassigned_sources(self):
-        """首页标题的总份数要能和方块对上：未关联分类的来源单独给一个入口。"""
+    def test_home_total_matches_category_cards(self):
+        """标题份数只算挂在分类下的来源，必须等于各分类方块之和。
+
+        setUp 里那条来源没有 module_id（添加时没选分类），旧的实现在标题里把它
+        算进去，结果「1 份知识」配四个「0 份」，看着像删除没生效。
+        """
         page = self.client.get("/knowledge")
-        self.assertIn("1 份知识", page.text)
-        self.assertIn("1 份未关联分类", page.text)
-        self.assertIn("未关联分类", page.text)
+        self.assertIn("0 份知识", page.text)
+        self.assertNotIn("未关联分类", page.text)
 
-        unassigned = self.client.get("/knowledge/overview?unassigned=1")
-        self.assertIn("redis", unassigned.text)
-        self.assertIn("未关联分类", unassigned.text)
-
-        # 分类页不包含未关联来源
         with db.db() as conn:
             cat_id = conn.execute(
                 "INSERT INTO modules (name, sort_order, created_at) VALUES ('Redis', 0, ?)",
                 (db.now(),)).lastrowid
-        cat_page = self.client.get(f"/knowledge/categories/{cat_id}")
-        self.assertNotIn("redis-unstable", cat_page.text)
+            conn.execute("UPDATE knowledge_sources SET module_id = ? WHERE id = 1", (cat_id,))
+
+        page = self.client.get("/knowledge")
+        self.assertIn("1 份知识", page.text)
+        self.assertIn("1 份</div>", page.text)
+        # 未关联的来源仍然能在总览里维护（不占首页方块）
+        self.assertIn("href=\"/knowledge/1\"", self.client.get("/knowledge/overview").text)
 
     def test_folder_source_records_path_only(self):
         """文件夹来源只登记地址：不读内容、不限字数，Agent 检索时才现场扫。"""
