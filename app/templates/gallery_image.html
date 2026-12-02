@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+
+{% block title %}{{ image.original_name }} · 图库 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/gallery">图库</a>
+  <span>/</span>
+  <a href="/gallery/groups/{{ image.group_key }}">{{ group_label }}</a>
+  <span>/</span>
+  <a href="/gallery/categories/{{ image.category_id }}">{{ image.category_name }}</a>
+  <span>/</span>
+  <span>{{ image.original_name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ image.original_name }}</h1>
+    <div class="summary-meta">
+      <span class="muted">{{ image.category_name }}</span>
+      <span class="muted">{{ image.width }} × {{ image.height }}</span>
+      <span class="muted">{{ image.size|filesize }}</span>
+      <span class="muted">{{ image.mime }}</span>
+      <span class="muted">上传 {{ image.created_at[:16] }}</span>
+    </div>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/gallery/categories/{{ image.category_id }}">返回分类</a>
+    <form method="post" action="/gallery/images/{{ image.id }}/delete"
+          onsubmit="return confirm('删除这张图片？原图和缩略图都会删除，不可恢复。')">
+      <button class="btn danger" type="submit">删除图片</button>
+    </form>
+  </div>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<div class="card gallery-detail">
+  <img src="/gallery/images/{{ image.id }}/file" alt="{{ image.original_name }}">
+</div>
+{% endblock %}

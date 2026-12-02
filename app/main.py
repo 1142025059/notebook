@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -44,6 +44,7 @@ from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
 from .api import router as api_router
+from . import gallery as gallery_service
 from .db import backup_to, db, init_db, now, ROOT
 from .imports import (BatchError, approve_batch, approve_item, clear_processed_batches,
                       count_pending_batches, delete_batch, delete_item,
@@ -2938,3 +2939,179 @@ def knowledge_delete(source_id: int):
     if item["source_type"] == "pdf":
         shutil.rmtree(source_dir(source_id), ignore_errors=True)
     return redirect("/knowledge")
+
+
+# ---------- 图库：场景 / 角色 / 物品 ----------
+
+@app.get("/gallery")
+def gallery_home(request: Request):
+    with db() as conn:
+        groups = gallery_service.load_groups(conn)
+    return page(request, "gallery_home.html", groups=groups)
+
+
+@app.get("/gallery/groups/{group_key}")
+def gallery_group_page(request: Request, group_key: str, name: str = ""):
+    label = gallery_service.GROUP_LABELS.get(group_key)
+    if label is None:
+        return redirect("/gallery")
+    with db() as conn:
+        categories = gallery_service.list_categories(conn, group_key)
+    return page(request, "gallery_group.html", group_key=group_key,
+                group_label=label, categories=categories, name=name,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/gallery/groups/{group_key}/categories")
+def gallery_category_create(group_key: str, name: str = Form("")):
+    if group_key not in gallery_service.GROUP_LABELS:
+        return redirect("/gallery")
+    try:
+        with db() as conn:
+            gallery_service.create_category(conn, group_key, name)
+    except gallery_service.GalleryError as exc:
+        return redirect(f"/gallery/groups/{group_key}?" + urlencode(
+            {"error": str(exc), "name": name.strip()}))
+    return redirect(f"/gallery/groups/{group_key}?" + urlencode({"note": "分类已创建"}))
+
+
+@app.get("/gallery/categories/{category_id}")
+def gallery_category_page(request: Request, category_id: int):
+    with db() as conn:
+        category = gallery_service.get_category(conn, category_id)
+        if category is None:
+            return redirect("/gallery")
+        images = gallery_service.list_images(conn, category_id)
+    return page(request, "gallery_category.html", category=category,
+                group_label=gallery_service.GROUP_LABELS.get(
+                    category["group_key"], category["group_key"]),
+                images=images,
+                max_files=gallery_service.MAX_FILES,
+                max_mb=gallery_service.MAX_IMAGE_BYTES // 1024 // 1024,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/gallery/categories/{category_id}/upload")
+async def gallery_upload(category_id: int, files: list[UploadFile] = File(...)):
+    with db() as conn:
+        category = gallery_service.get_category(conn, category_id)
+    if category is None:
+        return redirect("/gallery")
+    if len(files) > gallery_service.MAX_FILES:
+        return redirect(f"/gallery/categories/{category_id}?" + urlencode(
+            {"error": f"一次最多上传 {gallery_service.MAX_FILES} 张图片"}))
+    if not files:
+        return redirect(f"/gallery/categories/{category_id}?" + urlencode(
+            {"error": "请选择图片"}))
+
+    def _save(raw: bytes, original_name: str, ext: str) -> None:
+        with db() as conn:
+            gallery_service.save_image(conn, category_id, raw, original_name, ext)
+
+    saved = 0
+    errors: list[str] = []
+    for upload in files:
+        filename = Path(upload.filename or "").name
+        ext = Path(filename).suffix.lower()
+        if ext not in gallery_service.IMAGE_EXTS:
+            errors.append(f"{filename or '未命名图片'}：格式不支持")
+            await upload.close()
+            continue
+        raw = await upload.read(gallery_service.MAX_IMAGE_BYTES + 1)
+        await upload.close()
+        if len(raw) > gallery_service.MAX_IMAGE_BYTES:
+            errors.append(
+                f"{filename}：超过 {gallery_service.MAX_IMAGE_BYTES // 1024 // 1024}MB"
+            )
+            continue
+        try:
+            await run_in_threadpool(_save, raw, filename, ext)
+            saved += 1
+        except gallery_service.GalleryError as exc:
+            errors.append(f"{filename}：{exc}")
+        except Exception:
+            errors.append(f"{filename}：保存失败")
+
+    params: dict[str, str] = {}
+    if saved:
+        params["note"] = f"已上传 {saved} 张图片"
+    if errors:
+        params["error"] = "；".join(errors[:5]) + ("…" if len(errors) > 5 else "")
+    if not params:
+        params["error"] = "没有可上传的图片"
+    return redirect(f"/gallery/categories/{category_id}?" + urlencode(params))
+
+
+@app.post("/gallery/categories/{category_id}/delete")
+def gallery_category_delete(category_id: int):
+    with db() as conn:
+        category = gallery_service.get_category(conn, category_id)
+        if category is None:
+            return redirect("/gallery")
+        group_key = category["group_key"]
+        try:
+            gallery_service.delete_category(conn, category_id)
+        except gallery_service.GalleryError as exc:
+            return redirect(f"/gallery/categories/{category_id}?" + urlencode(
+                {"error": str(exc)}))
+    return redirect(f"/gallery/groups/{group_key}?" + urlencode({"note": "分类已删除"}))
+
+
+def _gallery_file(image_id: int, thumb: bool):
+    with db() as conn:
+        image = gallery_service.get_image(conn, image_id)
+    if image is None:
+        raise HTTPException(status_code=404, detail="图片不存在")
+    rel = image["thumb_path"] if thumb else image["file_path"]
+    path = gallery_service.resolve_file(rel)
+    media_type = image["mime"]
+    if thumb and image["thumb_path"]:
+        media_type = "image/webp"
+    if path is None and thumb:
+        path = gallery_service.resolve_file(image["file_path"])
+        media_type = image["mime"]
+    if path is None:
+        raise HTTPException(status_code=404, detail="图片文件不存在")
+    return FileResponse(path, media_type=media_type,
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/gallery/images/{image_id}/thumb")
+def gallery_image_thumb(image_id: int):
+    return _gallery_file(image_id, True)
+
+
+@app.get("/gallery/images/{image_id}/file")
+def gallery_image_file(image_id: int):
+    return _gallery_file(image_id, False)
+
+
+@app.get("/gallery/images/{image_id}")
+def gallery_image_page(request: Request, image_id: int):
+    with db() as conn:
+        image = gallery_service.get_image(conn, image_id)
+    if image is None:
+        return redirect("/gallery")
+    return page(request, "gallery_image.html", image=image,
+                group_label=gallery_service.GROUP_LABELS.get(
+                    image["group_key"], image["group_key"]),
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/gallery/images/{image_id}/delete")
+def gallery_image_delete(image_id: int):
+    with db() as conn:
+        image = gallery_service.get_image(conn, image_id)
+        if image is None:
+            return redirect("/gallery")
+        category_id = image["category_id"]
+        try:
+            gallery_service.delete_image(conn, image_id)
+        except gallery_service.GalleryError as exc:
+            return redirect(f"/gallery/images/{image_id}?" + urlencode(
+                {"error": str(exc)}))
+    return redirect(f"/gallery/categories/{category_id}?" + urlencode(
+        {"note": "图片已删除"}))

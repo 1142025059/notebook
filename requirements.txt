@@ -8,3 +8,4 @@ python-multipart==0.0.34
 pypdf==7.2.0
 mcp==2.3.0
 httpx==0.29.0
+Pillow==13.0.0

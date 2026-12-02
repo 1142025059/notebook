@@ -52,6 +52,31 @@ CREATE TABLE IF NOT EXISTS knowledge_summaries (
 );
 CREATE INDEX IF NOT EXISTS idx_summaries_module ON knowledge_summaries(module_id);
 
+-- 图库：顶层固定三类（scene/character/item），每类内部按名称建分类。
+CREATE TABLE IF NOT EXISTS gallery_categories (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_key  TEXT NOT NULL CHECK (group_key IN ('scene', 'character', 'item')),
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (group_key, name)
+);
+
+-- 图片本身落盘（data/files/gallery/<id>/），库里只存元数据和相对路径。
+CREATE TABLE IF NOT EXISTS gallery_images (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id   INTEGER NOT NULL REFERENCES gallery_categories(id),
+    file_path     TEXT NOT NULL,
+    thumb_path    TEXT NOT NULL DEFAULT '',
+    original_name TEXT NOT NULL,
+    mime          TEXT NOT NULL,
+    size          INTEGER NOT NULL DEFAULT 0,
+    width         INTEGER NOT NULL DEFAULT 0,
+    height        INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gallery_images_category ON gallery_images(category_id, id);
+
 -- 导入审批批次：MCP 只能提交待审批内容，由用户在网页逐条修改 / 入库 / 删除。
 -- kind: question(题目) / summary(知识总结)；fingerprint 用来拦截同一内容的重复待审批批次。
 -- default_category_id 是提交时的默认分类，条目可以逐条改到其他分类。

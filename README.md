@@ -48,12 +48,13 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 
 ## 界面结构
 
-目前有题库、知识总结、知识问答、简历问答、知识库等模块，对应左侧边栏入口。
+目前有题库、知识总结、知识问答、简历问答、知识库、图库等模块，对应左侧边栏入口。
 
 - **知识问答（首页）**：以方块网格展示全部分类（Redis、MySQL、操作系统…），每块显示题量与掌握情况，点进去是该分类的题目列表。分类的改名、删除在方块右上角（悬停出现），新建分类是网格末尾的虚线方块，没有独立的「分类管理」区。标题旁的「总览」「导出」小按钮：总览集中维护跨分类题目，导出把整库备份成 `notebook_年月日时分秒.db` 存到本地选定位置。
 - **分类页**：该分类下的题目，可按状态切换、按题干搜索。
 - **总览**：标题右边的小按钮进入，所有分类的题目放在一起，按状态筛选、搜索，适合集中维护和跨分类复习。它不占侧栏导航，也不占分类网格。
 - **知识库**：与知识问答共用同一套分类（Redis、MySQL…），首页同样是分类方块网格，每块显示该分类的知识份数与解析状态（已解析 / 失败），支持拖拽换位（两边顺序一致）。点进**分类页**看该分类的知识列表，**总览**（标题旁小按钮）跨分类集中管理；来源可关联分类也可不关联。三种来源：上传 PDF（原文件落盘 `data/files/knowledge/<id>/`，库里存相对路径）、添加网页 URL（添加时抓一次正文，失败不影响保存，可稍后「重新解析」）、添加本地文件夹（可点「浏览…」在本地目录弹窗里逐层选择，记录绝对路径引用，聚合其中代码/文档文本，自动跳过 node_modules、.git 等）。解析出的纯文本供预览与后续 AI 问答引用；解析失败时来源保留，行内显示原因，可一键重试。
+- **图库**：按场景、角色、物品三大类归档图片；每个大类内部可按名称创建分类，分类页展示缩略图网格，支持多图上传、原图查看和删除。图片原图和缩略图落盘在 `data/files/gallery/<id>/`，SQLite 只存元数据和相对路径；现有 `.db` 导出不包含图片文件。
 - **知识总结**：与题库共用分类，条目是「标题 + Markdown 正文」，适合 Agent 或人工沉淀技术/实践文章。分类网格 → 分类列表 → 详情，支持新建、编辑、删除和标题/正文搜索；与「知识库」的 PDF/网页/文件夹来源相互独立。
 - **审批列表**：题库首页「随机抽题」左边、知识总结首页「新建总结」左边都有入口，集中展示 Agent 通过 MCP 提交的题目/知识总结批次。每条支持保存修改、删除、入库，也可以整批入库或驳回；审批通过后才写入正式题库/总结库。
 
@@ -85,6 +86,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source` |
 | `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`fingerprint`、`status`(pending/completed/rejected) |
 | `import_items` | 待审批条目，逐条修改/入库/删除 | `batch_id`、`category_id`、`title`、`content`、`status`(pending/approved/skipped)、`target_id` |
+| `gallery_categories` | 图库内部分类 | `group_key`(scene/character/item)、`name`（同组唯一） |
+| `gallery_images` | 图库图片元数据 | `category_id`、`file_path`、`thumb_path`、`original_name`、`mime`、`size`、`width`、`height` |
 
 设计要点：
 
@@ -94,6 +97,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 - 空分类才能删除；删除题目会级联删除它的回答和评审。删除分类时还会检查知识总结和待审批条目，避免留下孤儿数据。
 - MCP 只能创建待审批批次；审批入库后才写入正式表。同一内容重复 stage 会复用现有 pending 批次（`fingerprint`），审批动作按条目状态幂等，不会重复入库。
 - 知识总结与题库共用 `modules` 分类；分类重命名/删除在题库首页统一管理。
+- 图库图片原图/缩略图落盘，SQLite 存路径和尺寸；删除图片会同步删除文件，删除分类前必须先清空图片。现有 `.db` 导出不包含图库文件。
 
 ## 目录结构
 
@@ -102,6 +106,7 @@ app/
   api.py             /api/v1 JSON API（MCP 调用）
   questions.py       题目/分类/清单共享 service
   summaries.py       知识总结 service
+  gallery.py         图库 service（图片落盘、Pillow 缩略图、分类/图片 CRUD）
   imports.py         待审批批次与入库 service
   db.py              SQLite 连接、建表语句、事务
   knowledge.py       知识库内容解析：PDF 文本、网页正文、文件夹聚合
@@ -123,6 +128,7 @@ mcp_server/          独立 HTTP MCP 服务
 .env.example        AI 配置模板（复制为 .env 填入真实值）
 logging.json         uvicorn 日志格式（带时间戳）
 data/notebook.db     本地数据库（不入库）
+data/files/gallery/  图库原图与缩略图（不入库）
 
 ## AI 接入方式
 
@@ -165,5 +171,6 @@ qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上�
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）
 - [x] 知识总结：标题 + Markdown 正文，按分类浏览/新建/编辑/删除/搜索
 - [x] MCP：独立 HTTP 服务，stage 题目/知识总结待审批批次；首页审批列表逐条修改/删除/入库
+- [x] 图库：场景/角色/物品三大类 + 内部命名分类，多图上传、缩略图、原图查看/删除
 - [ ] 知识库与问答联动：AI 生成标准答案时引用相关来源
 - [ ] 统计与复习

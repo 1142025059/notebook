@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}{{ category.name }} · 图库 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/gallery">图库</a>
+  <span>/</span>
+  <a href="/gallery/groups/{{ category.group_key }}">{{ group_label }}</a>
+  <span>/</span>
+  <span>{{ category.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ category.name }}</h1>
+    <p class="muted">{{ images|length }} 张图片</p>
+  </div>
+  <div class="head-actions">
+    {% if category.total == 0 %}
+    <form method="post" action="/gallery/categories/{{ category.id }}/delete"
+          onsubmit="return confirm('删除空分类「{{ category.name }}」？')">
+      <button class="btn danger" type="submit">删除分类</button>
+    </form>
+    {% else %}
+    <span class="muted">删除分类前先清空图片</span>
+    {% endif %}
+    <a class="btn" href="/gallery/groups/{{ category.group_key }}">返回分类列表</a>
+  </div>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<form class="card gallery-upload" method="post" enctype="multipart/form-data"
+      action="/gallery/categories/{{ category.id }}/upload">
+  <div>
+    <label>上传图片
+      <input type="file" name="files" multiple required
+             accept="image/png,image/jpeg,image/webp,image/gif">
+    </label>
+    <p class="muted">支持 JPG / PNG / WebP / GIF，单张 ≤ {{ max_mb }}MB，一次最多 {{ max_files }} 张。</p>
+  </div>
+  <button class="btn primary" type="submit">上传图片</button>
+</form>
+
+<div class="gallery-grid">
+  {% for img in images %}
+  <a class="gallery-thumb" href="/gallery/images/{{ img.id }}">
+    <img src="/gallery/images/{{ img.id }}/thumb" alt="{{ img.original_name }}" loading="lazy">
+    <span class="gallery-thumb-name">{{ img.original_name }}</span>
+  </a>
+  {% else %}
+  <div class="empty-state">
+    <p class="muted">还没有图片，上传第一张吧。</p>
+  </div>
+  {% endfor %}
+</div>
+{% endblock %}
