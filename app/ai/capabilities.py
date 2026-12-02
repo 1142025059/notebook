@@ -16,7 +16,7 @@ CAPABILITIES = [
         "key": "importer",
         "name": "AI 导入拆题",
         "kind": "LLM 调用",
-        "desc": "粘贴面经/笔记文本，一次调用拆成独立题目并从现有分类中挑归属。",
+        "desc": "粘贴面经/笔记文本（或给出链接由服务端抓取正文），一次调用拆成独立题目并从现有分类中挑归属。",
     },
     {
         "key": "importer_vision",

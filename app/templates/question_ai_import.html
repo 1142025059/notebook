@@ -11,7 +11,7 @@
 <div class="page-head">
   <div>
     <h1>AI 一键导入</h1>
-    <p class="muted">粘贴面经、笔记或上传截图，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
+    <p class="muted">贴链接、粘贴面经笔记或上传截图，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
   </div>
   <a class="btn" href="/">返回</a>
 </div>
@@ -23,9 +23,13 @@
     <input type="text" name="set_title" value="{{ set_title }}" maxlength="80"
            placeholder="例如：字节后端一面。填了标题，解析出的题目会关联到这个清单，之后在首页「清单」里按标题查看">
   </label>
-  <label>待整理文本（与图片至少提供一项）
-    <textarea name="text" rows="12"
-              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点；只上传图片时这里留空">{{ text }}</textarea>
+  <label>面经链接（可选，三项至少提供一项）
+    <input type="url" name="url" value="{{ url }}" placeholder="https://www.nowcoder.com/feed/main/detail/...">
+    <span class="muted">支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端会抓取正文后拆题；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。</span>
+  </label>
+  <label>待整理文本（与链接、图片至少提供一项）
+    <textarea name="text" rows="10"
+              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点；只给链接或图片时这里留空">{{ text }}</textarea>
   </label>
   <label>面经图片（可选，最多 5 张）
     <input type="file" name="images" multiple
@@ -35,10 +39,10 @@
   <div class="paste-thumbs" id="paste-thumbs" hidden></div>
   <div class="ai-status" id="ai-status">
     <span class="spin"></span>
-    <span id="ai-status-text">已发送解析请求，正在调用模型拆题… 已等待 0 秒</span>
+    <span id="ai-status-text">已发送解析请求，正在处理… 已等待 0 秒</span>
   </div>
   <div class="form-actions">
-    <span class="muted">调用 LLM 拆题（含图片时会先做图片识别）；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
+    <span class="muted">调用 LLM 拆题（有链接会先抓网页正文，有图片会先做图片识别）；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
     <button class="btn ai" type="submit">AI 解析题目</button>
   </div>
 </form>
@@ -163,10 +167,16 @@
     btn.disabled = true;
     btn.textContent = '解析中…';
     status.classList.add('on');
-    var what = picked.length ? '先识别图片文字、再拆题' : '拆题';
+    // 按实际给的输入拼出处理步骤，让等待期间知道自己提交了什么
+    var steps = [];
+    var urlInput = form.querySelector('input[name="url"]');
+    if (urlInput && urlInput.value.trim()) steps.push('抓取链接正文');
+    if (picked.length) steps.push('识别图片文字');
+    steps.push('拆题');
+    var what = steps.join(' → ');
     var start = Date.now();
     var tick = function () {
-      statusText.textContent = '已发送解析请求，正在调用模型' + what + '… 已等待 ' +
+      statusText.textContent = '正在处理：' + what + '… 已等待 ' +
         Math.floor((Date.now() - start) / 1000) + ' 秒';
     };
     tick();

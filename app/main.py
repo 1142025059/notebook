@@ -23,6 +23,7 @@ from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes)
 from .ai.importer import parse_questions
+from .ai.importer_url import fetch_url_text
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
@@ -1225,21 +1226,24 @@ async def question_create(request: Request):
 
 @app.get("/questions/ai-import")
 def question_ai_import_page(request: Request):
-    return page(request, "question_ai_import.html", error="", text="", set_title="")
+    return page(request, "question_ai_import.html", error="", text="", url="", set_title="")
 
 
 @app.post("/questions/ai-import")
 async def question_ai_import(request: Request):
     form = await request.form()
     text = (form.get("text") or "").strip()
+    url = (form.get("url") or "").strip()
     set_title = (form.get("set_title") or "").strip()
     uploads = [f for f in form.getlist("images") if getattr(f, "filename", "")]
-    if not text and not uploads:
+    if not text and not url and not uploads:
         return page(request, "question_ai_import.html",
-                    error="请粘贴文本或上传图片", text="", set_title=set_title)
+                    error="请粘贴文本、填写链接或上传图片", text="", url="",
+                    set_title=set_title)
     if len(uploads) > MAX_IMAGES:
         return page(request, "question_ai_import.html",
-                    error=f"一次最多上传 {MAX_IMAGES} 张图片", text=text, set_title=set_title)
+                    error=f"一次最多上传 {MAX_IMAGES} 张图片", text=text, url=url,
+                    set_title=set_title)
 
     # 图片先读入内存并校验；读取多 1 字节用于判断是否超限
     images = []
@@ -1248,12 +1252,12 @@ async def question_ai_import(request: Request):
         if ext not in IMAGE_EXTS:
             return page(request, "question_ai_import.html",
                         error=f"不支持的图片格式：{ext or '无扩展名'}（仅支持 png / jpg / jpeg / webp）",
-                        text=text, set_title=set_title)
+                        text=text, url=url, set_title=set_title)
         raw = await upload.read(MAX_IMAGE_BYTES + 1)
         if len(raw) > MAX_IMAGE_BYTES:
             return page(request, "question_ai_import.html",
                         error=f"图片「{upload.filename}」超过 10MB，请压缩后再上传",
-                        text=text, set_title=set_title)
+                        text=text, url=url, set_title=set_title)
         images.append((raw, ext))
 
     with db() as conn:
@@ -1263,6 +1267,12 @@ async def question_ai_import(request: Request):
 
     try:
         parts = []
+        # 链接抓正文是阻塞的纯 HTTP，放线程池里跑；抓不到正文直接报错，
+        # 不会把导航/评论之类的垃圾丢给拆题模型。
+        if url:
+            parts.append(await run_in_threadpool(fetch_url_text, url))
+        if text:
+            parts.append(text)
         if images:
             vcfgs = resolve_configs("importer_vision")
             # 视觉转录是同步阻塞的 LLM 调用，放线程池里跑，别卡住事件循环；
@@ -1271,14 +1281,13 @@ async def question_ai_import(request: Request):
                 run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
                 for raw, ext in images
             ]))
-        if text:
-            parts.append(text)
         cfgs = resolve_configs("importer")
         rows = await run_in_threadpool(
             parse_questions, "\n\n".join(parts),
             [(c["id"], c["name"]) for c in categories], cfgs)
     except AIError as exc:
-        return page(request, "question_ai_import.html", error=str(exc), text=text, set_title=set_title)
+        return page(request, "question_ai_import.html", error=str(exc), text=text,
+                    url=url, set_title=set_title)
 
     # 清单标题带进批量创建页预填，用户还可以在那里改
     return page(request, "question_batch.html", categories=categories,
