@@ -75,6 +75,13 @@ CAPABILITIES = [
         "desc": "用户提问、AI 解答的多轮聊天；问出的问题自动整理为草稿，可加入题库。",
     },
     {
+        "key": "code_agent",
+        "name": "源码问答 Agent",
+        "kind": "智能体",
+        "desc": "以某个本地源码目录为工作空间：模型自己用 grep 定位、read 精读，"
+                "回答必带「文件:行号」出处，可回看每次工具调用的轨迹。",
+    },
+    {
         "key": "resume_ask",
         "name": "简历询问 AI",
         "kind": "LLM 调用",

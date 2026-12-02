@@ -373,3 +373,69 @@ window.nbStreamBubble = function (log) {
     }
   };
 };
+
+// ---------- 本地目录选择弹窗 ----------
+// 页面里放 _folder_picker.html 提供的弹窗骨架（固定 id），这里把「浏览…」
+// 按钮和某个输入框接起来：点开列盘符 → 逐层进目录 → 选中后把路径写回输入框。
+// 目录列表由本地服务 /knowledge/browse 提供（只列目录，不读文件内容）。
+window.nbFolderPicker = function (openBtn, inputEl) {
+  var modal = document.getElementById('kbrowse');
+  if (!openBtn || !inputEl || !modal) return;
+
+  var pathEl = document.getElementById('kbrowse-path');
+  var listEl = document.getElementById('kbrowse-list');
+  var upBtn = document.getElementById('kbrowse-up');
+  var selectBtn = document.getElementById('kbrowse-select');
+  var closeBtn = document.getElementById('kbrowse-close');
+  var curPath = '';
+  var curParent = null;
+
+  function load(path) {
+    fetch('/knowledge/browse?path=' + encodeURIComponent(path))
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        curPath = data.path || '';
+        curParent = data.parent;
+        pathEl.textContent = curPath || '选择盘符';
+        upBtn.disabled = !curParent;
+        selectBtn.disabled = !curPath;
+        listEl.innerHTML = '';
+        if (!data.entries.length) {
+          var empty = document.createElement('li');
+          empty.className = 'kbrowse-empty';
+          empty.textContent = data.missing ? '（目录不存在）' : '（没有子文件夹）';
+          listEl.appendChild(empty);
+        }
+        data.entries.forEach(function (name) {
+          var li = document.createElement('li');
+          li.textContent = name;
+          li.addEventListener('click', function () {
+            // 顶层条目本身是盘符（带反斜杠），目录层直接拼到当前路径后
+            var target = curPath
+              ? curPath.replace(/[\\\/]+$/, '') + '\\' + name
+              : name;
+            load(target);
+          });
+          listEl.appendChild(li);
+        });
+      });
+  }
+
+  openBtn.addEventListener('click', function () {
+    load(inputEl.value.trim());
+    modal.hidden = false;
+  });
+  upBtn.addEventListener('click', function () { load(curParent || ''); });
+  selectBtn.addEventListener('click', function () {
+    if (!curPath) return;
+    inputEl.value = curPath;
+    modal.hidden = true;
+  });
+  closeBtn.addEventListener('click', function () { modal.hidden = true; });
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) modal.hidden = true;
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') modal.hidden = true;
+  });
+};

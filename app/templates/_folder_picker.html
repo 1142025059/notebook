@@ -1,0 +1,18 @@
+{# 本地目录选择弹窗：与 app.js 的 nbFolderPicker(openBtn, inputEl) 配套，
+   一个页面只放一个，靠固定 id 关联。 #}
+<div class="kbrowse" id="kbrowse" hidden>
+  <div class="kbrowse-panel">
+    <div class="kbrowse-head">
+      <span class="kbrowse-path" id="kbrowse-path"></span>
+      <div class="kbrowse-head-actions">
+        <button type="button" class="btn small" id="kbrowse-up">上级</button>
+        <button type="button" class="icon-btn" id="kbrowse-close" title="关闭">✕</button>
+      </div>
+    </div>
+    <ul class="kbrowse-list" id="kbrowse-list"></ul>
+    <div class="kbrowse-foot">
+      <span class="muted">选中当前所在的文件夹</span>
+      <button type="button" class="btn primary small" id="kbrowse-select">选择当前文件夹</button>
+    </div>
+  </div>
+</div>

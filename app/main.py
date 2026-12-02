@@ -33,6 +33,7 @@ from .ai.llm import (
     get_context_window,
     get_provider,
     get_providers,
+    is_configured,
     list_model_infos,
     resolve_configs,
     set_active_scheme,
@@ -40,6 +41,9 @@ from .ai.llm import (
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
+from .ai.code_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
+                            brief_args_json, prepare_history, run as run_code_agent)
+from .ai.code_tools import ToolError, workspace_root
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
@@ -2650,6 +2654,255 @@ def qa_delete(session_id: int):
             return redirect("/qa")
         conn.execute("DELETE FROM qa_sessions WHERE id = ?", (session_id,))
     return redirect("/qa")
+
+
+# ---------- 源码问答 Agent ----------
+
+def get_agent_session(conn, session_id: int):
+    return conn.execute(
+        "SELECT * FROM agent_sessions WHERE id = ?", (session_id,)
+    ).fetchone()
+
+
+def get_agent_history(conn, session_id: int) -> list:
+    return conn.execute(
+        "SELECT id, role, content, step_count, prompt_tokens, completion_tokens, created_at "
+        "FROM agent_messages WHERE session_id = ? ORDER BY id",
+        (session_id,),
+    ).fetchall()
+
+
+def _steps_by_message(conn, session_id: int) -> dict:
+    """把本会话的工具轨迹按消息分组，供页面在回答上方折叠展示。"""
+    rows = conn.execute(
+        "SELECT s.* FROM agent_steps s "
+        "JOIN agent_messages m ON m.id = s.message_id "
+        "WHERE m.session_id = ? ORDER BY s.message_id, s.seq",
+        (session_id,),
+    ).fetchall()
+    grouped: dict[int, list] = {}
+    for row in rows:
+        grouped.setdefault(row["message_id"], []).append(row)
+    return grouped
+
+
+@app.get("/agent")
+def agent_list_page(request: Request, bad: str = ""):
+    """源码问答会话列表；bad=1 表示刚才填的工作空间路径不合法。"""
+    with db() as conn:
+        sessions = conn.execute(
+            "SELECT s.*, "
+            "  (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id) AS total, "
+            "  (SELECT COUNT(*) FROM agent_messages m WHERE m.session_id = s.id "
+            "     AND m.role = 'user') AS asked "
+            "FROM agent_sessions s ORDER BY s.updated_at DESC"
+        ).fetchall()
+    return page(request, "agent_list.html", sessions=sessions, bad=bad == "1")
+
+
+@app.post("/agent/create")
+def agent_create(name: str = Form(""), workspace: str = Form("")):
+    try:
+        root = workspace_root(workspace)
+    except ToolError:
+        return redirect("/agent?bad=1")
+    name = clean_empty_headings(name.strip())[:80] or f"{root.name} 源码问答"
+    with db() as conn:
+        ts = now()
+        cur = conn.execute(
+            "INSERT INTO agent_sessions (name, workspace, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (name, str(root), ts, ts),
+        )
+        session_id = cur.lastrowid
+    return redirect(f"/agent/{session_id}")
+
+
+def render_agent_session(request: Request, session_id: int):
+    with db() as conn:
+        current = get_agent_session(conn, session_id)
+        if current is None:
+            return redirect("/agent")
+        rows = get_agent_history(conn, session_id)
+        steps = _steps_by_message(conn, session_id)
+        usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
+        workspace_ok = Path(current["workspace"]).is_dir()
+    messages = []
+    for row in rows:
+        item = dict(row)
+        item["steps"] = [
+            dict(step, args_brief=brief_args_json(step["tool"], step["args"]))
+            for step in steps.get(row["id"], [])
+        ]
+        messages.append(item)
+    return page(
+        request, "agent_session.html",
+        current=current, messages=messages, usage=usage,
+        context_window=get_context_window("code_agent"),
+        workspace_ok=workspace_ok, max_steps=MAX_AGENT_STEPS,
+        configured=is_configured("code_agent"),
+        back=f"/agent/{session_id}",
+    )
+
+
+@app.get("/agent/{session_id}")
+def agent_session_page(request: Request, session_id: int):
+    return render_agent_session(request, session_id)
+
+
+@app.post("/agent/{session_id}/send")
+def agent_send(session_id: int, body: QuizSendIn):
+    """用户发一条问题：先落库，再以 SSE 回传 Agent 的取数过程与回答。
+
+    事件：step（开始调工具）/ tool（工具结束）/ delta（回答增量）/ done / error / stopped。
+    与知识问答的区别是中间会穿插工具事件——页面据此实时显示它查了什么。
+    """
+    content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
+    with db() as conn:
+        session = get_agent_session(conn, session_id)
+        if session is None:
+            return {"ok": False, "error": "会话不存在"}
+        if not content:
+            return {"ok": False, "error": "消息内容为空"}
+        budget = get_context_window("code_agent")
+        history = prepare_history(get_agent_history(conn, session_id), budget)
+        cur = conn.execute(
+            "INSERT INTO agent_messages (session_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (session_id, content, now()),
+        )
+        user_msg_id = cur.lastrowid
+
+    workspace = session["workspace"]
+    turn = chat_turn.register(
+        _normalize_turn_id(body.turn_id),
+        _rollback_user_message("agent_messages", user_msg_id),
+    )
+
+    def sse():
+        try:
+            try:
+                cfgs = resolve_configs("code_agent")
+                gen = run_code_agent(workspace, history, content, cfgs,
+                                     budget_tokens=budget)
+            except (AIError, AgentError) as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            try:
+                while True:
+                    try:
+                        kind, payload = next(gen)
+                    except StopIteration as stop:
+                        result = stop.value
+                        break
+                    if turn.cancelled:
+                        gen.close()
+                        yield _sse_event("stopped", {})
+                        return
+                    if kind == "text":
+                        yield _sse_event("delta", {"t": payload})
+                    elif kind == "step":
+                        yield _sse_event("step", payload)
+                    else:
+                        yield _sse_event("tool", payload)
+            except GeneratorExit:
+                with db() as conn:
+                    conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
+                raise
+            except (AIError, AgentError) as exc:
+                with db() as conn:
+                    conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            usage = result.get("usage") or {}
+            steps = result.get("steps") or []
+
+            def store():
+                with db() as conn:
+                    cur = conn.execute(
+                        "INSERT INTO agent_messages (session_id, role, content, step_count, "
+                        "prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                        (session_id, result["answer"], len(steps),
+                         usage.get("prompt_tokens", 0) or 0,
+                         usage.get("completion_tokens", 0) or 0, now()),
+                    )
+                    msg_id = cur.lastrowid
+                    if steps:
+                        ts = now()
+                        conn.executemany(
+                            "INSERT INTO agent_steps "
+                            "(message_id, seq, tool, args, ok, result, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            [(msg_id, s["seq"], s["tool"], s["args"],
+                              1 if s["ok"] else 0, s["result"], ts) for s in steps],
+                        )
+                    conn.execute(
+                        "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
+                        (now(), session_id),
+                    )
+                return {"message_id": msg_id}
+
+            saved = turn.finish(store)
+            if saved is None:
+                yield _sse_event("stopped", {})
+                return
+            yield _sse_event("done", {
+                "reply": result["answer"],
+                "steps": [{"seq": s["seq"], "tool": s["tool"], "ok": s["ok"]} for s in steps],
+                "truncated": result.get("truncated", False),
+                "usage": usage or None,
+            })
+        finally:
+            chat_turn.unregister(turn)
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/agent/{session_id}/stop")
+def agent_stop(session_id: int, body: QuizSendIn):
+    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
+
+
+@app.post("/agent/{session_id}/reset")
+def agent_reset(session_id: int):
+    """重新开始：清空对话与轨迹，工作空间不变。"""
+    with db() as conn:
+        if get_agent_session(conn, session_id) is None:
+            return redirect("/agent")
+        conn.execute("DELETE FROM agent_messages WHERE session_id = ?", (session_id,))
+    return redirect(f"/agent/{session_id}")
+
+
+@app.post("/agent/{session_id}/workspace")
+def agent_change_workspace(session_id: int, workspace: str = Form("")):
+    """换工作空间：历史对话保留（它记的是上一轮的结论），新问题按新目录取数。"""
+    try:
+        root = workspace_root(workspace)
+    except ToolError:
+        return redirect(f"/agent/{session_id}")
+    with db() as conn:
+        if get_agent_session(conn, session_id) is None:
+            return redirect("/agent")
+        conn.execute(
+            "UPDATE agent_sessions SET workspace = ?, updated_at = ? WHERE id = ?",
+            (str(root), now(), session_id),
+        )
+    return redirect(f"/agent/{session_id}")
+
+
+@app.post("/agent/{session_id}/delete")
+def agent_delete(session_id: int):
+    with db() as conn:
+        conn.execute("DELETE FROM agent_sessions WHERE id = ?", (session_id,))
+    return redirect("/agent")
 
 
 # ---------- 知识库 ----------

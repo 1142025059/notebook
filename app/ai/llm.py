@@ -593,6 +593,135 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
     raise _all_failed(len(cfgs), last_err)
 
 
+def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
+                      tools: list[dict], timeout: int = 180, temperature: float = 0.2,
+                      usage_out: dict | None = None, used_out: dict | None = None):
+    """带工具定义的流式对话（OpenAI function calling）：yield 文本增量。
+
+    生成器结束时 return 一个 dict：
+    {"content": 本轮完整文本, "tool_calls": [{"id","name","arguments"}], "usage": {...}}
+
+    与 chat_messages_stream 的差别只有两处：请求体带 tools / tool_choice，
+    以及要按 index 累加流式到达的 tool_calls 分片（arguments 是逐段拼出来的，
+    早一段就解析会拿到半截 JSON）。多配置降级、关思考、usage 抓取保持一致。
+    """
+    if not cfgs:
+        raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
+    if not tools:
+        raise AIError("没有可用的工具定义")
+
+    last_err: AIError | None = None
+    for base, key, model in cfgs:
+        if usage_out is not None:
+            usage_out.clear()
+        headers = {
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+
+        def payload_data(extra: dict) -> bytes:
+            return json.dumps({
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "stream": True,
+                "tools": tools,
+                "tool_choice": "auto",
+                **extra,
+            }).encode("utf-8")
+
+        resp = None
+        bad_params: set[str] = set()
+        for extra in _STREAM_EXTRAS:
+            if bad_params.intersection(extra):
+                continue
+            try:
+                resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
+                break
+            except AIError as exc:
+                msg = str(exc)
+                if "enable_thinking" in msg:
+                    bad_params.add("enable_thinking")
+                    last_err = exc
+                    continue
+                if "stream_options" in msg or "include_usage" in msg:
+                    bad_params.add("stream_options")
+                    last_err = exc
+                    continue
+                if "tool_choice" in msg or "tools" in msg or "function" in msg:
+                    last_err = AIError(
+                        f"模型 {model} 不支持工具调用（function calling），"
+                        "请在该能力的 API 配置里换一个支持工具调用的模型"
+                    )
+                    break
+                last_err = exc
+                break
+        if resp is None:
+            continue
+
+        if used_out is not None:
+            used_out.clear()
+            used_out.update({"base_url": base, "model": model})
+
+        content: list[str] = []
+        calls: dict[int, dict] = {}
+        yielded = False
+        usage: dict = {}
+        try:
+            with resp:
+                for raw in resp:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if not data:
+                        continue
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                        usage.update(chunk["usage"])
+                    delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        yielded = True
+                        content.append(text)
+                        yield text
+                    for part in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(part.get("index", 0), {
+                            "id": "", "name": "", "arguments": "",
+                        })
+                        if part.get("id"):
+                            slot["id"] = part["id"]
+                        fn = part.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] = fn["name"]
+                        if fn.get("arguments"):
+                            slot["arguments"] += fn["arguments"]
+        except AIError as exc:
+            if yielded or calls:
+                raise
+            last_err = exc
+            continue
+        except Exception as exc:
+            err = AIError(f"流式读取中断：{_brief(exc)}")
+            if yielded or calls:
+                raise err
+            last_err = err
+            continue
+
+        if usage_out is not None:
+            usage_out.clear()
+            usage_out.update(usage)
+        ordered = [calls[i] for i in sorted(calls)]
+        return {"content": "".join(content), "tool_calls": ordered, "usage": usage}
+    raise _all_failed(len(cfgs), last_err)
+
+
 def list_model_infos(base: str, key: str, timeout: int = 10) -> list[dict]:
     """从接口拉取模型列表与元数据（部分提供商在 /models 里声明 context_window）。"""
     body = _request(base, key, "/models", None, timeout)

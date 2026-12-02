@@ -325,6 +325,45 @@ CREATE TABLE IF NOT EXISTS qa_questions (
     updated_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_questions_session ON qa_questions(session_id);
+
+-- 源码问答 Agent 会话：一场会话绑定一个本地目录作为工作空间。
+-- 与「知识问答」的区别是取数方式：那边把材料全量塞进上下文，这边把目录
+-- 当只读数据库，模型按需用 grep / read 取证，上下文里只有本次读到的片段。
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    workspace  TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Agent 对话消息：只存问答正文。工具轨迹单独放 agent_steps，回放历史时
+-- 不重放轨迹——否则每轮上下文都会被上一轮的工具输出撑爆。
+CREATE TABLE IF NOT EXISTS agent_messages (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
+    content    TEXT NOT NULL,
+    step_count        INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_msg_session ON agent_messages(session_id);
+
+-- Agent 工具调用轨迹：一轮回复里每次工具调用留一条，含参数、结果摘要和
+-- 成败，供页面回看「它查了什么、凭什么这么答」，也是排查错误的依据。
+CREATE TABLE IF NOT EXISTS agent_steps (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    tool       TEXT NOT NULL,
+    args       TEXT NOT NULL,
+    ok         INTEGER NOT NULL DEFAULT 1,
+    result     TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_step_msg ON agent_steps(message_id);
 """
 
 

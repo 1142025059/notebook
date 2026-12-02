@@ -1,0 +1,303 @@
+{% extends "base.html" %}
+
+{% block title %}{{ current.name }} · 源码问答{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/agent">源码问答</a>
+  <span>/</span>
+  <span>{{ current.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ current.name }}</h1>
+    <p class="muted">
+      工作空间 <span class="k-path" title="{{ current.workspace }}">{{ current.workspace }}</span>
+      · 创建 {{ current.created_at[:16] }}
+      {% if not workspace_ok %}<span class="k-err">目录已不存在，请更换</span>{% endif %}
+    </p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/agent/{{ current.id }}/reset"
+          onsubmit="return confirm('重新开始这场对话？聊天记录和工具轨迹会清空，源码目录不受影响。')">
+      <button class="btn" type="submit">重新开始</button>
+    </form>
+    <a class="btn" href="/agent">返回</a>
+  </div>
+</div>
+
+<details class="card agent-ws">
+  <summary>更换工作空间</summary>
+  <form class="kform" method="post" action="/agent/{{ current.id }}/workspace">
+    <label>源码目录
+      <div class="kinput-row">
+        <input type="text" name="workspace" value="{{ current.workspace }}" required>
+        <button type="button" class="btn" id="agent-browse-open">浏览…</button>
+      </div>
+    </label>
+    <div class="kform-foot">
+      <span class="muted">只改目录，已有对话保留；新问题按新目录重新取数。</span>
+      <button class="btn primary" type="submit">保存</button>
+    </div>
+  </form>
+</details>
+
+<section class="card">
+  {% if not configured %}
+  <p class="chat-err" style="align-self:flex-start">
+    这个能力还没有 API 配置。请先到 <a href="/ai-config/code_agent">AI 配置 · 源码问答 Agent</a>
+    选一个<b>支持工具调用（function calling）</b>的模型，否则发问会直接报错。
+  </p>
+  {% endif %}
+  <div class="chat-wrap">
+    <div class="chat-log" id="chat-log">
+      {% for m in messages %}
+      {% if m.role == 'assistant' %}
+        {% if m.steps %}
+        <details class="agent-trace">
+          <summary>{{ m.steps|length }} 次工具调用{% if m.step_count >= max_steps %} · 到达上限{% endif %}</summary>
+          <div class="agent-trace-body">
+            {% for s in m.steps %}
+            <div class="agent-step {% if not s.ok %}bad{% endif %}">
+              <span class="agent-step-n">{{ s.seq }}</span>
+              <span class="agent-step-tool">{{ s.tool }}</span>
+              <span class="agent-step-args">{{ s.args_brief }}</span>
+            </div>
+            {% endfor %}
+          </div>
+        </details>
+        {% endif %}
+        <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+      {% else %}
+        <div class="chat-msg user">{{ m.content }}</div>
+      {% endif %}
+      {% endfor %}
+    </div>
+    <form class="chat-input-row" id="chat-form">
+      <textarea id="chat-input" rows="1" maxlength="4000" autocomplete="off"
+                title="Enter 发送，Shift+Enter 换行"
+                placeholder="例如：dict 的渐进式 rehash 是怎么触发的？"></textarea>
+      <button class="btn primary" type="submit" id="chat-send">发送</button>
+    </form>
+    <div class="ctx-usage" id="ctx-usage"
+         data-window="{{ context_window }}"
+         data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
+         data-completion="{{ usage.completion_tokens if usage else 0 }}"
+         data-has="{{ 1 if usage else 0 }}"></div>
+  </div>
+</section>
+<p class="muted chat-footnote">
+  AI 每轮最多发起 {{ max_steps }} 次 grep / read：先定位再精读，答案里的「文件:行号」可以回源码核对。
+  模型与提示词在 <a href="/ai-config/code_agent">AI 配置</a> 页调整（需要支持工具调用的模型）。
+</p>
+
+{% include "_folder_picker.html" %}
+
+<script>
+// 与知识问答页同一套流式渲染，区别是多两种事件：
+//   step —— 开始一次工具调用（先在轨迹里挂一行）
+//   tool —— 该次调用结束（补上成败和结果摘要）
+// 轨迹块始终插在回答气泡上方，读起来就是「它查了什么 → 它怎么答」。
+(function () {
+  var SID = {{ current.id }};
+  var log = document.getElementById('chat-log');
+  var form = document.getElementById('chat-form');
+  var input = document.getElementById('chat-input');
+  var sendBtn = document.getElementById('chat-send');
+  var abortCtrl = null;
+  var turnId = '';
+  var composer = null;
+  log.scrollTop = log.scrollHeight;
+
+  document.addEventListener('DOMContentLoaded', function () {
+    composer = nbChatInput(form, input, sendBtn, stopTurn);
+    nbCtxInit(document.getElementById('ctx-usage'));
+    nbFolderPicker(document.getElementById('agent-browse-open'),
+                   document.querySelector('.agent-ws input[name="workspace"]'));
+  });
+
+  function stopTurn() {
+    if (!abortCtrl) return;
+    nbChatStop('/agent/' + SID + '/stop', turnId);
+    abortCtrl.abort();
+  }
+  window.addEventListener('pagehide', function () {
+    if (abortCtrl) nbChatStop('/agent/' + SID + '/stop', turnId);
+  });
+
+  function bubble(role, html) {
+    var div = document.createElement('div');
+    div.className = 'chat-msg ' + role + (role === 'assistant' ? ' md-bubble' : '');
+    if (role === 'assistant') div.innerHTML = html; else div.textContent = html;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+  function hint(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-hint';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+  function errorTip(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-err';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var content = input.value.trim();
+    if (!content || (composer && composer.busy())) return;
+    if (composer) composer.setBusy(true);
+    input.value = '';
+    if (composer) composer.autosize();
+
+    var finished = false;
+    var ctrl = new AbortController();
+    abortCtrl = ctrl;
+    turnId = nbTurnId();
+    var userDiv = bubble('user', content);
+    var stream = null;
+    var typing = hint('正在检索源码…');
+
+    var traceEl = null, traceBody = null, traceSum = null, rows = {}, stepTotal = 0;
+
+    function ensureTrace() {
+      if (traceEl) return;
+      traceEl = document.createElement('details');
+      traceEl.className = 'agent-trace live';
+      traceEl.open = true;
+      traceSum = document.createElement('summary');
+      traceEl.appendChild(traceSum);
+      traceBody = document.createElement('div');
+      traceBody.className = 'agent-trace-body';
+      traceEl.appendChild(traceBody);
+      if (stream && stream.el.parentNode === log) log.insertBefore(traceEl, stream.el);
+      else log.appendChild(traceEl);
+    }
+
+    function refreshSum(done) {
+      if (traceSum) {
+        traceSum.textContent = stepTotal + ' 次工具调用' + (done ? '' : '（进行中）');
+      }
+    }
+
+    function handleFrame(frame) {
+      var ev = 'message', dataStr = '';
+      frame.split('\n').forEach(function (line) {
+        if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+        else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+      });
+      if (!dataStr) return;
+      var data;
+      try { data = JSON.parse(dataStr); } catch (_) { return; }
+
+      if (ev === 'step') {
+        if (typing) { typing.remove(); typing = null; }
+        ensureTrace();
+        stepTotal += 1;
+        refreshSum(false);
+        var row = document.createElement('div');
+        row.className = 'agent-step';
+        var n = document.createElement('span');
+        n.className = 'agent-step-n';
+        n.textContent = data.seq;
+        var tool = document.createElement('span');
+        tool.className = 'agent-step-tool';
+        tool.textContent = data.tool;
+        var args = document.createElement('span');
+        args.className = 'agent-step-args';
+        args.textContent = data.args || '';
+        row.appendChild(n); row.appendChild(tool); row.appendChild(args);
+        traceBody.appendChild(row);
+        rows[data.seq] = row;
+        log.scrollTop = log.scrollHeight;
+      } else if (ev === 'tool') {
+        var r = rows[data.seq];
+        if (r) {
+          if (!data.ok) r.classList.add('bad');
+          var out = document.createElement('span');
+          out.className = 'agent-step-out';
+          out.textContent = data.summary || '';
+          r.appendChild(out);
+        }
+      } else if (ev === 'delta') {
+        if (typing) { typing.remove(); typing = null; }
+        if (!stream) stream = nbStreamBubble(log);
+        stream.push(data.t);
+      } else if (ev === 'done') {
+        finished = true;
+        if (typing) { typing.remove(); typing = null; }
+        refreshSum(true);
+        if (!stream) stream = nbStreamBubble(log);
+        stream.finish(data.reply);
+        if (data.truncated) hint('工具调用到达上限，这条回答可能不完整，可以追问缩小范围');
+        if (data.usage) nbCtxUpdate(data.usage);
+      } else if (ev === 'stopped') {
+        ctrl.abort();
+      } else if (ev === 'error') {
+        throw new Error(data.error || '调用失败，请重试');
+      }
+    }
+
+    fetch('/agent/' + SID + '/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content, turn_id: turnId }),
+      signal: ctrl.signal
+    }).then(function (res) {
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function pump(result) {
+        if (result.done) return;
+        buf += decoder.decode(result.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      if (finished) return;
+      if (userDiv) userDiv.remove();
+      if (stream) stream.el.remove();
+      if (traceEl) traceEl.remove();
+      if (typing) typing.remove();
+      var stopped = err && err.name === 'AbortError';
+      var restored = false;
+      if (!input.value.trim()) {
+        input.value = content;
+        restored = true;
+      }
+      if (composer) composer.autosize();
+      if (stopped) {
+        hint('已停止本轮' + (restored ? '，内容已放回输入框' : ''));
+      } else {
+        errorTip((err && err.message) || '网络异常，请重试');
+      }
+    }).finally(function () {
+      abortCtrl = null;
+      turnId = '';
+      if (composer) composer.setBusy(false);
+      input.focus();
+      log.scrollTop = log.scrollHeight;
+    });
+  });
+})();
+</script>
+{% endblock %}
