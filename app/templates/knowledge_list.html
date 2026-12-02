@@ -9,7 +9,8 @@
 </label>
 {% endmacro %}
 
-{% block title %}{{ current.name if current else '总览' }} · 知识库{% endblock %}
+{% set page_title = current.name if current else ('未关联分类' if unassigned else '总览') %}
+{% block title %}{{ page_title }} · 知识库{% endblock %}
 {% block content %}
 {% if current %}
 <div class="breadcrumb">
@@ -17,11 +18,20 @@
   <span>/</span>
   <span>{{ current.name }}</span>
 </div>
+{% elif unassigned %}
+<div class="breadcrumb">
+  <a href="/knowledge">知识库</a>
+  <span>/</span>
+  <span>未关联分类</span>
+</div>
 {% endif %}
 <div class="page-head">
   <div>
-    <h1>{{ current.name if current else '总览' }}</h1>
-    <p class="muted">{{ total }} 份知识{% if failed %} · <span class="k-err">{{ failed }} 份解析失败</span>{% endif %}</p>
+    <h1>{{ page_title }}</h1>
+    <p class="muted">
+      {{ total }} 份知识{% if failed %} · <span class="k-err">{{ failed }} 份解析失败</span>{% endif %}
+      {% if unassigned %} · 这些来源添加时没有选择分类{% endif %}
+    </p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/knowledge">返回</a>
@@ -91,6 +101,7 @@
     {% endfor %}
   </div>
   <div class="search">
+    {% if unassigned %}<input type="hidden" name="unassigned" value="1">{% endif %}
     <input type="search" name="q" value="{{ q }}" placeholder="搜索名称或链接">
     <button class="btn" type="submit">筛选</button>
   </div>

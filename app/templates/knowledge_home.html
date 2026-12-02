@@ -8,7 +8,11 @@
       <h1>知识库</h1>
       <a class="btn small" href="/knowledge/overview">总览</a>
     </div>
-    <p class="muted">{{ stats.total }} 份知识{% if stats.failed %} · <span class="k-err">{{ stats.failed }} 份解析失败</span>{% endif %}</p>
+    <p class="muted">
+      {{ stats.total }} 份知识
+      {% if stats.unassigned %} · {{ stats.unassigned }} 份未关联分类{% endif %}
+      {% if stats.failed %} · <span class="k-err">{{ stats.failed }} 份解析失败</span>{% endif %}
+    </p>
   </div>
 </div>
 
@@ -46,6 +50,18 @@
     </form>
   </div>
   {% endfor %}
+
+  {% if stats.unassigned %}
+  {# 不关联分类的来源单独给一个入口，否则标题的总份数会与下面的方块对不上 #}
+  <a class="cat-card cat-open cat-unassigned" href="/knowledge/overview?unassigned=1"
+     title="这些来源添加时没有选择分类">
+    <div class="cat-name">未关联分类</div>
+    <div class="cat-bottom">
+      <div class="cat-count">{{ stats.unassigned }} 份</div>
+      <div class="cat-flags"><span>点开可归类或删除</span></div>
+    </div>
+  </a>
+  {% endif %}
 
   <div class="cat-card cat-new">
     <button type="button" class="cat-new-open">＋ 新建分类</button>
