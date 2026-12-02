@@ -21,6 +21,11 @@
           onsubmit="return confirm('重新开始这场对话？聊天记录和检索轨迹会清空，知识库不受影响。')">
       <button class="btn" type="submit">重新开始</button>
     </form>
+    <form method="post" action="/agent/{{ current.id }}/context" target="_blank" id="ctx-form"
+          title="查看下一次发送给模型的完整上下文（包含输入框里的草稿）">
+      <input type="hidden" name="draft" id="ctx-draft">
+      <button class="btn" type="submit">查看上下文</button>
+    </form>
     <a class="btn" href="/agent">返回</a>
   </div>
 </div>
@@ -109,6 +114,11 @@
   document.addEventListener('DOMContentLoaded', function () {
     composer = nbChatInput(form, input, sendBtn, stopTurn);
     nbCtxInit(document.getElementById('ctx-usage'));
+  });
+
+  var ctxForm = document.getElementById('ctx-form');
+  if (ctxForm) ctxForm.addEventListener('submit', function () {
+    document.getElementById('ctx-draft').value = input.value.trim().slice(0, 4000);
   });
 
   function stopTurn() {

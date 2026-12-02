@@ -155,6 +155,33 @@ class AgentRouteTest(unittest.TestCase):
                 (session_id,)).fetchone()["c"]
         self.assertEqual(count, 0)
 
+    def test_context_page_shows_system_and_history(self):
+        """「查看上下文」要能看到 system 里的知识库清单，以及带草稿的待发送消息。"""
+        session_id = self.create_session()
+        with db.db() as conn:
+            conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, created_at) "
+                "VALUES (?, 'user', '旧问题', ?)", (session_id, db.now()))
+            conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, created_at) "
+                "VALUES (?, 'assistant', '旧回答', ?)", (session_id, db.now()))
+
+        res = self.client.post(f"/agent/{session_id}/context", data={"draft": "新草稿"})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("完整上下文", res.text)
+        self.assertIn("[文件夹] redis", res.text)      # system 里带上了知识库清单
+        self.assertIn("旧问题", res.text)
+        self.assertIn("新草稿", res.text)
+        self.assertIn("待发送草稿", res.text)
+        self.assertIn("发送前", res.text)
+        self.assertIn("不会重放", res.text)
+
+    def test_context_page_without_messages(self):
+        session_id = self.create_session()
+        res = self.client.get(f"/agent/{session_id}/context")
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("完整上下文", res.text)
+
     def test_delete(self):
         session_id = self.create_session()
         self.client.post(f"/agent/{session_id}/delete", follow_redirects=False)

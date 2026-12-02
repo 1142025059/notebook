@@ -28,9 +28,13 @@
 
 <p class="muted chat-footnote">
   按发送顺序展示下一次调用实际拼装的 messages：system（提示词{% if has_resume %} + 简历全文{% endif %}）→ 历史消息{% if draft %} → 末尾是你输入框里的草稿（标记「待发送」）{% endif %}。
-  system 和历史都计入上下文预算（{{ context_window }} tokens）：简历过长会先截简历，再从最早处丢弃历史。
-  assistant 显示的是入库文本：面试出题存的是「say + 题干」，不是模型原始的 JSON。
+  system 和历史都计入上下文预算（{{ context_window }} tokens）：{% if has_resume %}简历过长会先截简历，再{% endif %}从最早处丢弃历史。
+  {% if capability == 'resume_quiz' %}assistant 显示的是入库文本：面试出题存的是「say + 题干」，不是模型原始的 JSON。{% endif %}
 </p>
+
+{% if note %}
+<p class="muted chat-footnote">{{ note }}</p>
+{% endif %}
 
 <section class="card">
   <div class="ctx-msg-list">

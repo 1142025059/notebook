@@ -56,6 +56,19 @@ def prepare_history(rows, budget_tokens: int) -> list[dict]:
     return fit_history(history, room)
 
 
+def build_messages(sources: list, history: list[dict], question: str = "") -> list[dict]:
+    """拼装下一次请求的 messages：system(提示词 + 知识库清单) + 历史 + 本轮问题。
+
+    与发送路径共用同一份实现，「查看上下文」页展示的就是真正会发出去的内容。
+    注意历史里只有问答正文——工具轨迹不重放，所以这里看不到上一轮查了什么。
+    """
+    messages: list[dict] = [{"role": "system", "content": build_system_prompt(sources)}]
+    messages.extend(history)
+    if question:
+        messages.append({"role": "user", "content": question})
+    return messages
+
+
 def _parse_args(raw: str) -> dict:
     raw = (raw or "").strip()
     if not raw:
@@ -114,9 +127,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
       {"answer","steps","usage","model","truncated"}
     """
     sources = list(sources or [])
-    messages: list[dict] = [{"role": "system", "content": build_system_prompt(sources)}]
-    messages.extend(history)
-    messages.append({"role": "user", "content": question})
+    messages: list[dict] = build_messages(sources, history, question)
 
     steps: list[dict] = []
     answer_parts: list[str] = []

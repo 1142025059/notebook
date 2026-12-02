@@ -42,8 +42,8 @@ from .ai.llm import (
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
 from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
-                                 brief_args_json, prepare_history,
-                                 run as run_knowledge_agent)
+                                 brief_args_json, build_messages as build_agent_messages,
+                                 prepare_history, run as run_knowledge_agent)
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
@@ -2492,7 +2492,8 @@ async def _context_draft(request: Request) -> str:
 
 def _render_chat_context(request: Request, *, capability: str, chat_title: str,
                          chat_url: str, messages: list[dict], history_count: int,
-                         draft: str, usage: dict | None, has_resume: bool):
+                         draft: str, usage: dict | None, has_resume: bool,
+                         note: str = ""):
     """渲染「下一次发送的完整上下文」调试页（与发送共用同一套 build 函数）。"""
     configs = get_capability_configs(capability)
     complete = [
@@ -2508,7 +2509,7 @@ def _render_chat_context(request: Request, *, capability: str, chat_title: str,
         model=complete[0]["model"] if complete else "（未配置）",
         chat_title=chat_title, chat_url=chat_url, messages=messages,
         context_window=get_context_window(capability), usage=usage,
-        draft=draft, has_resume=has_resume,
+        draft=draft, has_resume=has_resume, note=note,
         total_chars=sum(len(m["content"]) for m in messages),
         dropped=max(0, expected - kept),
     )
@@ -2761,6 +2762,33 @@ def render_agent_session(request: Request, session_id: int):
 @app.get("/agent/{session_id}")
 def agent_session_page(request: Request, session_id: int):
     return render_agent_session(request, session_id)
+
+
+@app.api_route("/agent/{session_id}/context", methods=["GET", "POST"])
+async def agent_context_page(request: Request, session_id: int):
+    """调试：展示下一次发给模型的完整上下文。
+
+    system 里带着本次可检索的知识库清单，所以这里能直接看到模型「知道哪些来源」。
+    工具轨迹不在其中——历史只回放问答正文。
+    """
+    draft = await _context_draft(request)
+    with db() as conn:
+        session = get_agent_session(conn, session_id)
+        if session is None:
+            return redirect("/agent")
+        budget = get_context_window("knowledge_agent")
+        history = prepare_history(get_agent_history(conn, session_id), budget)
+        sources = load_agent_sources(conn)
+        usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
+    messages = build_agent_messages(sources, history, draft)
+    return _render_chat_context(
+        request, capability="knowledge_agent", chat_title=session["name"],
+        chat_url=f"/agent/{session_id}", messages=messages,
+        history_count=len(history), draft=draft, usage=usage, has_resume=False,
+        note="这是「发送前」的上下文：本轮即将发生的 grep / read 及其结果不在其中，"
+             "它们发生在请求之后，可以在对话页的轨迹折叠块里回看。"
+             "上一轮的工具轨迹同样不会重放，历史里只有问答正文。",
+    )
 
 
 @app.post("/agent/{session_id}/send")
