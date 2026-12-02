@@ -11,40 +11,119 @@
 <div class="page-head">
   <div>
     <h1>AI 一键导入</h1>
-    <p class="muted">贴链接、粘贴面经笔记或上传截图，AI 拆成一道道题目并挑好分类，进入批量创建页人工微调后入库。</p>
+    <p class="muted">链接、文本、截图任选其一或组合，AI 拆成独立题目并挑好分类，进批量创建页微调后入库。</p>
   </div>
   <a class="btn" href="/">返回</a>
 </div>
 
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
 
-<form class="stack narrow" method="post" action="/questions/ai-import" enctype="multipart/form-data">
-  <label>清单标题（可选）
-    <input type="text" name="set_title" value="{{ set_title }}" maxlength="80"
-           placeholder="例如：字节后端一面。填了标题，解析出的题目会关联到这个清单，之后在首页「清单」里按标题查看">
-  </label>
-  <label>面经链接（可选，三项至少提供一项）
-    <input type="url" name="url" value="{{ url }}" placeholder="https://www.nowcoder.com/feed/main/detail/...">
-    <span class="muted">支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端会抓取正文后拆题；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。同一链接 10 分钟内重复解析会复用上次抓到的正文，不会重复请求对方站点。</span>
-  </label>
-  <label>待整理文本（与链接、图片至少提供一项）
-    <textarea name="text" rows="10"
-              placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录的知识点；只给链接或图片时这里留空">{{ text }}</textarea>
-  </label>
-  <label>面经图片（可选，最多 5 张）
-    <input type="file" name="images" multiple
-           accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
-    <span class="muted" id="paste-hint">支持 png / jpg / jpeg / webp，单张不超过 10MB；可直接在页面内 Ctrl+V 粘贴截图，或点击选择文件。解析失败后图片需要重新附加。</span>
-  </label>
-  <div class="paste-thumbs" id="paste-thumbs" hidden></div>
-  <div class="ai-status" id="ai-status">
-    <span class="spin"></span>
-    <span id="ai-status-text">已发送解析请求，正在处理… 已等待 0 秒</span>
+<form class="ai-form" method="post" action="/questions/ai-import" enctype="multipart/form-data">
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">输入内容</h2>
+      <span class="panel-note">三项给一项就能解析，给多项会合并后一起拆</span>
+    </div>
+
+    <div class="src">
+      <div class="src-head">
+        <span class="src-name">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"></path>
+            <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"></path>
+          </svg>
+          面经链接
+        </span>
+        <span class="src-hint">抓不到正文时改用下面粘贴</span>
+      </div>
+      <div class="input-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M3.6 9h16.8M3.6 15h16.8"></path>
+          <path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"></path>
+        </svg>
+        <input type="url" name="url" value="{{ url }}"
+               placeholder="https://www.nowcoder.com/feed/main/detail/…">
+      </div>
+      <p class="src-note">
+        支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端抓正文后拆题。同一链接 10 分钟内重复解析会复用上次抓到的正文，不会重复请求对方站点。
+      </p>
+    </div>
+
+    <div class="src">
+      <div class="src-head">
+        <span class="src-name">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"></path>
+            <path d="M8 9h8M8 13h8M8 17h5"></path>
+          </svg>
+          面经文本
+        </span>
+        <span class="src-hint">一行一条知识点也行，AI 会自己归并拆题</span>
+      </div>
+      <textarea name="text" rows="8"
+                placeholder="粘贴面经、笔记或任意技术文本，例如一次面试后记录下来的题目和追问">{{ text }}</textarea>
+    </div>
+
+    <div class="src">
+      <div class="src-head">
+        <span class="src-name">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <circle cx="8.5" cy="9.5" r="1.5"></circle>
+            <path d="M21 15l-5-5L5 20"></path>
+          </svg>
+          面经截图
+          <span class="chip" id="thumb-count" hidden></span>
+        </span>
+        <span class="src-hint">png / jpg / webp · 单张 ≤10MB · 最多 5 张</span>
+      </div>
+      <div class="dropzone" id="dropzone" role="button" tabindex="0"
+           aria-label="选择或拖入面经截图">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 16V4"></path>
+          <path d="M7 9l5-5 5 5"></path>
+          <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+        </svg>
+        <div id="dz-title">点击选择图片，或把截图拖进来</div>
+        <div class="dz-sub">也可以直接在本页 Ctrl+V 粘贴截图</div>
+      </div>
+      <input class="visually-hidden" id="image-input" type="file" name="images" multiple
+             accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
+      <div class="paste-thumbs" id="paste-thumbs" hidden></div>
+      <p class="src-note" id="paste-hint">解析失败后图片需要重新附加；识别文字会额外消耗一次视觉模型调用。</p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">整理结果</h2>
+      <span class="panel-note">解析完还能在批量页逐条改分类和题干</span>
+    </div>
+    <div class="field">
+      <label for="set_title">清单标题（可选）</label>
+      <input id="set_title" type="text" name="set_title" value="{{ set_title }}" maxlength="80"
+             placeholder="例如：字节后端一面">
+      <p class="src-note">填了标题，解析出的题目会挂到这个清单，之后在首页「清单」里按标题查看。</p>
+    </div>
+  </section>
+
+  <div class="ai-actions">
+    <div class="ai-status" id="ai-status">
+      <span class="spin"></span>
+      <span id="ai-status-text">已发送解析请求，正在处理… 已等待 0 秒</span>
+    </div>
+    <div class="ai-submit">
+      <span class="ai-summary" id="ai-summary">尚未提供内容</span>
+      <button class="btn ai ai-submit-btn" type="submit">AI 解析题目</button>
+    </div>
   </div>
-  <div class="form-actions">
-    <span class="muted">调用 LLM 拆题（有链接会先抓网页正文，有图片会先做图片识别）；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置</span>
-    <button class="btn ai" type="submit">AI 解析题目</button>
-  </div>
+  <p class="ai-foot">有链接会先抓网页正文，有图片会先做文字识别；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置。</p>
 </form>
 
 <script>
@@ -52,17 +131,24 @@
 // 状态（按钮禁用 + 转圈计时行），响应回来后浏览器跳走，状态自然消失；
 // 出错时服务端重渲染本页，状态同样复位。
 //
-// 图片两种附加方式：文件选择 + 页面内 Ctrl+V 粘贴（剪贴板截图），
-// 共用一个 File 列表，统一写回 input[type=file] 随表单 multipart 提交。
+// 图片三种附加方式（点选 / 拖拽 / Ctrl+V），共用一个 File 列表，
+// 统一写回 input[type=file] 随表单 multipart 提交。
 (function () {
-  var form = document.querySelector('form.stack');
+  var form = document.querySelector('.ai-form');
   var btn = form.querySelector('button[type="submit"]');
   var status = document.getElementById('ai-status');
   var statusText = document.getElementById('ai-status-text');
-  var fileInput = form.querySelector('input[type="file"]');
+  var fileInput = document.getElementById('image-input');
+  var dropzone = document.getElementById('dropzone');
   var thumbs = document.getElementById('paste-thumbs');
   var hint = document.getElementById('paste-hint');
   var hintDefault = hint.textContent;
+  var countChip = document.getElementById('thumb-count');
+  var dzTitle = document.getElementById('dz-title');
+  var dzTitleDefault = dzTitle.textContent;
+  var summary = document.getElementById('ai-summary');
+  var urlInput = form.querySelector('input[name="url"]');
+  var textArea = form.querySelector('textarea[name="text"]');
 
   // 与后端 importer_vision 的 IMAGE_EXTS / MAX_IMAGE_BYTES / MAX_IMAGES 保持一致
   var ALLOWED = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
@@ -103,7 +189,7 @@
     warn('');
   }
 
-  function render() {
+  function renderThumbs() {
     urls.forEach(function (u) { URL.revokeObjectURL(u); });
     urls = [];
     thumbs.innerHTML = '';
@@ -133,20 +219,64 @@
       thumbs.appendChild(box);
     });
     thumbs.hidden = picked.length === 0;
+    countChip.hidden = picked.length === 0;
+    countChip.textContent = picked.length + ' / ' + MAX_IMAGES;
+    dzTitle.textContent = picked.length ? '继续添加图片' : dzTitleDefault;
+  }
+
+  // 底部实时摘要：提交前能一眼看清这次会处理什么
+  function renderSummary() {
+    var parts = [];
+    if (urlInput.value.trim()) parts.push('1 个链接');
+    if (textArea.value.trim()) parts.push('粘贴文本');
+    if (picked.length) parts.push(picked.length + ' 张图片');
+    summary.textContent = parts.length ? '本次将处理：' + parts.join(' + ') : '尚未提供内容';
+    summary.classList.toggle('k-err', parts.length === 0);
   }
 
   function sync() {
     var bag = new DataTransfer();
     picked.forEach(function (f) { bag.items.add(f); });
     fileInput.files = bag.files;
-    render();
+    renderThumbs();
+    renderSummary();
   }
 
-  fileInput.addEventListener('change', function () {
-    Array.prototype.forEach.call(fileInput.files, addFile);
+  function addFiles(list) {
+    Array.prototype.forEach.call(list, addFile);
     sync();
+  }
+
+  // --- 点击 / 键盘：走隐藏的 file input ---
+  dropzone.addEventListener('click', function () { fileInput.click(); });
+  dropzone.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      fileInput.click();
+    }
+  });
+  fileInput.addEventListener('change', function () { addFiles(fileInput.files); });
+
+  // --- 拖拽 ---
+  ['dragenter', 'dragover'].forEach(function (name) {
+    dropzone.addEventListener(name, function (ev) {
+      ev.preventDefault();
+      dropzone.classList.add('dragging');
+    });
+  });
+  ['dragleave', 'dragend'].forEach(function (name) {
+    dropzone.addEventListener(name, function () {
+      dropzone.classList.remove('dragging');
+    });
+  });
+  dropzone.addEventListener('drop', function (ev) {
+    ev.preventDefault();
+    dropzone.classList.remove('dragging');
+    var dt = ev.dataTransfer;
+    if (dt && dt.files && dt.files.length) addFiles(dt.files);
   });
 
+  // --- 页面内 Ctrl+V 粘贴截图（普通文本粘贴不拦截）---
   document.addEventListener('paste', function (ev) {
     var items = (ev.clipboardData && ev.clipboardData.items) || [];
     var files = [];
@@ -156,11 +286,14 @@
         if (f) files.push(f);
       }
     }
-    if (!files.length) return;   // 普通文本粘贴不拦截
+    if (!files.length) return;
     ev.preventDefault();
-    files.forEach(addFile);
-    sync();
+    addFiles(files);
   });
+
+  urlInput.addEventListener('input', renderSummary);
+  textArea.addEventListener('input', renderSummary);
+  renderSummary();
 
   form.addEventListener('submit', function () {
     if (btn.disabled) return;   // 防重复提交
@@ -169,8 +302,7 @@
     status.classList.add('on');
     // 按实际给的输入拼出处理步骤，让等待期间知道自己提交了什么
     var steps = [];
-    var urlInput = form.querySelector('input[name="url"]');
-    if (urlInput && urlInput.value.trim()) steps.push('抓取链接正文');
+    if (urlInput.value.trim()) steps.push('抓取链接正文');
     if (picked.length) steps.push('识别图片文字');
     steps.push('拆题');
     var what = steps.join(' → ');

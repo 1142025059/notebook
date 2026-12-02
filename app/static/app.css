@@ -129,7 +129,8 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .empty-state { padding: 32px; text-align: center; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
 .empty-state p { margin: 0; }
 
-input[type="text"], input[type="search"], select, textarea {
+input[type="text"], input[type="search"], input[type="url"], input[type="email"],
+input[type="number"], input[type="tel"], input[type="password"], select, textarea {
   width: 100%;
   padding: 7px 10px;
   font: inherit;
@@ -879,6 +880,159 @@ details.aicap { padding: 0; }
   cursor: pointer;
 }
 .paste-thumb-del:hover { color: var(--bad); border-color: var(--bad); }
+
+/* ---------- AI 一键导入：表单分块布局（输入内容 / 整理结果 / 提交栏） ---------- */
+.ai-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 760px;
+}
+.panel {
+  padding: 16px 18px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-title { margin: 0; font-size: 14px; font-weight: 600; }
+.panel-note { font-size: 12px; color: var(--muted); text-align: right; }
+
+/* 每一项输入源：标题行（图标 + 名称 + 上限提示）+ 控件 + 灰色说明 */
+.src + .src {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px dashed var(--border);
+}
+.src-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.src-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.src-name svg { flex: none; width: 15px; height: 15px; color: var(--muted); }
+.src-hint { flex: none; font-size: 12px; color: var(--muted); }
+.src-note { margin: 6px 0 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.src .field { margin: 0; }
+.field label { display: block; margin-bottom: 6px; color: var(--text); font-weight: 500; }
+.field .src-note { margin-top: 6px; }
+
+/* 链接输入：左侧内嵌地球图标 */
+.input-icon { position: relative; }
+.input-icon svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  width: 15px;
+  height: 15px;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.input-icon input { padding-left: 33px; }
+.input-icon:focus-within svg { color: var(--primary); }
+
+/* 图片拖拽区：虚线框，hover / 拖入时染成主色 */
+.dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 18px 16px;
+  font-size: 13px;
+  color: var(--muted);
+  text-align: center;
+  background: var(--bg);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+  outline: none;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.dropzone svg { width: 22px; height: 22px; margin-bottom: 4px; }
+.dropzone:hover, .dropzone:focus-visible, .dropzone.dragging {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.dz-sub { font-size: 12px; color: var(--muted); }
+.dropzone.dragging .dz-sub { color: var(--primary); }
+.paste-thumbs { margin-top: 10px; }
+
+/* 名称旁的数量标签（已选 2 / 5） */
+.chip {
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ai);
+  background: var(--ai-soft);
+  border-radius: 999px;
+}
+
+/* 提交栏：左侧进度、右侧摘要 + 主按钮 */
+.ai-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 14px 2px 0;
+  border-top: 1px solid var(--border);
+}
+.ai-submit { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.ai-summary { font-size: 12px; color: var(--muted); }
+.ai-summary.k-err { color: var(--mid); }
+.btn.ai-submit-btn {
+  padding: 8px 20px;
+  font-weight: 500;
+  color: #fff;
+  background: var(--ai);
+  border-color: var(--ai);
+}
+.btn.ai-submit-btn:hover { color: #fff; background: #463da0; border-color: #463da0; }
+.btn.ai-submit-btn:disabled { color: #fff; }
+.ai-foot { margin: 0; font-size: 12px; color: var(--muted); }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 720px) {
+  .panel { padding: 14px; }
+  .panel-head { flex-wrap: wrap; }
+  /* 窗口很窄时先让出空间：面板右上角的辅助说明、每项右侧的上限提示都不占位 */
+  .panel-note { display: none; }
+  .src-head { flex-wrap: wrap; align-items: flex-start; }
+  .src-hint { display: none; }
+  .ai-actions { flex-direction: column; align-items: stretch; }
+  .ai-submit { justify-content: space-between; min-width: 0; }
+  .ai-summary { min-width: 0; }
+}
 
 /* Markdown 气泡（知识问答的 AI 回答）：内容是渲染后的 HTML，取消 pre-wrap
    并收敛块级间距，代码块横向滚动不出格 */
