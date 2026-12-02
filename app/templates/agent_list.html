@@ -1,50 +1,53 @@
 {% extends "base.html" %}
 
-{% block title %}源码问答 · Notebook{% endblock %}
+{% block title %}知识问答 Agent · Notebook{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
-    <h1>源码问答 Agent</h1>
-    <p class="muted">选一个本地源码目录当工作空间：AI 自己用 grep 定位、read 精读，回答带「文件:行号」出处，每次取数过程都能回看。</p>
+    <h1>知识问答 Agent</h1>
+    <p class="muted">
+      先判断你的问题要不要查资料，再自己决定怎么查：涉及源码、文档、简历的细节时去知识库里
+      grep / read，纯通用知识则直接回答。答案带出处，每次检索都能回看。
+    </p>
   </div>
   <div class="head-actions">
+    <a class="btn" href="/knowledge">管理知识库</a>
     <button type="button" class="btn primary" id="agent-add-open">＋ 新建会话</button>
   </div>
 </div>
 
-{% if bad %}
-<p class="chat-err">工作空间路径无效：需要填一个已存在的本地目录。可点「浏览…」逐层选。</p>
-{% endif %}
-
 <div class="card kadd" id="agent-add" hidden>
   <form class="kform" method="post" action="/agent/create">
-    <label>源码目录
-      <div class="kinput-row">
-        <input type="text" name="workspace" placeholder="例如 D:\source\redis" required>
-        <button type="button" class="btn" id="agent-browse-open">浏览…</button>
-      </div>
-    </label>
-    <label>会话名称（可选，留空用目录名）
-      <input type="text" name="name" maxlength="80" placeholder="例如：Redis 源码通读">
+    <label>会话名称（可选，留空按时间生成）
+      <input type="text" name="name" maxlength="80" placeholder="例如：Redis 源码疑问">
     </label>
     <div class="kform-foot">
-      <span class="muted">只读：AI 只能在这个目录里 grep / read，不写文件、不执行命令。仓库很大也没关系，它只按需读片段。</span>
+      <span class="muted">
+        检索范围是整个知识库（当前 <b>{{ source_count }}</b> 个可用来源）：
+        文件夹来源现场扫盘，网页 / PDF 直接搜已解析的文本。
+      </span>
       <button class="btn primary" type="submit">创建</button>
     </div>
   </form>
 </div>
+
+{% if not source_count %}
+<p class="chat-err">
+  知识库还是空的，Agent 现在只能靠通用知识回答。先去 <a href="/knowledge">知识库</a>
+  添加文件夹（只登记路径）或上传 PDF / 网页。
+</p>
+{% endif %}
 
 <ul class="qlist">
   {% for s in sessions %}
   <li class="qitem">
     <a class="qitem-title" href="/agent/{{ s.id }}">{{ s.name }}</a>
     <div class="qitem-meta">
-      <span class="muted k-path" title="{{ s.workspace }}">{{ s.workspace }}</span>
       <span class="muted">{{ s.asked }} 个问题</span>
       <span class="muted">更新 {{ s.updated_at[:16] }}</span>
       <div class="qitem-actions">
         <form method="post" action="/agent/{{ s.id }}/delete"
-              onsubmit="return confirm('确定删除会话「{{ s.name }}」？聊天记录和工具轨迹会一并删除（源码目录不受影响）。')">
+              onsubmit="return confirm('确定删除会话「{{ s.name }}」？聊天记录和检索轨迹会一并删除（知识库来源不受影响）。')">
           <button class="btn small danger" type="submit">删除</button>
         </form>
       </div>
@@ -52,12 +55,10 @@
   </li>
   {% else %}
   <li class="empty">
-    <p>还没有会话，点右上角「新建会话」，选一个源码目录开始提问。</p>
+    <p>还没有会话，点右上角「新建会话」开始提问。</p>
   </li>
   {% endfor %}
 </ul>
-
-{% include "_folder_picker.html" %}
 
 <script>
 (function () {
@@ -69,11 +70,6 @@
       panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       panel.querySelector('input[name="name"]').focus();
     }
-  });
-
-  document.addEventListener('DOMContentLoaded', function () {
-    nbFolderPicker(document.getElementById('agent-browse-open'),
-                   panel.querySelector('input[name="workspace"]'));
   });
 })();
 </script>

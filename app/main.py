@@ -41,9 +41,9 @@ from .ai.llm import (
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
-from .ai.code_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
-                            brief_args_json, prepare_history, run as run_code_agent)
-from .ai.code_tools import ToolError, workspace_root
+from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
+                                 brief_args_json, prepare_history,
+                                 run as run_knowledge_agent)
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
@@ -59,10 +59,10 @@ from .summaries import (SummaryError, create_summary, delete_summary, get_summar
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
+    check_folder,
     extract_html_file,
     extract_pdf,
     fetch_url,
-    scan_folder,
     source_dir,
 )
 from .questions import (bulk_create_questions, ensure_question_set, get_category,
@@ -2656,12 +2656,25 @@ def qa_delete(session_id: int):
     return redirect("/qa")
 
 
-# ---------- 源码问答 Agent ----------
+# ---------- 知识问答 Agent ----------
 
 def get_agent_session(conn, session_id: int):
     return conn.execute(
         "SELECT * FROM agent_sessions WHERE id = ?", (session_id,)
     ).fetchone()
+
+
+def load_agent_sources(conn) -> list[dict]:
+    """Agent 的可检索范围：整个知识库里已就绪的来源。
+
+    content 一并取出（网页 / PDF 的全文在库里），文件夹来源只看 uri，
+    真正读文件发生在工具调用时。
+    """
+    rows = conn.execute(
+        "SELECT id, name, source_type, uri, content FROM knowledge_sources "
+        "WHERE status = 'ready' ORDER BY id"
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def get_agent_history(conn, session_id: int) -> list:
@@ -2687,8 +2700,8 @@ def _steps_by_message(conn, session_id: int) -> dict:
 
 
 @app.get("/agent")
-def agent_list_page(request: Request, bad: str = ""):
-    """源码问答会话列表；bad=1 表示刚才填的工作空间路径不合法。"""
+def agent_list_page(request: Request):
+    """知识问答 Agent 的会话列表。"""
     with db() as conn:
         sessions = conn.execute(
             "SELECT s.*, "
@@ -2697,22 +2710,21 @@ def agent_list_page(request: Request, bad: str = ""):
             "     AND m.role = 'user') AS asked "
             "FROM agent_sessions s ORDER BY s.updated_at DESC"
         ).fetchall()
-    return page(request, "agent_list.html", sessions=sessions, bad=bad == "1")
+        source_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM knowledge_sources WHERE status = 'ready'"
+        ).fetchone()["c"]
+    return page(request, "agent_list.html", sessions=sessions,
+                source_count=source_count)
 
 
 @app.post("/agent/create")
-def agent_create(name: str = Form(""), workspace: str = Form("")):
-    try:
-        root = workspace_root(workspace)
-    except ToolError:
-        return redirect("/agent?bad=1")
-    name = clean_empty_headings(name.strip())[:80] or f"{root.name} 源码问答"
+def agent_create(name: str = Form("")):
+    name = clean_empty_headings(name.strip())[:80] or f"问答 {now()[:16]}"
     with db() as conn:
         ts = now()
         cur = conn.execute(
-            "INSERT INTO agent_sessions (name, workspace, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?)",
-            (name, str(root), ts, ts),
+            "INSERT INTO agent_sessions (name, created_at, updated_at) VALUES (?, ?, ?)",
+            (name, ts, ts),
         )
         session_id = cur.lastrowid
     return redirect(f"/agent/{session_id}")
@@ -2726,7 +2738,7 @@ def render_agent_session(request: Request, session_id: int):
         rows = get_agent_history(conn, session_id)
         steps = _steps_by_message(conn, session_id)
         usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
-        workspace_ok = Path(current["workspace"]).is_dir()
+        sources = load_agent_sources(conn)
     messages = []
     for row in rows:
         item = dict(row)
@@ -2738,9 +2750,10 @@ def render_agent_session(request: Request, session_id: int):
     return page(
         request, "agent_session.html",
         current=current, messages=messages, usage=usage,
-        context_window=get_context_window("code_agent"),
-        workspace_ok=workspace_ok, max_steps=MAX_AGENT_STEPS,
-        configured=is_configured("code_agent"),
+        sources=sources,
+        context_window=get_context_window("knowledge_agent"),
+        max_steps=MAX_AGENT_STEPS,
+        configured=is_configured("knowledge_agent"),
         back=f"/agent/{session_id}",
     )
 
@@ -2764,8 +2777,9 @@ def agent_send(session_id: int, body: QuizSendIn):
             return {"ok": False, "error": "会话不存在"}
         if not content:
             return {"ok": False, "error": "消息内容为空"}
-        budget = get_context_window("code_agent")
+        budget = get_context_window("knowledge_agent")
         history = prepare_history(get_agent_history(conn, session_id), budget)
+        sources = load_agent_sources(conn)
         cur = conn.execute(
             "INSERT INTO agent_messages (session_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",
@@ -2773,7 +2787,6 @@ def agent_send(session_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
-    workspace = session["workspace"]
     turn = chat_turn.register(
         _normalize_turn_id(body.turn_id),
         _rollback_user_message("agent_messages", user_msg_id),
@@ -2782,9 +2795,9 @@ def agent_send(session_id: int, body: QuizSendIn):
     def sse():
         try:
             try:
-                cfgs = resolve_configs("code_agent")
-                gen = run_code_agent(workspace, history, content, cfgs,
-                                     budget_tokens=budget)
+                cfgs = resolve_configs("knowledge_agent")
+                gen = run_knowledge_agent(sources, history, content, cfgs,
+                                          budget_tokens=budget)
             except (AIError, AgentError) as exc:
                 with db() as conn:
                     conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
@@ -2873,28 +2886,11 @@ def agent_stop(session_id: int, body: QuizSendIn):
 
 @app.post("/agent/{session_id}/reset")
 def agent_reset(session_id: int):
-    """重新开始：清空对话与轨迹，工作空间不变。"""
+    """重新开始：清空对话与轨迹（检索范围始终是整个知识库，无需重置）。"""
     with db() as conn:
         if get_agent_session(conn, session_id) is None:
             return redirect("/agent")
         conn.execute("DELETE FROM agent_messages WHERE session_id = ?", (session_id,))
-    return redirect(f"/agent/{session_id}")
-
-
-@app.post("/agent/{session_id}/workspace")
-def agent_change_workspace(session_id: int, workspace: str = Form("")):
-    """换工作空间：历史对话保留（它记的是上一轮的结论），新问题按新目录取数。"""
-    try:
-        root = workspace_root(workspace)
-    except ToolError:
-        return redirect(f"/agent/{session_id}")
-    with db() as conn:
-        if get_agent_session(conn, session_id) is None:
-            return redirect("/agent")
-        conn.execute(
-            "UPDATE agent_sessions SET workspace = ?, updated_at = ? WHERE id = ?",
-            (str(root), now(), session_id),
-        )
     return redirect(f"/agent/{session_id}")
 
 
@@ -2928,7 +2924,8 @@ def _run_extraction(conn, source_id: int) -> None:
         elif row["source_type"] == "url":
             content, meta = fetch_url(row["uri"])
         else:
-            content, meta = scan_folder(Path(row["uri"]))
+            # 文件夹只登记地址：确认目录还在就行，不读取、不聚合内容
+            content, meta = "", check_folder(Path(row["uri"]))
     except KnowledgeError as exc:
         conn.execute(
             "UPDATE knowledge_sources SET status = 'failed', error = ?, updated_at = ? WHERE id = ?",

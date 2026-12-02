@@ -1,8 +1,13 @@
-"""知识库内容解析：PDF 文本抽取、网页正文抓取、源码文件夹扫描。
+"""知识库来源录入：PDF 抽文本、网页抓正文、文件夹登记路径。
 
-三种来源统一产出纯文本，写回 knowledge_sources.content，供列表预览
-和后续 AI 问答检索引用。解析失败抛 KnowledgeError（原始录入仍保留，
-可通过「重新解析」重试），不抛异常的输入错误在路由层提前拦截。
+三类来源的存储策略不同：
+- PDF / 网页：解析成纯文本写回 `knowledge_sources.content`，供预览和检索；
+- 文件夹：**只记录目录地址**，不预先读取、不聚合全文。目录可能很大（Redis
+  源码十几万文件 / 十几 MB），把它读成一段文本既装不下也没意义——真正
+  要用的时候由「知识问答 Agent」现场 grep / read（见 app/ai/kb_tools.py）。
+
+解析失败抛 KnowledgeError（原始录入仍保留，可通过「重新解析」重试），
+不抛异常的输入错误在路由层提前拦截。
 """
 
 import os
@@ -18,22 +23,7 @@ FILES_DIR = ROOT / "data" / "files" / "knowledge"
 # 同步解析在请求内完成，对超大输入设上限防止拖垮接口
 MAX_FILE_BYTES = 50 * 1024 * 1024   # PDF 原文件大小上限
 MAX_FETCH_BYTES = 2 * 1024 * 1024   # 网页 HTML 读取上限
-MAX_CONTENT_CHARS = 300_000         # 写入库的解析文本长度上限
-MAX_FOLDER_FILES = 400              # 文件夹最多读取的文本文件数
-MAX_TEXT_FILE_BYTES = 200 * 1024    # 文件夹内单个文件的读取上限
-
-FOLDER_SKIP_DIRS = {
-    ".git", ".svn", ".idea", ".vscode", "__pycache__",
-    "node_modules", ".venv", "venv", "dist", "build",
-    ".pytest_cache", ".mypy_cache",
-}
-TEXT_EXTS = {
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", ".go", ".java",
-    ".kt", ".rs", ".c", ".h", ".cpp", ".hpp", ".cs", ".php", ".rb", ".sh",
-    ".ps1", ".bat", ".sql", ".html", ".css", ".scss", ".vue", ".md",
-    ".txt", ".yaml", ".yml", ".json", ".toml", ".ini", ".cfg", ".conf",
-    ".xml", ".gradle", ".properties", ".proto", ".tf", ".env",
-}
+MAX_CONTENT_CHARS = 300_000         # 写入库的解析文本长度上限（PDF / 网页）
 
 
 class KnowledgeError(Exception):
@@ -163,48 +153,12 @@ def _html_to_text(page: str) -> str:
 
 # ---------- 文件夹 ----------
 
-def scan_folder(folder: Path) -> tuple[str, dict]:
-    """扫描源码/文档文件夹，聚合文本文件内容，返回 (文本, meta)。"""
+def check_folder(folder: Path) -> dict:
+    """文件夹来源只登记地址：确认目录还在就算成功，不读取内容。"""
     if not folder.is_dir():
-        raise KnowledgeError("文件夹不存在或已被移动")
-    chunks: list[str] = []
-    file_count = 0
-    budget = MAX_CONTENT_CHARS
-    for path in _iter_text_files(folder):
-        if file_count >= MAX_FOLDER_FILES or budget <= 0:
-            break
-        try:
-            with path.open("rb") as fh:
-                data = fh.read(MAX_TEXT_FILE_BYTES)
-        except OSError:
-            continue
-        text = None
-        for enc in ("utf-8", "gbk"):
-            try:
-                text = data.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if text is None:
-            continue  # 二进制或未知编码文件，跳过
-        rel = path.relative_to(folder).as_posix()
-        chunk = f"=== {rel} ===\n{text.strip()}\n"
-        chunks.append(chunk)
-        budget -= len(chunk)
-        file_count += 1
-    if not chunks:
-        raise KnowledgeError("文件夹里没有可读取的文本文件（只扫描代码/文档类后缀）")
-    meta = {"file_count": file_count}
-    if file_count >= MAX_FOLDER_FILES or budget <= 0:
-        meta["truncated"] = True
-    return cap_text("".join(chunks)), meta
-
-
-def _iter_text_files(folder: Path):
-    for dirpath, dirnames, filenames in os.walk(folder):
-        # 原地改 dirnames 才能剪枝，不进依赖目录
-        dirnames[:] = [d for d in dirnames if d.lower() not in FOLDER_SKIP_DIRS]
-        for fn in sorted(filenames):
-            path = Path(dirpath) / fn
-            if path.suffix.lower() in TEXT_EXTS:
-                yield path
+        raise KnowledgeError("文件夹不存在或已被移动，请重新选择路径")
+    try:
+        entries = sum(1 for _ in os.scandir(folder))
+    except OSError:
+        entries = 0
+    return {"entries": entries}

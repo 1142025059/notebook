@@ -29,7 +29,7 @@
     <a class="btn" href="/knowledge/{{ item.id }}/file" target="_blank">查看原文件</a>
     {% endif %}
     <form method="post" action="/knowledge/{{ item.id }}/refresh">
-      <button class="btn" type="submit">重新解析</button>
+      <button class="btn" type="submit">{{ '检查路径' if item.source_type == 'folder' else '重新解析' }}</button>
     </form>
     <form method="post" action="/knowledge/{{ item.id }}/delete"
           onsubmit="return confirm('确定删除「{{ item.name }}」？{% if item.source_type == 'pdf' %}上传的原文件会一并删除。{% endif %}')">
@@ -39,7 +39,7 @@
 </div>
 
 {% if item.status == 'failed' %}
-<div class="k-failnote">解析失败：{{ item.error }}（原始内容仍保留，可点击「重新解析」重试）</div>
+<div class="k-failnote">{{ '路径检查失败' if item.source_type == 'folder' else '解析失败' }}：{{ item.error }}（原始内容仍保留，可点击{{ '「检查路径」' if item.source_type == 'folder' else '「重新解析」' }}重试）</div>
 {% endif %}
 
 <div class="card kmeta">
@@ -47,12 +47,23 @@
   <div><span class="kmeta-k">链接</span><a href="{{ item.uri }}" target="_blank" rel="noopener">{{ item.uri }}</a></div>
   {% elif item.source_type == 'folder' %}
   <div><span class="kmeta-k">路径</span><span>{{ item.uri }}</span></div>
+  <div><span class="kmeta-k">顶层条目</span><span>{{ (item.meta|fromjson).entries or 0 }} 个</span></div>
   {% else %}
   <div><span class="kmeta-k">文件</span><span>{{ item.file_size|filesize }}{% if (item.meta|fromjson).pages %} · {{ (item.meta|fromjson).pages }} 页{% endif %}</span></div>
   {% endif %}
   <div><span class="kmeta-k">更新</span><span>{{ item.updated_at[:16] }}</span></div>
 </div>
 
+{% if item.source_type == 'folder' %}
+<div class="card">
+  <h2>按需检索</h2>
+  <p class="muted">
+    文件夹来源只登记路径，库里的 content 是空的——内容在「知识问答 Agent」需要时现场读取。
+    提问涉及这个目录时，它会自己 grep 定位、read 精读，并在回答里标出
+    <code>来源·相对路径:行号</code>。
+  </p>
+</div>
+{% else %}
 <div class="card">
   <h2>解析内容</h2>
   {% if item.content %}
@@ -61,4 +72,5 @@
   <p class="muted">暂无解析内容。</p>
   {% endif %}
 </div>
+{% endif %}
 {% endblock %}

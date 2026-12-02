@@ -326,13 +326,12 @@ CREATE TABLE IF NOT EXISTS qa_questions (
 );
 CREATE INDEX IF NOT EXISTS idx_qa_questions_session ON qa_questions(session_id);
 
--- 源码问答 Agent 会话：一场会话绑定一个本地目录作为工作空间。
--- 与「知识问答」的区别是取数方式：那边把材料全量塞进上下文，这边把目录
--- 当只读数据库，模型按需用 grep / read 取证，上下文里只有本次读到的片段。
+-- 知识问答 Agent 会话：一场会话一条对话线，检索范围是整个知识库
+-- （不绑定单个目录）。与「知识问答」的区别是取数方式：那边把材料全量塞
+-- 进上下文，这边把知识库当只读索引，模型自己决定要不要查、查哪个来源。
 CREATE TABLE IF NOT EXISTS agent_sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
-    workspace  TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -440,6 +439,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_ai_review_schemes(conn)
     _migrate_ai_review_schemes_fix(conn)
     _migrate_seed_ai_prompts(conn)
+    _migrate_folder_sources_path_only(conn)
+    _migrate_agent_scope_to_kb(conn)
 
 
 def _migrate_ai_multi_config(conn: sqlite3.Connection) -> None:
@@ -875,3 +876,36 @@ def _migrate_reviews_to_question(conn: sqlite3.Connection) -> None:
     """)
     conn.execute("DROP TABLE reviews")
     conn.execute("ALTER TABLE reviews_new RENAME TO reviews")
+
+
+def _migrate_folder_sources_path_only(conn: sqlite3.Connection) -> None:
+    """文件夹来源改为「只登记路径」：清掉早期聚合出来的全文。
+
+    旧实现会把文件夹里的代码/文档拼成几十万字塞进 content（还有 30 万字
+    截断），既没用又误导（列表上显示「已解析 300012 字」）。现在文件夹的
+    内容由 Agent 现场 grep / read，这里把存量 content 清空、状态归位。
+    """
+    conn.execute(
+        "UPDATE knowledge_sources SET content = '', meta = '{}', status = 'ready', error = '' "
+        "WHERE source_type = 'folder' AND (content != '' OR meta != '{}')"
+    )
+
+
+def _migrate_agent_scope_to_kb(conn: sqlite3.Connection) -> None:
+    """Agent 从「绑定单个工作空间」改为「检索整个知识库」。
+
+    - 去掉 agent_sessions.workspace 列（空表或历史行都不再需要它）；
+    - 旧能力 key `code_agent` 的提示词是早期版本，删掉让新提示词重新种入；
+      已有的 API 配置则平移到新 key，免得用户重配。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_sessions)")}
+    if "workspace" in cols:
+        try:
+            conn.execute("ALTER TABLE agent_sessions DROP COLUMN workspace")
+        except sqlite3.OperationalError:
+            pass   # 老版本 sqlite 不支持 DROP COLUMN，留着不用也不影响
+    conn.execute("DELETE FROM ai_prompts WHERE capability = 'code_agent'")
+    conn.execute(
+        "UPDATE ai_capability_configs SET capability = 'knowledge_agent' "
+        "WHERE capability = 'code_agent'"
+    )

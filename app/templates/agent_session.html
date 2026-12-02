@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 
-{% block title %}{{ current.name }} · 源码问答{% endblock %}
+{% block title %}{{ current.name }} · 知识问答 Agent{% endblock %}
 {% block content %}
 <div class="breadcrumb">
-  <a href="/agent">源码问答</a>
+  <a href="/agent">知识问答 Agent</a>
   <span>/</span>
   <span>{{ current.name }}</span>
 </div>
@@ -12,14 +12,13 @@
   <div>
     <h1>{{ current.name }}</h1>
     <p class="muted">
-      工作空间 <span class="k-path" title="{{ current.workspace }}">{{ current.workspace }}</span>
+      检索范围：整个知识库（{{ sources|length }} 个可用来源）
       · 创建 {{ current.created_at[:16] }}
-      {% if not workspace_ok %}<span class="k-err">目录已不存在，请更换</span>{% endif %}
     </p>
   </div>
   <div class="head-actions">
     <form method="post" action="/agent/{{ current.id }}/reset"
-          onsubmit="return confirm('重新开始这场对话？聊天记录和工具轨迹会清空，源码目录不受影响。')">
+          onsubmit="return confirm('重新开始这场对话？聊天记录和检索轨迹会清空，知识库不受影响。')">
       <button class="btn" type="submit">重新开始</button>
     </form>
     <a class="btn" href="/agent">返回</a>
@@ -27,25 +26,24 @@
 </div>
 
 <details class="card agent-ws">
-  <summary>更换工作空间</summary>
-  <form class="kform" method="post" action="/agent/{{ current.id }}/workspace">
-    <label>源码目录
-      <div class="kinput-row">
-        <input type="text" name="workspace" value="{{ current.workspace }}" required>
-        <button type="button" class="btn" id="agent-browse-open">浏览…</button>
-      </div>
-    </label>
-    <div class="kform-foot">
-      <span class="muted">只改目录，已有对话保留；新问题按新目录重新取数。</span>
-      <button class="btn primary" type="submit">保存</button>
+  <summary>可检索的来源</summary>
+  <div class="agent-trace-body" style="padding-top:4px">
+    {% for s in sources %}
+    <div class="agent-step">
+      <span class="agent-step-tool">{{ '文件夹' if s.source_type == 'folder' else s.source_type|upper }}</span>
+      <span class="agent-step-args">{{ s.name }}</span>
+      <span class="agent-step-out" title="{{ s.uri }}">{{ s.uri if s.source_type == 'folder' else (s.content|length ~ ' 字') }}</span>
     </div>
-  </form>
+    {% else %}
+    <p class="muted">知识库还是空的：Agent 只会用通用知识回答。去<a href="/knowledge">知识库</a>添加来源。</p>
+    {% endfor %}
+  </div>
 </details>
 
 <section class="card">
   {% if not configured %}
   <p class="chat-err" style="align-self:flex-start">
-    这个能力还没有 API 配置。请先到 <a href="/ai-config/code_agent">AI 配置 · 源码问答 Agent</a>
+    这个能力还没有 API 配置。请先到 <a href="/ai-config/knowledge_agent">AI 配置 · 知识问答 Agent</a>
     选一个<b>支持工具调用（function calling）</b>的模型，否则发问会直接报错。
   </p>
   {% endif %}
@@ -87,11 +85,10 @@
   </div>
 </section>
 <p class="muted chat-footnote">
-  AI 每轮最多发起 {{ max_steps }} 次 grep / read：先定位再精读，答案里的「文件:行号」可以回源码核对。
-  模型与提示词在 <a href="/ai-config/code_agent">AI 配置</a> 页调整（需要支持工具调用的模型）。
+  每轮最多 {{ max_steps }} 次检索：模型先判断要不要查，再决定 grep 还是 read。
+  出处格式为「来源·路径:行号」，可回知识库核对。
+  模型与提示词在 <a href="/ai-config/knowledge_agent">AI 配置</a> 页调整（需要支持工具调用的模型）。
 </p>
-
-{% include "_folder_picker.html" %}
 
 <script>
 // 与知识问答页同一套流式渲染，区别是多两种事件：
@@ -112,8 +109,6 @@
   document.addEventListener('DOMContentLoaded', function () {
     composer = nbChatInput(form, input, sendBtn, stopTurn);
     nbCtxInit(document.getElementById('ctx-usage'));
-    nbFolderPicker(document.getElementById('agent-browse-open'),
-                   document.querySelector('.agent-ws input[name="workspace"]'));
   });
 
   function stopTurn() {

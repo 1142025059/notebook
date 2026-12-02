@@ -77,7 +77,7 @@
     </label>
     {{ cat_field }}
     <div class="kform-foot">
-      <span class="muted">扫描文件夹内的代码和文档文件（跳过 node_modules、.git 等），按引用记录路径，不复制文件。</span>
+      <span class="muted">只登记目录地址，不复制、不预先读取内容；「知识问答 Agent」需要时会现场检索这个目录（跳过 node_modules、.git 等）。</span>
       <button class="btn primary" type="submit">添加</button>
     </div>
   </form>
@@ -107,7 +107,6 @@
       <span class="muted">{{ item.file_size|filesize }}{% if (item.meta|fromjson).pages %} · {{ (item.meta|fromjson).pages }} 页{% endif %}</span>
       {% elif item.source_type == 'folder' %}
       <span class="muted k-path" title="{{ item.uri }}">{{ item.uri }}</span>
-      <span class="muted">{{ (item.meta|fromjson).file_count or 0 }} 个文本文件</span>
       {% endif %}
       {% if item.content %}<span class="muted">已解析 {{ item.content|length }} 字</span>{% endif %}
       <span class="muted">添加 {{ item.created_at[:16] }}</span>
@@ -119,7 +118,7 @@
         <a class="btn small" href="/knowledge/{{ item.id }}/file" target="_blank">查看原文件</a>
         {% endif %}
         <form method="post" action="/knowledge/{{ item.id }}/refresh">
-          <button class="btn small" type="submit">重新解析</button>
+          <button class="btn small" type="submit">{{ '检查路径' if item.source_type == 'folder' else '重新解析' }}</button>
         </form>
         <form method="post" action="/knowledge/{{ item.id }}/delete"
               onsubmit="return confirm('确定删除「{{ item.name }}」？{% if item.source_type == 'pdf' %}上传的原文件会一并删除。{% endif %}')">

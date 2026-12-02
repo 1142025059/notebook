@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from app.ai import code_agent
-from app.ai.code_agent import AgentError
+from app.ai import knowledge_agent
+from app.ai.knowledge_agent import AgentError
 
 
 def fake_turns(turns, captured):
@@ -33,13 +33,14 @@ def fake_turns(turns, captured):
     return fake
 
 
-def drive(root, turns, question="rehash 是怎么实现的？", history=None, captured=None):
+def drive(sources, turns, question="rehash 是怎么实现的？", history=None, captured=None):
     """跑完一轮 Agent，返回 (事件列表, 结果)。"""
     captured = captured if captured is not None else []
     turns = list(turns)
-    with patch.object(code_agent.llm, "chat_tools_stream", fake_turns(turns, captured)), \
-            patch.object(code_agent.llm, "load_active_prompt", return_value="你是源码助手"):
-        gen = code_agent.run(root, history or [], question, [("http://fake", "k", "m")])
+    with patch.object(knowledge_agent.llm, "chat_tools_stream", fake_turns(turns, captured)), \
+            patch.object(knowledge_agent.llm, "load_active_prompt", return_value="你是知识问答助手"):
+        gen = knowledge_agent.run(sources, history or [], question,
+                                  [("http://fake", "k", "m")])
         events = []
         while True:
             try:
@@ -48,60 +49,82 @@ def drive(root, turns, question="rehash 是怎么实现的？", history=None, ca
                 return events, stop.value
 
 
-class AgentLoopTest(unittest.TestCase):
+class KnowledgeAgentTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        (self.root / "src").mkdir()
+        self.root = Path(self.tmp.name) / "repo"
+        (self.root / "src").mkdir(parents=True)
         (self.root / "src" / "dict.c").write_text(
             "int dictRehash(dict *d, int n) {\n    return 0;\n}\n", encoding="utf-8")
         (self.root / "README.md").write_text("说明\n", encoding="utf-8")
+        self.sources = [
+            {"id": 1, "name": "redis", "source_type": "folder",
+             "uri": str(self.root), "content": ""},
+            {"id": 2, "name": "缓存笔记", "source_type": "url",
+             "uri": "https://example.com", "content": "第一行\nrehash 是渐进式的\n"},
+        ]
 
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_direct_answer_without_tools(self):
+        """不需要查资料时模型不调工具，直接作答——这正是「先判断要不要查」。"""
+        events, result = drive(self.sources, [{"text": ["渐进式 rehash 就是……"]}])
+        self.assertEqual(result["answer"], "渐进式 rehash 就是……")
+        self.assertEqual(result["steps"], [])
+        self.assertEqual([k for k, _ in events], ["text"])
+
     def test_grep_then_read_then_answer(self):
         turns = [
-            {"text": ["我先查一下。\n"], "calls": [
+            {"text": ["我查一下。\n"], "calls": [
                 {"id": "c1", "name": "grep", "arguments": json.dumps({"pattern": "dictRehash"})}
             ]},
             {"calls": [
                 {"id": "c2", "name": "read",
-                 "arguments": json.dumps({"path": "src/dict.c", "start": 1, "end": 3})}
+                 "arguments": json.dumps({"source": "redis", "path": "src/dict.c",
+                                          "start": 1, "end": 2})}
             ]},
-            {"text": ["在 ", "`src/dict.c:1` ", "实现。"]},
+            {"text": ["在 ", "`redis/src/dict.c:1` ", "实现。"]},
         ]
-        events, result = drive(self.root, turns)
+        events, result = drive(self.sources, turns)
 
         texts = "".join(payload for kind, payload in events if kind == "text")
-        self.assertIn("src/dict.c:1", texts)
         self.assertEqual(result["answer"], texts)
+        self.assertIn("redis/src/dict.c:1", texts)
         self.assertEqual([s["tool"] for s in result["steps"]], ["grep", "read"])
         self.assertTrue(all(s["ok"] for s in result["steps"]))
         self.assertEqual(result["usage"], {"prompt_tokens": 30, "completion_tokens": 15})
+        self.assertEqual([k for k, _ in events][:4], ["text", "step", "tool", "step"])
 
-        kinds = [kind for kind, _ in events]
-        self.assertEqual(kinds[:4], ["text", "step", "tool", "step"])
+    def test_system_prompt_lists_sources(self):
+        captured = []
+        drive(self.sources, [{"text": ["好"]}], captured=captured)
+        system = captured[0]["messages"][0]["content"]
+        self.assertIn("## 当前知识库", system)
+        self.assertIn("[文件夹] redis", system)
+        self.assertIn("[URL] 缓存笔记", system)
+        self.assertIn("你是知识问答助手", system)
 
-    def test_tool_result_is_fed_back_with_matching_id(self):
+    def test_empty_kb_tells_model_not_to_search(self):
+        captured = []
+        drive([], [{"text": ["直接答"]}], captured=captured)
+        system = captured[0]["messages"][0]["content"]
+        self.assertIn("知识库现在是空的", system)
+
+    def test_tool_result_fed_back_with_matching_id(self):
         turns = [
             {"calls": [{"id": "c1", "name": "grep",
                         "arguments": json.dumps({"pattern": "dictRehash"})}]},
             {"text": ["好了"]},
         ]
         captured = []
-        drive(self.root, turns, captured=captured)
-
+        drive(self.sources, turns, captured=captured)
         second = captured[1]["messages"]
-        assistant = [m for m in second if m.get("tool_calls")]
-        self.assertEqual(len(assistant), 1)
-        self.assertEqual(assistant[0]["tool_calls"][0]["id"], "c1")
-        tool_msg = [m for m in second if m.get("role") == "tool"]
-        self.assertEqual(len(tool_msg), 1)
-        self.assertEqual(tool_msg[0]["tool_call_id"], "c1")
-        self.assertIn("src/dict.c", tool_msg[0]["content"])
-        # 最终轮不再带工具定义之外的变化：答案轮仍是带工具请求（由模型自行收尾）
-        self.assertTrue(captured[1]["tools"])
+        assistant = [m for m in second if m.get("tool_calls")][0]
+        tool_msg = [m for m in second if m.get("role") == "tool"][0]
+        self.assertEqual(assistant["tool_calls"][0]["id"], "c1")
+        self.assertEqual(tool_msg["tool_call_id"], "c1")
+        self.assertIn("redis/src/dict.c", tool_msg["content"])
 
     def test_missing_id_is_synthesized(self):
         turns = [
@@ -109,7 +132,7 @@ class AgentLoopTest(unittest.TestCase):
             {"text": ["好"]},
         ]
         captured = []
-        drive(self.root, turns, captured=captured)
+        drive(self.sources, turns, captured=captured)
         assistant = [m for m in captured[1]["messages"] if m.get("tool_calls")][0]
         tool_msg = [m for m in captured[1]["messages"] if m.get("role") == "tool"][0]
         self.assertTrue(assistant["tool_calls"][0]["id"])
@@ -117,12 +140,10 @@ class AgentLoopTest(unittest.TestCase):
 
     def test_duplicate_call_is_not_re_executed(self):
         call = {"name": "grep", "arguments": json.dumps({"pattern": "dictRehash"})}
-        turns = [
-            {"calls": [dict(call, id="a")]},
-            {"calls": [dict(call, id="b")]},
-            {"text": ["结论"]},
-        ]
-        _, result = drive(self.root, turns)
+        turns = [{"calls": [dict(call, id="a")]},
+                 {"calls": [dict(call, id="b")]},
+                 {"text": ["结论"]}]
+        _, result = drive(self.sources, turns)
         self.assertEqual(len(result["steps"]), 2)
         self.assertIn("完全相同", result["steps"][1]["result"])
 
@@ -134,7 +155,7 @@ class AgentLoopTest(unittest.TestCase):
             ]},
             {"text": ["换个方式说"]},
         ]
-        _, result = drive(self.root, turns)
+        _, result = drive(self.sources, turns)
         self.assertFalse(result["steps"][0]["ok"])
         self.assertIn("不是合法 JSON", result["steps"][0]["result"])
         self.assertFalse(result["steps"][1]["ok"])
@@ -142,21 +163,30 @@ class AgentLoopTest(unittest.TestCase):
 
     def test_path_escape_is_refused_but_run_continues(self):
         turns = [
-            {"calls": [{"id": "x", "name": "read", "arguments": json.dumps({"path": "../x.txt"})}]},
+            {"calls": [{"id": "x", "name": "read",
+                        "arguments": json.dumps({"source": "redis", "path": "../x.txt"})}]},
             {"text": ["越界了"]},
         ]
-        _, result = drive(self.root, turns)
+        _, result = drive(self.sources, turns)
         self.assertFalse(result["steps"][0]["ok"])
-        self.assertIn("超出工作空间", result["steps"][0]["result"])
+        self.assertIn("超出该来源目录", result["steps"][0]["result"])
+
+    def test_unknown_source_is_fed_back(self):
+        turns = [
+            {"calls": [{"id": "x", "name": "grep",
+                        "arguments": json.dumps({"pattern": "x", "source": "不存在的库"})}]},
+            {"text": ["没这个来源"]},
+        ]
+        _, result = drive(self.sources, turns)
+        self.assertFalse(result["steps"][0]["ok"])
+        self.assertIn("找不到来源", result["steps"][0]["result"])
 
     def test_force_final_answer_after_max_steps(self):
-        call = {"name": "grep", "arguments": json.dumps({"pattern": "dictRehash"})}
-
         def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
             captured.append({"messages": [dict(m) for m in messages], "tools": list(tools)})
-            only_one = {"pattern": "ds_" + str(len(captured))}
-            call_now = dict(call, id="c%d" % len(captured),
-                            arguments=json.dumps(only_one))
+            n = len(captured)
+            call_now = {"id": f"c{n}", "name": "grep",
+                        "arguments": json.dumps({"pattern": f"pattern_{n}"})}
 
             def gen():
                 if not tools:
@@ -168,9 +198,9 @@ class AgentLoopTest(unittest.TestCase):
             return gen()
 
         captured = []
-        with patch.object(code_agent.llm, "chat_tools_stream", endless), \
-                patch.object(code_agent.llm, "load_active_prompt", return_value="p"):
-            gen = code_agent.run(self.root, [], "问题", [("http://fake", "k", "m")])
+        with patch.object(knowledge_agent.llm, "chat_tools_stream", endless), \
+                patch.object(knowledge_agent.llm, "load_active_prompt", return_value="p"):
+            gen = knowledge_agent.run(self.sources, [], "问题", [("http://fake", "k", "m")])
             while True:
                 try:
                     next(gen)
@@ -180,29 +210,23 @@ class AgentLoopTest(unittest.TestCase):
 
         self.assertEqual(result["answer"], "收尾回答")
         self.assertTrue(result["truncated"])
-        self.assertEqual(len(result["steps"]), code_agent.MAX_STEPS)
-        # 最后一轮请求不带工具，且追加了明确的收尾要求
+        self.assertEqual(len(result["steps"]), knowledge_agent.MAX_STEPS)
         self.assertEqual(captured[-1]["tools"], [])
         self.assertIn("工具调用次数已到上限", captured[-1]["messages"][-1]["content"])
 
     def test_empty_answer_raises(self):
         with self.assertRaises(AgentError):
-            drive(self.root, [{"text": []}])
-
-    def test_missing_workspace_raises(self):
-        with self.assertRaises(AgentError):
-            drive(self.root / "不存在", [{"text": ["x"]}])
+            drive(self.sources, [{"text": []}])
 
     def test_history_is_trimmed_and_text_only(self):
         rows = [{"role": "user", "content": "旧问题"},
                 {"role": "assistant", "content": "旧回答"}]
         captured = []
-        drive(self.root, [{"text": ["新回答"]}], history=code_agent.prepare_history(rows, 0),
-              captured=captured)
+        drive(self.sources, [{"text": ["新回答"]}],
+              history=knowledge_agent.prepare_history(rows, 0), captured=captured)
         msgs = captured[0]["messages"]
         self.assertEqual([m["role"] for m in msgs], ["system", "user", "assistant", "user"])
         self.assertEqual(msgs[1]["content"], "旧问题")
-        self.assertIn("本会话的工作空间", msgs[0]["content"])
 
 
 if __name__ == "__main__":

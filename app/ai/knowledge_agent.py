@@ -1,36 +1,32 @@
-"""源码问答 Agent：让模型自己 grep / read，循环到能回答为止。
+"""知识问答 Agent：先判断要不要查知识库，再决定怎么查。
 
-与「知识问答」的根本差别在取数方式。知识问答是把材料全量塞进一条消息，
-上下文长度决定它能看多少；这里上下文里只有模型本次主动读到的几段代码，
-仓库多大都一样——靠的是「工具 + 循环」：
+和「知识问答」的关系：那是单次调用（材料全量塞进上下文，靠预算截断兜底），
+这条链路是循环——模型自己决定有没有必要查、查什么、查到哪一步够用：
 
-    system(提示词 + 工作空间) + 历史 + 本轮问题
-      ↓ 模型决定调哪个工具
-    grep / read ──► 结果截断后回灌 ──┐
-      ↑                              │
-      └────────── 没答完就再来一轮 ───┘
-      ↓ 不再调工具
-    带「文件:行号」的回答
+    system(提示词 + 知识库清单) + 历史 + 本轮问题
+      ↓ 模型先判断：这题需要查资料吗？
+      不需要 ──────────────────────────────► 直接回答
+      需要 ↓
+    grep（先 files 定性、再 content 定位）/ read（精读片段）
+      ↓ 结果截断后回灌，不够就再查一轮（最多 MAX_STEPS 轮）
+    带出处（来源 + 路径:行号）的回答
 
 几个刻意的取舍：
-- 最多 MAX_STEPS 轮：模型偶尔会在两个文件之间反复横跳，没有硬上限会一直烧钱；
-  到顶后强制一次不带工具的收尾请求，让它务必给出回答。
+- 最多 MAX_STEPS 轮：模型偶尔在两个文件间反复横跳，没有硬上限会一直烧钱；
+  到顶后去掉工具、追加一条收尾要求，逼它用现有证据作答。
 - 工具结果必截断：一次 `grep rehash` 能出几百行，原样回灌直接吃满窗口。
-- 同参数的重复调用不再执行，直接把上次结果还回去，省一次扫盘。
-- 历史只回放问答正文，不回放工具轨迹：轨迹存库供人查看，但重放会让每轮
-  上下文越滚越大。
+- 同参数重复调用不再执行，直接还回上次结果，省一次扫盘。
+- 历史只回放问答正文，不回放工具轨迹：轨迹落库供人查看，重放会让上下文越滚越大。
 """
 
 import json
-import os
 
 from . import llm
-from .code_tools import TOOL_NAMES, TOOLS, ToolError, clip, run_tool, workspace_root
 from .context import fit_history, usable_budget
+from .kb_tools import (TOOL_NAMES, TOOLS, ToolError, clip, run_tool, source_brief)
 
 MAX_STEPS = 6                 # 工具循环轮数上限
 MAX_HISTORY_SHARE = 0.45      # 历史最多占上下文预算的比例，其余留给工具结果
-MAX_TREE_ENTRIES = 24         # 系统提示里列出的顶层条目数
 STORE_RESULT_CHARS = 600      # 落库的轨迹摘要长度（模型看到的可以更长）
 
 
@@ -38,32 +34,17 @@ class AgentError(Exception):
     """Agent 无法完成本轮（未配置、模型不支持工具、没给回答）。"""
 
 
-def _tree_hint(root) -> str:
-    """顶层目录/文件概览：让模型一开始就知道仓库长什么样，省掉一次盲搜。"""
-    try:
-        entries = sorted(os.scandir(root), key=lambda e: (not e.is_dir(), e.name))
-    except OSError:
-        return ""
-    items = []
-    for entry in entries[:MAX_TREE_ENTRIES]:
-        if entry.name.startswith(".") and entry.name not in (".github",):
-            continue
-        items.append(entry.name + ("/" if entry.is_dir() else ""))
-    if not items:
-        return ""
-    more = "（仅列前 %d 项）" % MAX_TREE_ENTRIES if len(entries) > MAX_TREE_ENTRIES else ""
-    return "顶层内容：" + "、".join(items) + more
-
-
-def build_system_prompt(root) -> str:
-    """系统提示词 = 能力提示词（AI 配置页可改）+ 本次会话的工作空间信息。"""
-    prompt = llm.load_active_prompt("code_agent")
-    parts = [prompt, "## 本会话的工作空间\n", f"根目录：{root}"]
-    tree = _tree_hint(root)
-    if tree:
-        parts.append(tree)
-    parts.append("所有路径都相对根目录；仓库可能多套了一层目录，read 之前先用 grep 确认真实路径。")
-    return "\n".join(parts)
+def build_system_prompt(sources: list) -> str:
+    """系统提示词 = 能力提示词（AI 配置页可改）+ 本次可检索的知识库清单。"""
+    prompt = llm.load_active_prompt("knowledge_agent")
+    lines = [prompt, "", "## 当前知识库", ""]
+    if sources:
+        lines.extend("- " + source_brief(src) for src in sources)
+    else:
+        lines.append("（知识库现在是空的：任何问题都不必检索，直接按通用知识回答并说明依据）")
+    lines.append("")
+    lines.append("检索时 source 可以填来源名称或 id；留空表示全部来源。")
+    return "\n".join(lines)
 
 
 def prepare_history(rows, budget_tokens: int) -> list[dict]:
@@ -92,6 +73,8 @@ def _brief_args(name: str, args: dict) -> str:
     """给界面看的一行参数摘要。"""
     if name == "grep":
         bits = [str(args.get("pattern") or "")]
+        if args.get("source"):
+            bits.append(f"@{args['source']}")
         if args.get("glob"):
             bits.append(f"in {args['glob']}")
         if args.get("mode") == "content":
@@ -101,7 +84,10 @@ def _brief_args(name: str, args: dict) -> str:
         span = ""
         if args.get("start") or args.get("end"):
             span = f" 行 {args.get('start') or 1}-{args.get('end') or '…'}"
-        return f"{args.get('path') or ''}{span}"
+        where = args.get("path") or ""
+        if args.get("source"):
+            where = f"{args['source']}/{where}" if where else str(args["source"])
+        return f"{where}{span}"
     return json.dumps(args, ensure_ascii=False)[:120]
 
 
@@ -116,7 +102,7 @@ def brief_args_json(tool: str, raw: str) -> str:
     return _brief_args(tool, args)
 
 
-def run(root_path, history: list[dict], question: str, cfgs,
+def run(sources: list, history: list[dict], question: str, cfgs,
         budget_tokens: int = 0):
     """跑一轮 Agent。
 
@@ -127,13 +113,8 @@ def run(root_path, history: list[dict], question: str, cfgs,
     生成器结束时 return：
       {"answer","steps","usage","model","truncated"}
     """
-    try:
-        root = workspace_root(root_path)
-    except ToolError as exc:
-        raise AgentError(str(exc))
-
-    system = build_system_prompt(root)
-    messages: list[dict] = [{"role": "system", "content": system}]
+    sources = list(sources or [])
+    messages: list[dict] = [{"role": "system", "content": build_system_prompt(sources)}]
     messages.extend(history)
     messages.append({"role": "user", "content": question})
 
@@ -143,22 +124,20 @@ def run(root_path, history: list[dict], question: str, cfgs,
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
     used = {}
     seq = 0
+    round_index = 0
 
     for round_index in range(MAX_STEPS + 1):
         final_only = round_index >= MAX_STEPS
         if final_only and round_index > 0:
-            # 轮数到顶：去掉工具，逼它用现有证据收尾
             messages.append({
                 "role": "user",
-                "content": "（工具调用次数已到上限。请直接基于上面读到的内容回答，"
-                           "明确标出出处；确实还缺信息就说明缺什么。）",
+                "content": "（工具调用次数已到上限。请直接基于上面查到的内容回答，"
+                           "标出出处；确实还缺信息就说明缺什么。）",
             })
         turn_tools = [] if final_only else TOOLS
 
-        gen = llm.chat_tools_stream(
-            messages, cfgs, turn_tools,
-            timeout=180, usage_out=None, used_out=used,
-        )
+        gen = llm.chat_tools_stream(messages, cfgs, turn_tools,
+                                    timeout=180, used_out=used)
         while True:
             try:
                 delta = next(gen)
@@ -219,7 +198,7 @@ def run(root_path, history: list[dict], question: str, cfgs,
                     text, ok = f"（与前面某次调用完全相同，结果见那条：{seen_calls[key]}）", True
                 else:
                     try:
-                        outcome = run_tool(root, name, args)
+                        outcome = run_tool(sources, name, args)
                     except ToolError as exc:
                         text, ok = f"工具执行失败：{exc}", False
                     except Exception as exc:      # 未预期异常也收敛成工具错误，别炸整轮
