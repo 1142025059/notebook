@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -28,12 +29,71 @@ class AIError(Exception):
 
 
 # 扩展参数：部分 OpenAI 兼容接口不认这些字段，会直接 400。
-_EXTRA_PARAM_NAMES = ("enable_thinking", "stream_options", "include_usage")
+_EXTRA_PARAM_NAMES = ("enable_thinking", "stream_options", "include_usage",
+                      "response_format")
 
 # 非流式请求的扩展参数候选：优先关掉深度思考，服务端不认就退回裸请求。
 # qwen3 系模型默认开思考，一次拆题能烧掉上万 reasoning token，时间几乎
 # 全花在思考上；关掉后同样的输出只要几秒。
 _NONSTREAM_EXTRAS: list[dict] = [{"enable_thinking": False}, {}]
+
+# 流式请求的扩展参数候选：先关思考 + 要 token 用量，再逐项退。
+# DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走 reasoning_content），
+# 拖慢首字延迟且白耗 token；stream_options.include_usage 让最后一个 chunk 带上用量。
+_STREAM_EXTRAS: list[dict] = [
+    {"enable_thinking": False, "stream_options": {"include_usage": True}},
+    {"enable_thinking": False},
+    {"stream_options": {"include_usage": True}},
+    {},
+]
+
+
+# ---------- 结构化输出（JSON Schema）----------
+#
+# 支持 response_format 的服务端会做约束解码：字段名、类型、是否必填都由 schema
+# 保证，不用再赌模型有没有认真读提示词里的字段说明。但不是所有 OpenAI 兼容网关
+# 都实现它——有的直接 400，有的收下当没看见。所以按「接口 + 模型」记住被明确
+# 拒绝过的组合，之后不再带这个参数，避免每次调用都先吃一次 400。
+_STRUCTURED_UNSUPPORTED: set[tuple[str, str]] = set()
+_STRUCTURED_LOCK = threading.Lock()
+
+
+def _structured_supported(base: str, model: str) -> bool:
+    """该接口 + 模型是否还没拒绝过 response_format（没试过时假定支持）。"""
+    with _STRUCTURED_LOCK:
+        return (base, model) not in _STRUCTURED_UNSUPPORTED
+
+
+def _mark_structured_unsupported(base: str, model: str) -> None:
+    with _STRUCTURED_LOCK:
+        _STRUCTURED_UNSUPPORTED.add((base, model))
+
+
+def response_format(schema: dict) -> dict:
+    """把 JSON Schema 包成 OpenAI 兼容的 response_format（strict 约束解码）。
+
+    strict 要求所有属性都在 required 里、且 additionalProperties 为 false，
+    所以 schema 定义要按这个约束写（见 resume_quiz.TURN_SCHEMA）。
+    """
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": str(schema.get("title") or "result")[:64],
+            "strict": True,
+            "schema": schema,
+        },
+    }
+
+
+def _with_schema(extras: list[dict], schema: dict | None) -> list[dict]:
+    """在候选扩展参数上叠加 response_format：先带、全被拒后再依次退回不带。
+
+    顺序决定代价——服务端认哪个组合就停在哪个，通常只多付一次 400 的往返。
+    """
+    if not schema:
+        return extras
+    rf = response_format(schema)
+    return [{**extra, "response_format": rf} for extra in extras] + extras
 
 
 def get_providers() -> list[dict]:
@@ -282,10 +342,16 @@ def _request_with_extras(base: str, key: str, path: str, body: dict,
             return _request(base, key, path, payload, timeout)
         except AIError as exc:
             msg = str(exc)
-            hit = [n for n in _EXTRA_PARAM_NAMES if _param_rejected(msg, n)]
+            hit = {n for n in _EXTRA_PARAM_NAMES if _param_rejected(msg, n)}
+            # 有的服务端点名的不是参数名，而是它支持的 schema 模式名
+            if _param_rejected(msg, "json_schema"):
+                hit.add("response_format")
             if not hit:
                 raise
             rejected.update(hit)
+            if "response_format" in hit:
+                # 这条配置明确不认结构化输出，记下来，后续请求不再带
+                _mark_structured_unsupported(base, str(body.get("model") or ""))
             last_err = exc
     raise last_err or AIError("接口调用失败")
 
@@ -300,12 +366,15 @@ def _all_failed(count: int, last_err: AIError | None) -> AIError:
 
 def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                   timeout: int = 90, temperature: float = 0.2,
-                  used_out: dict | None = None) -> str:
+                  used_out: dict | None = None,
+                  schema: dict | None = None) -> str:
     """多消息对话：按配置顺序尝试，返回第一条成功配置的回复文本。
 
     cfgs 为某 AI 能力经 resolve_configs 解析出的有序配置列表；某条调用失败
     （建连 / HTTP / 空回复）自动换下一条，全部失败抛最后一条错误。
     used_out 传入 dict 时写入实际成功的那条配置（base_url / model）。
+    schema 传入 JSON Schema 时要求服务端做结构化输出；不支持该参数的服务端
+    会自动摘掉它重试，行为退回纯提示词约束。
     """
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
@@ -317,9 +386,13 @@ def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
             "messages": messages,
             "temperature": temperature,
         }
+        extras = _with_schema(
+            _NONSTREAM_EXTRAS,
+            schema if schema and _structured_supported(base, model) else None,
+        )
         try:
             body = _request_with_extras(base, key, "/chat/completions", req_body,
-                                        _NONSTREAM_EXTRAS, timeout, rejected)
+                                        extras, timeout, rejected)
         except AIError as exc:
             last_err = exc
             continue
@@ -409,7 +482,8 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
 
 def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                          timeout: int = 120, temperature: float = 0.2,
-                         usage_out: dict | None = None, used_out: dict | None = None):
+                         usage_out: dict | None = None, used_out: dict | None = None,
+                         schema: dict | None = None):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
     按 cfgs 顺序尝试：建连失败、或连上后还没吐出任何增量就断开时自动换下一条；
@@ -418,21 +492,14 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
 
     usage_out 传入 dict 时写入服务端最终 chunk 的 usage；used_out 传入 dict 时
     写入实际连上的配置（base_url / model），供调用方记录。
+    schema 传入 JSON Schema 时要求服务端做结构化输出；不支持该参数的服务端会
+    自动摘掉它重试，行为退回纯提示词约束。
     """
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
 
-    # DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走
-    # reasoning_content），拖慢首字延迟且白耗 token，用其扩展参数关掉；
-    # stream_options.include_usage 让流式响应在最后一个 chunk 返回 token 用量。
-    # 严格按 OpenAI 协议的服务端不认识这些参数会回 400，此时逐项去掉重试
+    # 严格按 OpenAI 协议的服务端不认识这些扩展参数会回 400，此时逐项去掉重试
     #（只在错误信息确实提到对应参数时才降级，其他错误视为该配置不可用）。
-    candidates = [
-        {"enable_thinking": False, "stream_options": {"include_usage": True}},
-        {"enable_thinking": False},
-        {"stream_options": {"include_usage": True}},
-        {},
-    ]
     last_err: AIError | None = None
     for base, key, model in cfgs:
         if usage_out is not None:
@@ -453,6 +520,10 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
             }).encode("utf-8")
 
         resp = None
+        candidates = _with_schema(
+            _STREAM_EXTRAS,
+            schema if schema and _structured_supported(base, model) else None,
+        )
         bad_params: set[str] = set()   # 该配置下服务端已明确拒绝的扩展参数
         for extra in candidates:
             if bad_params.intersection(extra):
@@ -462,6 +533,11 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                 break
             except AIError as exc:
                 msg = str(exc)
+                if _param_rejected(msg, "response_format") or _param_rejected(msg, "json_schema"):
+                    bad_params.add("response_format")
+                    _mark_structured_unsupported(base, model)
+                    last_err = exc
+                    continue
                 if "enable_thinking" in msg:
                     bad_params.add("enable_thinking")
                     last_err = exc

@@ -26,6 +26,31 @@ from .llm import AIError, chat_messages_stream, extract_json_object, load_active
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
 MAX_USER_CHARS = 4000       # 单条候选人消息长度上限
 
+# 本轮回复的结构（strict 约束解码）：字段名、类型、必填都由 schema 保证，模型
+# 不可能再自编字段（裸提示词时确实出现过把 say 写成 answer 的情况）。不支持
+# response_format 的服务端会在 llm 层自动退回纯提示词约束，SayExtractor 与
+# 宽容解析照旧兜底，所以这里不需要判断服务端能力。
+TURN_SCHEMA = {
+    "title": "qa_turn",
+    "type": "object",
+    "properties": {
+        "say": {
+            "type": "string",
+            "description": "本轮给用户的回答正文，Markdown 文本",
+        },
+        "question": {
+            "type": "string",
+            "description": "把用户本轮的问题整理成的题库题干问句；没有值得沉淀的问题时为空字符串",
+        },
+        "done": {
+            "type": "boolean",
+            "description": "面试是否结束；知识问答与简历询问场景恒为 false",
+        },
+    },
+    "required": ["say", "question", "done"],
+    "additionalProperties": False,
+}
+
 
 def load_prompt() -> str:
     return load_active_prompt("resume_quiz")
@@ -204,7 +229,7 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
         streamed = False
         usage = {}
         for delta in chat_messages_stream(messages, cfgs, temperature=temperature,
-                                          usage_out=usage):
+                                          usage_out=usage, schema=TURN_SCHEMA):
             chunks.append(delta)
             text = extractor.feed(delta)
             if text:
