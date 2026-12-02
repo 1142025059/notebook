@@ -336,13 +336,18 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
     updated_at TEXT NOT NULL
 );
 
--- Agent 对话消息：只存问答正文。工具轨迹单独放 agent_steps，回放历史时
--- 不重放轨迹——否则每轮上下文都会被上一轮的工具输出撑爆。
+-- Agent 对话记录 = 完整 transcript（对用户可见的问答 + 模型发起的工具调用 +
+-- 工具返回）。下一轮提问时整段重放给模型，这样追问能直接引用上一轮读到的代码；
+-- 超出预算时由 knowledge_agent.prepare_history 先压缩旧工具输出、再按轮丢弃。
+-- role: user / assistant / tool；tool_calls 存 assistant 发起的调用（JSON 数组），
+-- tool_call_id 存 tool 消息对应的调用 id（两者必须成对，否则严格实现会 400）。
 CREATE TABLE IF NOT EXISTS agent_messages (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     session_id INTEGER NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
-    role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
-    content    TEXT NOT NULL,
+    role       TEXT NOT NULL CHECK (role IN ('assistant', 'user', 'tool')),
+    content    TEXT NOT NULL DEFAULT '',
+    tool_calls TEXT NOT NULL DEFAULT '',
+    tool_call_id TEXT NOT NULL DEFAULT '',
     step_count        INTEGER NOT NULL DEFAULT 0,
     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
@@ -441,6 +446,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_seed_ai_prompts(conn)
     _migrate_folder_sources_path_only(conn)
     _migrate_agent_scope_to_kb(conn)
+    _migrate_agent_transcript(conn)
 
 
 def _migrate_ai_multi_config(conn: sqlite3.Connection) -> None:
@@ -909,3 +915,39 @@ def _migrate_agent_scope_to_kb(conn: sqlite3.Connection) -> None:
         "UPDATE ai_capability_configs SET capability = 'knowledge_agent' "
         "WHERE capability = 'code_agent'"
     )
+
+
+def _migrate_agent_transcript(conn: sqlite3.Connection) -> None:
+    """agent_messages 从「只存问答正文」升级为完整 transcript。
+
+    老表 role 只有 user / assistant，且没有 tool_calls / tool_call_id 两列。
+    多了工具消息后，下一轮提问可以把上一轮 grep 到的内容一起重放（与 Codex /
+    Claude Code 的做法一致），追问不必重新检索。SQLite 改不了 CHECK 约束，
+    只能重建表：拷数据 → 换名。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_messages)")}
+    if not cols or "tool_call_id" in cols:
+        return
+    conn.executescript("""
+        CREATE TABLE agent_messages_new (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+            role       TEXT NOT NULL CHECK (role IN ('assistant', 'user', 'tool')),
+            content    TEXT NOT NULL DEFAULT '',
+            tool_calls TEXT NOT NULL DEFAULT '',
+            tool_call_id TEXT NOT NULL DEFAULT '',
+            step_count        INTEGER NOT NULL DEFAULT 0,
+            prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+            completion_tokens INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        INSERT INTO agent_messages_new
+            (id, session_id, role, content, step_count, prompt_tokens,
+             completion_tokens, created_at)
+        SELECT id, session_id, role, content, step_count, prompt_tokens,
+               completion_tokens, created_at
+        FROM agent_messages;
+        DROP TABLE agent_messages;
+        ALTER TABLE agent_messages_new RENAME TO agent_messages;
+        CREATE INDEX IF NOT EXISTS idx_agent_msg_session ON agent_messages(session_id);
+    """)

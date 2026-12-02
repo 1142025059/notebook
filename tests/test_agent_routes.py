@@ -115,11 +115,14 @@ class AgentRouteTest(unittest.TestCase):
 
         with db.db() as conn:
             rows = conn.execute(
-                "SELECT role, content, step_count FROM agent_messages "
+                "SELECT role, content, tool_call_id FROM agent_messages "
                 "WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
             steps = conn.execute("SELECT tool, ok FROM agent_steps ORDER BY seq").fetchall()
-        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
-        self.assertEqual(rows[1]["step_count"], 2)
+        # 完整 transcript：user → (assistant tool_calls + tool) × 2 → assistant 回答
+        self.assertEqual([r["role"] for r in rows],
+                         ["user", "assistant", "tool", "assistant", "tool", "assistant"])
+        self.assertEqual(rows[-1]["content"], "在 `redis/src/dict.c:1` 实现。")
+        self.assertTrue(rows[2]["tool_call_id"])
         self.assertEqual([s["tool"] for s in steps], ["grep", "read"])
 
         detail = self.client.get(f"/agent/{session_id}")
@@ -173,8 +176,8 @@ class AgentRouteTest(unittest.TestCase):
         self.assertIn("旧问题", res.text)
         self.assertIn("新草稿", res.text)
         self.assertIn("待发送草稿", res.text)
-        self.assertIn("发送前", res.text)
-        self.assertIn("不会重放", res.text)
+        # 说明文案要点明「历史里含上一轮工具调用与结果」
+        self.assertIn("包含上一轮的工具调用与结果", res.text)
 
     def test_context_page_without_messages(self):
         session_id = self.create_session()

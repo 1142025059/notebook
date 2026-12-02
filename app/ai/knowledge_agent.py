@@ -22,12 +22,14 @@
 import json
 
 from . import llm
-from .context import fit_history, usable_budget
+from .context import estimate_tokens, usable_budget
 from .kb_tools import (TOOL_NAMES, TOOLS, ToolError, clip, run_tool, source_brief)
 
 MAX_STEPS = 6                 # 工具循环轮数上限
-MAX_HISTORY_SHARE = 0.45      # 历史最多占上下文预算的比例，其余留给工具结果
+MAX_HISTORY_SHARE = 0.6       # 历史最多占上下文预算的比例，其余留给本轮工具输出
 STORE_RESULT_CHARS = 600      # 落库的轨迹摘要长度（模型看到的可以更长）
+TOOL_RESULT_COMPACT_CHARS = 300   # 压缩旧工具输出时保留的开头长度
+OMIT_NOTE = "（更早的对话已省略，需要的话可以重新检索）"
 
 
 class AgentError(Exception):
@@ -58,20 +60,82 @@ def build_system_prompt(sources: list) -> str:
     return "\n".join(lines)
 
 
+def _row_to_message(row) -> dict:
+    """库里的一行 → 发回模型的消息（assistant 的 tool_calls 从 JSON 还原）。"""
+    item = dict(row)
+    role = item.get("role") or "user"
+    message = {"role": role, "content": item.get("content") or ""}
+    raw_calls = item.get("tool_calls") or ""
+    if role == "assistant" and raw_calls:
+        try:
+            message["tool_calls"] = json.loads(raw_calls)
+        except ValueError:
+            pass
+    if role == "tool":
+        message["tool_call_id"] = item.get("tool_call_id") or ""
+    return message
+
+
 def prepare_history(rows, budget_tokens: int) -> list[dict]:
-    """把库里的历史消息收进预算：只保留问答正文，从最新往回取。"""
-    history = [{"role": r["role"], "content": r["content"]} for r in rows]
+    """把库里的 transcript 收进预算后重放。
+
+    与 Codex / Claude Code 一致：上一轮的工具调用和结果也一起带回去，追问不用
+    重新检索。历史超预算时按两级压缩，先无损地砍旧工具输出（保留开头，仍能看出
+    查过什么），还不够才从最早整轮丢弃——按轮丢弃才能保证 assistant(tool_calls)
+    与 tool 消息成对，配对断了严格实现会直接 400。
+    """
+    messages = [_row_to_message(row) for row in rows]
+    if not messages:
+        return []
     if budget_tokens <= 0:
-        return history
+        return messages
     room = int(usable_budget(budget_tokens) * MAX_HISTORY_SHARE)
-    return fit_history(history, room)
+    if room <= 0:
+        return messages
+
+    def cost(message: dict) -> int:
+        return estimate_tokens(message.get("content") or "") + 12
+
+    total = sum(cost(m) for m in messages)
+    if total <= room:
+        return messages
+
+    for message in messages:
+        if total <= room:
+            break
+        if message["role"] != "tool":
+            continue
+        text = message.get("content") or ""
+        if len(text) <= TOOL_RESULT_COMPACT_CHARS:
+            continue
+        total -= cost(message)
+        message["content"] = text[:TOOL_RESULT_COMPACT_CHARS] + "\n…（较早的工具输出已压缩）"
+        total += cost(message)
+
+    if total <= room:
+        return messages
+
+    turns: list[list[dict]] = []
+    for message in messages:
+        if message["role"] == "user" or not turns:
+            turns.append([])
+        turns[-1].append(message)
+    dropped = 0
+    while len(turns) > 1 and total > room:
+        gone = turns.pop(0)
+        total -= sum(cost(m) for m in gone)
+        dropped += 1
+    kept = [m for turn in turns for m in turn]
+    if dropped and kept and kept[0]["role"] == "user":
+        kept[0] = dict(kept[0], content=f"{OMIT_NOTE}\n\n{kept[0].get('content') or ''}")
+    return kept
 
 
 def build_messages(sources: list, history: list[dict], question: str = "") -> list[dict]:
     """拼装下一次请求的 messages：system(提示词 + 知识库清单) + 历史 + 本轮问题。
 
     与发送路径共用同一份实现，「查看上下文」页展示的就是真正会发出去的内容。
-    注意历史里只有问答正文——工具轨迹不重放，所以这里看不到上一轮查了什么。
+    历史里包含上一轮的工具调用与结果（见 prepare_history）。
     """
     messages: list[dict] = [{"role": "system", "content": build_system_prompt(sources)}]
     messages.extend(history)
@@ -142,6 +206,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
 
     steps: list[dict] = []
     answer_parts: list[str] = []
+    persisted: list[dict] = []      # 本轮的 transcript：assistant / tool 消息
     seen_calls: dict[str, str] = {}
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
     used = {}
@@ -176,26 +241,35 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 usage_total[key] += value
 
         calls = result.get("tool_calls") or []
+        # 每轮的 assistant 消息都进 transcript（哪怕它只带 tool_calls、没有正文），
+        # 这样落库的就是真实发生过的一串消息，下一轮重放时结构完全对得上
+        if calls:
+            # 有些服务端不回 id，自己补一个并全程复用，保证 assistant.tool_calls
+            # 与 tool.tool_call_id 一定对得上（对不上会被严格实现直接 400）
+            call_ids = [c.get("id") or f"call_{round_index}_{i}"
+                        for i, c in enumerate(calls)]
+            assistant_message = {
+                "role": "assistant",
+                "content": result.get("content") or "",
+                "tool_calls": [
+                    {
+                        "id": call_ids[i],
+                        "type": "function",
+                        "function": {"name": c.get("name") or "",
+                                     "arguments": c.get("arguments") or "{}"},
+                    }
+                    for i, c in enumerate(calls)
+                ],
+            }
+        else:
+            call_ids = []
+            assistant_message = {"role": "assistant",
+                                 "content": result.get("content") or ""}
+        messages.append(assistant_message)
+        persisted.append(assistant_message)
+
         if not calls or final_only:
             break
-
-        # 有些服务端不回 id，自己补一个并全程复用，保证 assistant.tool_calls
-        # 与 tool.tool_call_id 一定对得上（对不上会被严格实现直接 400）
-        call_ids = [c.get("id") or f"call_{round_index}_{i}"
-                    for i, c in enumerate(calls)]
-        messages.append({
-            "role": "assistant",
-            "content": result.get("content") or "",
-            "tool_calls": [
-                {
-                    "id": call_ids[i],
-                    "type": "function",
-                    "function": {"name": c.get("name") or "",
-                                 "arguments": c.get("arguments") or "{}"},
-                }
-                for i, c in enumerate(calls)
-            ],
-        })
 
         for index, call in enumerate(calls):
             seq += 1
@@ -241,19 +315,26 @@ def run(sources: list, history: list[dict], question: str, cfgs,
             yield ("tool", {"seq": seq, "ok": ok,
                             "summary": payload.splitlines()[0][:160] if payload else ""})
 
-            messages.append({
+            tool_message = {
                 "role": "tool",
                 "tool_call_id": call_ids[index],
                 "content": payload,
-            })
+            }
+            messages.append(tool_message)
+            persisted.append(tool_message)
 
     answer = "".join(answer_parts).strip()
     if not answer:
         raise AgentError("模型没有给出回答（可能是模型不支持工具调用，或本轮全部失败）")
+    if persisted and persisted[-1]["role"] == "assistant":
+        # 最终回答的正文以完整拼接结果为准（界面上看到的就是这个），
+        # 避免库里存的是最后一轮的增量、界面显示的是拼接后的全文
+        persisted[-1] = dict(persisted[-1], content=answer)
     return {
         "answer": answer,
         "steps": steps,
         "usage": usage_total,
         "model": used.get("model", ""),
         "truncated": round_index >= MAX_STEPS,
+        "messages": persisted,
     }

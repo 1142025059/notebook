@@ -218,7 +218,61 @@ class KnowledgeAgentTest(unittest.TestCase):
         with self.assertRaises(AgentError):
             drive(self.sources, [{"text": []}])
 
-    def test_history_is_trimmed_and_text_only(self):
+    def test_history_replays_previous_tool_calls(self):
+        """上一轮的工具调用与结果要一起重放：追问不必重新检索。"""
+        rows = [
+            {"role": "user", "content": "rehash 在哪实现？", "tool_calls": "", "tool_call_id": ""},
+            {"role": "assistant", "content": "", "tool_call_id": "",
+             "tool_calls": json.dumps([{"id": "c1", "type": "function",
+                                        "function": {"name": "grep",
+                                                     "arguments": '{"pattern":"dictRehash"}'}}])},
+            {"role": "tool", "content": "redis/src/dict.c:1: int dictRehash(...)",
+             "tool_calls": "", "tool_call_id": "c1"},
+            {"role": "assistant", "content": "在 dict.c:1 实现。",
+             "tool_calls": "", "tool_call_id": ""},
+        ]
+        history = knowledge_agent.prepare_history(rows, 0)
+        self.assertEqual([m["role"] for m in history],
+                         ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(history[1]["tool_calls"][0]["function"]["name"], "grep")
+        self.assertEqual(history[2]["tool_call_id"], "c1")
+
+        captured = []
+        drive(self.sources, [{"text": ["继续追问的回答"]}], history=history, captured=captured)
+        sent = captured[0]["messages"]
+        self.assertEqual([m["role"] for m in sent],
+                         ["system", "user", "assistant", "tool", "assistant", "user"])
+        self.assertIn("dictRehash", sent[3]["content"])
+
+    def test_old_tool_outputs_are_compacted_before_dropping(self):
+        """超预算先压缩旧工具输出（保留开头），整轮丢弃放到第二步。"""
+        rows = [
+            {"role": "user", "content": "问题一", "tool_calls": "", "tool_call_id": ""},
+            {"role": "assistant", "content": "", "tool_call_id": "",
+             "tool_calls": json.dumps([{"id": "c1", "type": "function",
+                                        "function": {"name": "read", "arguments": "{}"}}])},
+            {"role": "tool", "content": "x" * 5000, "tool_calls": "", "tool_call_id": "c1"},
+            {"role": "assistant", "content": "答一", "tool_calls": "", "tool_call_id": ""},
+        ]
+        history = knowledge_agent.prepare_history(rows, 3000)
+        self.assertEqual(len(history), 4)              # 没有丢轮次
+        tool_msg = history[2]
+        self.assertIn("较早的工具输出已压缩", tool_msg["content"])
+        self.assertLess(len(tool_msg["content"]), 500)
+
+    def test_drops_oldest_turns_when_still_over_budget(self):
+        rows = []
+        for n in (1, 2):
+            rows.append({"role": "user", "content": f"问题{n}" + "y" * 2000,
+                         "tool_calls": "", "tool_call_id": ""})
+            rows.append({"role": "assistant", "content": f"答{n}" + "z" * 2000,
+                         "tool_calls": "", "tool_call_id": ""})
+        history = knowledge_agent.prepare_history(rows, 1500)
+        self.assertEqual(len(history), 2)              # 只剩最近一轮
+        self.assertTrue(history[0]["content"].startswith(knowledge_agent.OMIT_NOTE))
+        self.assertIn("问题2", history[0]["content"])
+
+    def test_history_from_plain_rows(self):
         rows = [{"role": "user", "content": "旧问题"},
                 {"role": "assistant", "content": "旧回答"}]
         captured = []

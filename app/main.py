@@ -2743,6 +2743,12 @@ def render_agent_session(request: Request, session_id: int):
     messages = []
     for row in rows:
         item = dict(row)
+        # 气泡只显示问答：tool 消息是给模型看的检索结果，assistant 里那几条
+        # 只带 tool_calls、没有正文的也不占气泡（它们的轨迹在 agent_steps 里）
+        if item["role"] == "tool":
+            continue
+        if item["role"] == "assistant" and not (item["content"] or "").strip():
+            continue
         item["steps"] = [
             dict(step, args_brief=brief_args_json(step["tool"], step["args"]))
             for step in steps.get(row["id"], [])
@@ -2781,13 +2787,22 @@ async def agent_context_page(request: Request, session_id: int):
         sources = load_agent_sources(conn)
         usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
     messages = build_agent_messages(sources, history, draft)
+    for message in messages:
+        if (message["role"] == "assistant" and message.get("tool_calls")
+                and not (message.get("content") or "").strip()):
+            # 只带 tool_calls、没有正文的 assistant：给它一个可读的展示文本
+            message["display"] = "\n".join(
+                f"[调用 {call['function']['name']}] {call['function']['arguments']}"
+                for call in message["tool_calls"]
+            )
     return _render_chat_context(
         request, capability="knowledge_agent", chat_title=session["name"],
         chat_url=f"/agent/{session_id}", messages=messages,
         history_count=len(history), draft=draft, usage=usage, has_resume=False,
-        note="这是「发送前」的上下文：本轮即将发生的 grep / read 及其结果不在其中，"
-             "它们发生在请求之后，可以在对话页的轨迹折叠块里回看。"
-             "上一轮的工具轨迹同样不会重放，历史里只有问答正文。",
+        note="与 Codex / Claude Code 一样，历史里包含上一轮的工具调用与结果，"
+             "所以追问能直接引用上一轮读到的代码。本轮即将发生的检索不在这里——"
+             "它们要等这次请求返回后才会追加进历史。历史超预算时先压缩旧工具输出，"
+             "再从最早整轮丢弃。",
     )
 
 
@@ -2861,20 +2876,41 @@ def agent_send(session_id: int, body: QuizSendIn):
 
             usage = result.get("usage") or {}
             steps = result.get("steps") or []
+            transcript = result.get("messages") or []
 
             def store():
+                """把本轮 transcript（assistant / tool 消息）按顺序落库。
+
+                token 用量与轨迹记在最后一条 assistant（也就是最终回答）上：
+                用量页只关心「最近一次请求」，轨迹块挂在回答气泡上方。
+                """
                 with db() as conn:
-                    cur = conn.execute(
-                        "INSERT INTO agent_messages (session_id, role, content, step_count, "
-                        "prompt_tokens, completion_tokens, created_at) "
-                        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
-                        (session_id, result["answer"], len(steps),
-                         usage.get("prompt_tokens", 0) or 0,
-                         usage.get("completion_tokens", 0) or 0, now()),
+                    ts = now()
+                    msg_id = None
+                    for row in transcript:
+                        cur = conn.execute(
+                            "INSERT INTO agent_messages "
+                            "(session_id, role, content, tool_calls, tool_call_id, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (session_id, row["role"], row.get("content") or "",
+                             json.dumps(row["tool_calls"], ensure_ascii=False)
+                             if row.get("tool_calls") else "",
+                             row.get("tool_call_id") or "", ts),
+                        )
+                        msg_id = cur.lastrowid
+                    if msg_id is None:      # 兜底：极端情况下没有 transcript 也不能丢回答
+                        cur = conn.execute(
+                            "INSERT INTO agent_messages (session_id, role, content, created_at) "
+                            "VALUES (?, 'assistant', ?, ?)",
+                            (session_id, result["answer"], ts))
+                        msg_id = cur.lastrowid
+                    conn.execute(
+                        "UPDATE agent_messages SET step_count = ?, prompt_tokens = ?, "
+                        "completion_tokens = ? WHERE id = ?",
+                        (len(steps), usage.get("prompt_tokens", 0) or 0,
+                         usage.get("completion_tokens", 0) or 0, msg_id),
                     )
-                    msg_id = cur.lastrowid
                     if steps:
-                        ts = now()
                         conn.executemany(
                             "INSERT INTO agent_steps "
                             "(message_id, seq, tool, args, ok, result, created_at) "

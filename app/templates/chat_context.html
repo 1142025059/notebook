@@ -44,7 +44,7 @@
         <span class="badge">{{ m.role }}</span>
         <span class="muted">{{ m.content|length }} 字符{% if draft and loop.last %} · 待发送草稿{% endif %}</span>
       </summary>
-      <pre class="ctx-msg-body">{{ m.content }}</pre>
+      <pre class="ctx-msg-body">{{ m.display if m.display is defined else m.content }}</pre>
     </details>
     {% endfor %}
   </div>
