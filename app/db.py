@@ -227,10 +227,12 @@ CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_cap
 -- 能力当前使用的方案；没有记录时用 capabilities.py 里的默认方案。
 -- tools 是智能体能力的可用工具名单（JSON 数组）：'' 表示还没配过（用注册表
 -- 里该能力的全部工具），'[]' 表示显式全关。
+-- max_steps 是每次提问最多允许的工具调用轮数：0 表示没配过（用代码里的默认值）。
 CREATE TABLE IF NOT EXISTS ai_capability_settings (
     capability    TEXT PRIMARY KEY,
     active_scheme TEXT NOT NULL DEFAULT 'default',
     tools         TEXT NOT NULL DEFAULT '',
+    max_steps     INTEGER NOT NULL DEFAULT 0,
     updated_at    TEXT NOT NULL
 );
 
@@ -454,11 +456,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 
 def _migrate_capability_tools(conn: sqlite3.Connection) -> None:
-    """ai_capability_settings 补上 tools 列（智能体可选用的工具名单）。"""
+    """ai_capability_settings 补上 tools / max_steps 两列（智能体的工具与轮数）。"""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_capability_settings)")}
-    if cols and "tools" not in cols:
+    if not cols:
+        return
+    if "tools" not in cols:
         conn.execute(
             "ALTER TABLE ai_capability_settings ADD COLUMN tools TEXT NOT NULL DEFAULT ''"
+        )
+    if "max_steps" not in cols:
+        conn.execute(
+            "ALTER TABLE ai_capability_settings ADD COLUMN max_steps INTEGER NOT NULL DEFAULT 0"
         )
 
 

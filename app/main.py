@@ -23,7 +23,9 @@ from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes, supports_tools)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
-from .ai.tool_settings import get_enabled_tool_names, save_enabled_tool_names
+from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
+                               get_enabled_tool_names, get_max_steps,
+                               save_agent_settings)
 from .ai.importer import parse_questions
 from .ai.importer_url import fetch_url_text
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
@@ -511,14 +513,24 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         f"{group['role']['name']}：{group['active_name'] or '未配置'}"
         for group in prompt_groups
     )
-    # 智能体能力：可用工具按读/写分组，勾选项来自 ai_capability_settings.tools
+    # 智能体能力：可用工具按读/写分组，勾选项来自 ai_capability_settings.tools；
+    # 轮数上限同表 max_steps，没配过就用代码默认值（MAX_AGENT_STEPS）
     tool_groups: list[dict] = []
     enabled_tools: list[str] = []
+    step_settings: dict = {}
     if supports_tools(capability):
         tool_groups = tool_catalog()
         with db() as conn:
             saved_tools = get_enabled_tool_names(conn, capability)
+            saved_steps = get_max_steps(conn, capability)
         enabled_tools = list(DEFAULT_TOOL_NAMES) if saved_tools is None else saved_tools
+        step_settings = {
+            "value": clamp_steps(saved_steps, MAX_AGENT_STEPS),
+            "default": MAX_AGENT_STEPS,
+            "min": MIN_STEPS,
+            "max": MAX_STEPS_LIMIT,
+            "configured": saved_steps is not None,
+        }
     complete = [
         c for c in configs
         if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
@@ -535,6 +547,7 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         primary_model=complete[0]["model"] if complete else "",
         tool_groups=tool_groups, enabled_tools=enabled_tools,
         tool_total=sum(len(g["tools"]) for g in tool_groups),
+        step_settings=step_settings,
         saved_note=saved_note, error=error,
     )
 
@@ -581,7 +594,7 @@ def ai_config_detail_page(request: Request, capability: str):
 
 @app.post("/ai-config/{capability}/tools")
 async def ai_capability_tools_save(capability: str, request: Request):
-    """保存智能体的可用工具名单：勾上的是启用，全不勾表示这个智能体不查资料。"""
+    """保存智能体的可用工具与轮数上限：全不勾表示这个智能体不查资料。"""
     if get_capability(capability) is None:
         return redirect("/ai-config")
     if not supports_tools(capability):
@@ -589,11 +602,11 @@ async def ai_capability_tools_save(capability: str, request: Request):
     form = await request.form()
     picked = [name for name in form.getlist("tools") if name in TOOL_NAMES]
     with db() as conn:
-        saved = save_enabled_tool_names(conn, capability, picked)
-    if saved:
-        note = f"已保存可用工具：{len(saved)} 个"
-    else:
-        note = "已保存可用工具：全部关闭（这个智能体将不会检索知识库）"
+        saved = save_agent_settings(conn, capability, picked,
+                                    form.get("max_steps"), MAX_AGENT_STEPS)
+    note = f"已保存：{len(saved['tools'])} 个工具 · 最多 {saved['max_steps']} 轮"
+    if not saved["tools"]:
+        note = f"已保存：全部工具关闭（不检索知识库）· 最多 {saved['max_steps']} 轮"
     return _render_ai_config_detail(request, capability, saved_note=note)
 
 
@@ -2779,6 +2792,7 @@ def render_agent_session(request: Request, session_id: int):
         steps = _steps_by_message(conn, session_id)
         usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
         sources = load_agent_sources(conn)
+        agent_steps = clamp_steps(get_max_steps(conn, "knowledge_agent"), MAX_AGENT_STEPS)
     messages = []
     for row in rows:
         item = dict(row)
@@ -2798,7 +2812,7 @@ def render_agent_session(request: Request, session_id: int):
         current=current, messages=messages, usage=usage,
         sources=sources,
         context_window=get_context_window("knowledge_agent"),
-        max_steps=MAX_AGENT_STEPS,
+        max_steps=agent_steps,
         configured=is_configured("knowledge_agent"),
         back=f"/agent/{session_id}",
     )
@@ -2881,9 +2895,12 @@ def agent_send(session_id: int, body: QuizSendIn):
                 cfgs = resolve_configs("knowledge_agent")
                 with db() as conn:
                     tool_names = get_enabled_tool_names(conn, "knowledge_agent")
+                    agent_steps = clamp_steps(get_max_steps(conn, "knowledge_agent"),
+                                              MAX_AGENT_STEPS)
                 gen = run_knowledge_agent(sources, history, content, cfgs,
                                           budget_tokens=budget,
-                                          tool_names=tool_names)
+                                          tool_names=tool_names,
+                                          max_steps=agent_steps)
             except (AIError, AgentError) as exc:
                 with db() as conn:
                     conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))

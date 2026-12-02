@@ -7,7 +7,8 @@ from unittest.mock import patch
 import app.db as db
 from app.ai import knowledge_agent
 from app.ai.kb_tools import DEFAULT_TOOL_NAMES, select_tools, tool_catalog
-from app.ai.tool_settings import get_enabled_tool_names, save_enabled_tool_names
+from app.ai.tool_settings import (MAX_STEPS_LIMIT, clamp_steps, get_enabled_tool_names,
+                                  get_max_steps, save_agent_settings)
 
 
 class ToolCatalogTest(unittest.TestCase):
@@ -49,34 +50,68 @@ class ToolSettingsStoreTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
+    def save(self, tools, steps):
+        with db.db() as conn:
+            return save_agent_settings(conn, "knowledge_agent", tools, steps,
+                                       knowledge_agent.MAX_STEPS)
+
     def test_unconfigured_returns_none(self):
         with db.db() as conn:
             self.assertIsNone(get_enabled_tool_names(conn, "knowledge_agent"))
+            self.assertIsNone(get_max_steps(conn, "knowledge_agent"))
 
     def test_save_then_read(self):
+        saved = self.save(["grep", "read", "grep"], 8)
+        self.assertEqual(saved, {"tools": ["grep", "read"], "max_steps": 8})
         with db.db() as conn:
-            saved = save_enabled_tool_names(conn, "knowledge_agent", ["grep", "read", "grep"])
-            self.assertEqual(saved, ["grep", "read"])
             self.assertEqual(get_enabled_tool_names(conn, "knowledge_agent"), ["grep", "read"])
+            self.assertEqual(get_max_steps(conn, "knowledge_agent"), 8)
 
     def test_save_empty_means_all_off(self):
+        self.save([], 6)
         with db.db() as conn:
-            save_enabled_tool_names(conn, "knowledge_agent", [])
             # 空列表是「显式全关」，要和「没配过」区分开
             self.assertEqual(get_enabled_tool_names(conn, "knowledge_agent"), [])
 
     def test_save_keeps_active_scheme(self):
         with db.db() as conn:
-            # 保存工具只写 tools / updated_at，不能把当前方案冲掉
+            # 保存工具/轮数只写这两列，不能把当前方案冲掉
             conn.execute(
                 "INSERT INTO ai_capability_settings (capability, active_scheme, updated_at) "
                 "VALUES ('reviewer', 'point', ?) "
                 "ON CONFLICT(capability) DO UPDATE SET active_scheme = 'point'", (db.now(),))
-            save_enabled_tool_names(conn, "reviewer", ["grep"])
+            save_agent_settings(conn, "reviewer", ["grep"], 3, knowledge_agent.MAX_STEPS)
             row = conn.execute(
                 "SELECT active_scheme FROM ai_capability_settings WHERE capability = 'reviewer'"
             ).fetchone()
             self.assertEqual(row["active_scheme"], "point")
+
+
+class StepClampTest(unittest.TestCase):
+    def test_blank_uses_default(self):
+        self.assertEqual(clamp_steps(None, 6), 6)
+        self.assertEqual(clamp_steps("", 6), 6)
+        self.assertEqual(clamp_steps("abc", 6), 6)
+        self.assertEqual(clamp_steps(0, 6), 6)
+
+    def test_clamped_to_range(self):
+        self.assertEqual(clamp_steps(1, 6), 1)
+        self.assertEqual(clamp_steps(-3, 6), 6)      # 负数当没填
+        self.assertEqual(clamp_steps(99, 6), MAX_STEPS_LIMIT)
+        self.assertEqual(clamp_steps("12", 6), 12)
+
+    def test_saving_out_of_range_stores_clamped(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        db.init_db()
+        try:
+            with db.db() as conn:
+                save_agent_settings(conn, "knowledge_agent", ["grep"], 500, 6)
+                self.assertEqual(get_max_steps(conn, "knowledge_agent"), MAX_STEPS_LIMIT)
+        finally:
+            self.patch.stop()
+            self.tmp.cleanup()
 
 
 def _fake_stream(captured, turns):

@@ -34,14 +34,15 @@ def fake_turns(turns, captured):
 
 
 def drive(sources, turns, question="rehash 是怎么实现的？", history=None, captured=None,
-          tool_names=None):
+          tool_names=None, max_steps=None):
     """跑完一轮 Agent，返回 (事件列表, 结果)。tool_names=None 表示用全部工具。"""
     captured = captured if captured is not None else []
     turns = list(turns)
     with patch.object(knowledge_agent.llm, "chat_tools_stream", fake_turns(turns, captured)), \
             patch.object(knowledge_agent.llm, "load_active_prompt", return_value="你是知识问答助手"):
         gen = knowledge_agent.run(sources, history or [], question,
-                                  [("http://fake", "k", "m")], tool_names=tool_names)
+                                  [("http://fake", "k", "m")], tool_names=tool_names,
+                                  max_steps=max_steps)
         events = []
         while True:
             try:
@@ -214,6 +215,75 @@ class KnowledgeAgentTest(unittest.TestCase):
         self.assertEqual(len(result["steps"]), knowledge_agent.MAX_STEPS)
         self.assertEqual(captured[-1]["tools"], [])
         self.assertIn("工具调用次数已到上限", captured[-1]["messages"][-1]["content"])
+
+    def test_configurable_max_steps(self):
+        """轮数上限来自配置：给 2 就只跑 2 轮，然后强制收尾作答。"""
+        captured = []
+
+        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+            captured.append({"tools": list(tools),
+                             "last": messages[-1].get("content", "")})
+            n = len(captured)
+
+            def gen():
+                if not tools:
+                    yield "收尾回答"
+                    return {"content": "收尾回答", "tool_calls": [],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+                return {"content": "", "tool_calls": [
+                    {"id": f"c{n}", "name": "grep",
+                     "arguments": json.dumps({"pattern": f"p{n}"})}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+            return gen()
+
+        with patch.object(knowledge_agent.llm, "chat_tools_stream", endless), \
+                patch.object(knowledge_agent.llm, "load_active_prompt", return_value="p"):
+            gen = knowledge_agent.run(self.sources, [], "问题", [("http://fake", "k", "m")],
+                                      max_steps=2)
+            while True:
+                try:
+                    next(gen)
+                except StopIteration as stop:
+                    result = stop.value
+                    break
+
+        self.assertEqual(len(result["steps"]), 2)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(captured[-1]["tools"], [])          # 第 3 轮不再给工具
+        self.assertIn("工具调用次数已到上限", captured[-1]["last"])
+
+    def test_max_steps_clamped_to_limit(self):
+        """配置超出上限时按上限跑，不能被一条配置喂进无限循环。"""
+        calls = {"n": 0}
+
+        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+            calls["n"] += 1
+            n = calls["n"]
+
+            def gen():
+                if not tools:
+                    yield "收尾"
+                    return {"content": "收尾", "tool_calls": [],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+                return {"content": "", "tool_calls": [
+                    {"id": f"c{n}", "name": "grep",
+                     "arguments": json.dumps({"pattern": f"p{n}"})}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+            return gen()
+
+        from app.ai.tool_settings import MAX_STEPS_LIMIT
+        with patch.object(knowledge_agent.llm, "chat_tools_stream", endless), \
+                patch.object(knowledge_agent.llm, "load_active_prompt", return_value="p"):
+            gen = knowledge_agent.run(self.sources, [], "问题", [("http://fake", "k", "m")],
+                                      max_steps=999)
+            while True:
+                try:
+                    next(gen)
+                except StopIteration as stop:
+                    result = stop.value
+                    break
+
+        self.assertEqual(len(result["steps"]), MAX_STEPS_LIMIT)
 
     def test_empty_answer_raises(self):
         with self.assertRaises(AgentError):

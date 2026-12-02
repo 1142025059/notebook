@@ -126,16 +126,17 @@
   </div>
 </details>
 
-{# 可用工具：智能体能力才有；左侧按读 / 写分组勾选，右侧看已启用工具的说明 #}
+{# 可用工具 + 轮数：智能体能力才有；左侧按读 / 写分组勾选，右侧看已启用工具的说明 #}
 {% if tool_groups %}
 <details class="card aicap">
   <summary>
-    <span class="aicap-sum-name">可用工具</span>
+    <span class="aicap-sum-name">工具与轮数</span>
     {% if enabled_tools %}
     <span class="badge badge-mastered">已启用 {{ enabled_tools|length }} / {{ tool_total }}</span>
     {% else %}
     <span class="badge badge-mid">全部关闭 · 不检索知识库</span>
     {% endif %}
+    <span class="badge">最多 {{ step_settings.value }} 轮</span>
   </summary>
   <div class="aicap-body">
     <p class="muted">
@@ -188,9 +189,25 @@
           </p>
         </div>
       </div>
+      <div class="tool-steps">
+        <div class="tool-steps-head">
+          <label for="max_steps">最多工具调用轮数</label>
+          <span class="muted">默认 {{ step_settings.default }}，可设 {{ step_settings.min }}–{{ step_settings.max }}</span>
+        </div>
+        <div class="tool-steps-row">
+          <input id="max_steps" type="number" name="max_steps" step="1"
+                 min="{{ step_settings.min }}" max="{{ step_settings.max }}"
+                 value="{{ step_settings.value }}">
+          <span class="muted">轮</span>
+        </div>
+        <p class="src-note">
+          一轮 = 模型要一次工具 + 拿到结果。到上限后不再下发工具，追加一条收尾要求，强制用已有证据作答。
+          调大能多查几步、更可能查全；但每轮都是一次完整的模型调用（会重放历史），token 和耗时随轮数增长。
+        </p>
+      </div>
       <div class="aicap-actions tools-actions">
         <span class="muted" id="tool-summary">已启用 {{ enabled_tools|length }} / {{ tool_total }}</span>
-        <button class="btn primary small" type="submit">保存工具</button>
+        <button class="btn primary small" type="submit">保存工具与轮数</button>
       </div>
     </form>
   </div>

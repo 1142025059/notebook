@@ -8,11 +8,11 @@
       不需要 ──────────────────────────────► 直接回答
       需要 ↓
     list_files（看结构）/ grep（找符号与调用点）/ read（精读片段）
-      ↓ 结果截断后回灌，不够就再查一轮（最多 MAX_STEPS 轮）
+      ↓ 结果截断后回灌，不够就再查一轮（最多 max_steps 轮，默认 6）
     带出处（来源 + 路径:行号）的回答
 
 几个刻意的取舍：
-- 最多 MAX_STEPS 轮：模型偶尔在两个文件间反复横跳，没有硬上限会一直烧钱；
+- 最多 max_steps 轮（默认 6，AI 配置页可改）：模型偶尔在两个文件间反复横跳，没有硬上限会一直烧钱；
   到顶后去掉工具、追加一条收尾要求，逼它用现有证据作答。
 - 工具结果必截断：一次 `grep rehash` 能出几百行，原样回灌直接吃满窗口。
 - 同参数重复调用不再执行，直接还回上次结果，省一次扫盘。
@@ -25,8 +25,9 @@ from . import llm
 from .context import estimate_tokens, usable_budget
 from .kb_tools import (TOOL_NAMES, ToolError, clip, run_tool, select_tools,
                        source_brief)
+from .tool_settings import clamp_steps
 
-MAX_STEPS = 6                 # 工具循环轮数上限
+MAX_STEPS = 6                 # 工具循环轮数默认上限（AI 配置页可按能力改，1-20）
 MAX_HISTORY_SHARE = 0.6       # 历史最多占上下文预算的比例，其余留给本轮工具输出
 STORE_RESULT_CHARS = 600      # 落库的轨迹摘要长度（模型看到的可以更长）
 TOOL_RESULT_COMPACT_CHARS = 300   # 压缩旧工具输出时保留的开头长度
@@ -219,11 +220,13 @@ def brief_args_json(tool: str, raw: str) -> str:
 
 
 def run(sources: list, history: list[dict], question: str, cfgs,
-        budget_tokens: int = 0, tool_names: list[str] | None = None):
+        budget_tokens: int = 0, tool_names: list[str] | None = None,
+        max_steps: int | None = None):
     """跑一轮 Agent。
 
     tool_names 是本次启用的工具（None = 全部）；只把启用的工具发给模型，
     没勾选的工具既不出现在请求里，也不会出现在系统提示词的检索方法里。
+    max_steps 是工具轮数上限（None / 0 = 用默认 MAX_STEPS，硬上限 20）。
 
     生成器 yield 事件（供 SSE 转发）：
       ("text", 文本增量)                      回答正文，流式
@@ -234,6 +237,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
     """
     sources = list(sources or [])
     tools = select_tools(tool_names)
+    steps_limit = clamp_steps(max_steps, MAX_STEPS)
     messages: list[dict] = build_messages(sources, history, question, tool_names)
 
     steps: list[dict] = []
@@ -245,8 +249,8 @@ def run(sources: list, history: list[dict], question: str, cfgs,
     seq = 0
     round_index = 0
 
-    for round_index in range(MAX_STEPS + 1):
-        final_only = round_index >= MAX_STEPS
+    for round_index in range(steps_limit + 1):
+        final_only = round_index >= steps_limit
         if final_only and round_index > 0:
             messages.append({
                 "role": "user",
@@ -367,6 +371,6 @@ def run(sources: list, history: list[dict], question: str, cfgs,
         "steps": steps,
         "usage": usage_total,
         "model": used.get("model", ""),
-        "truncated": round_index >= MAX_STEPS,
+        "truncated": round_index >= steps_limit,
         "messages": persisted,
     }
