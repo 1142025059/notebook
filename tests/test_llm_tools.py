@@ -101,6 +101,31 @@ class ToolStreamTest(unittest.TestCase):
                     next(gen)
         self.assertIn("不支持工具调用", str(ctx.exception))
 
+    def test_empty_tools_is_a_plain_stream_call(self):
+        """工具轮数用尽后 Agent 会带空工具列表再要一次回答：不能报错，也不能发 tools 字段。"""
+        capture = []
+        lines = sse({"choices": [{"delta": {"content": "收尾回答"}}]})
+        with patch.object(llm, "_connect_stream",
+                          lambda base, key, headers, payload, timeout: (
+                              capture.append(json.loads(payload.decode("utf-8"))),
+                              FakeResponse(lines))[1]):
+            gen = llm.chat_tools_stream(
+                [{"role": "user", "content": "问题"}],
+                [("http://fake", "key", "model-x")],
+                tools=[],
+            )
+            pieces = []
+            while True:
+                try:
+                    pieces.append(next(gen))
+                except StopIteration as stop:
+                    result = stop.value
+                    break
+        self.assertEqual(pieces, ["收尾回答"])
+        self.assertEqual(result["tool_calls"], [])
+        self.assertNotIn("tools", capture[0])
+        self.assertNotIn("tool_choice", capture[0])
+
     def test_no_config_raises(self):
         with self.assertRaises(llm.AIError):
             list(llm.chat_tools_stream([], [], tools=[{"type": "function",

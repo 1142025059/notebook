@@ -598,6 +598,9 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
                       usage_out: dict | None = None, used_out: dict | None = None):
     """带工具定义的流式对话（OpenAI function calling）：yield 文本增量。
 
+    `tools` 允许为空：Agent 在工具轮数用尽后会带空工具再要一次回答，这时请求
+    里不带 tools / tool_choice，行为等同普通流式对话。
+
     生成器结束时 return 一个 dict：
     {"content": 本轮完整文本, "tool_calls": [{"id","name","arguments"}], "usage": {...}}
 
@@ -607,8 +610,6 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
     """
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
-    if not tools:
-        raise AIError("没有可用的工具定义")
 
     last_err: AIError | None = None
     for base, key, model in cfgs:
@@ -621,15 +622,20 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
         }
 
         def payload_data(extra: dict) -> bytes:
-            return json.dumps({
+            body = {
                 "model": model,
                 "messages": messages,
                 "temperature": temperature,
                 "stream": True,
-                "tools": tools,
-                "tool_choice": "auto",
                 **extra,
-            }).encode("utf-8")
+            }
+            # tools 为空是合法请求：Agent 在轮数用尽（或本来就不需要检索）时
+            # 会带空工具列表再要一次回答，此时不能把 tools / tool_choice 发出去
+            # （有些服务端会直接 400）。
+            if tools:
+                body["tools"] = tools
+                body["tool_choice"] = "auto"
+            return json.dumps(body).encode("utf-8")
 
         resp = None
         bad_params: set[str] = set()
