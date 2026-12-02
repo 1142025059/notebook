@@ -98,6 +98,36 @@ class KnowledgeAgentTest(unittest.TestCase):
         self.assertEqual(result["usage"], {"prompt_tokens": 30, "completion_tokens": 15})
         self.assertEqual([k for k, _ in events][:4], ["text", "step", "tool", "step"])
 
+    def test_parallel_reads_in_one_turn(self):
+        """同一轮回复里多个 read：都要执行，结果按调用顺序、用对应 id 回灌。"""
+        turns = [
+            {"calls": [
+                {"id": "c1", "name": "read",
+                 "arguments": json.dumps({"source": "redis", "path": "src/dict.c", "around": 1})},
+                {"id": "c2", "name": "read",
+                 "arguments": json.dumps({"source": "redis", "path": "README.md",
+                                          "start": 1, "end": 2})},
+            ]},
+            {"text": ["好了"]},
+        ]
+        captured = []
+        events, result = drive(self.sources, turns, captured=captured)
+        self.assertEqual([s["tool"] for s in result["steps"]], ["read", "read"])
+        self.assertTrue(all(s["ok"] for s in result["steps"]))
+        tool_msgs = [m for m in captured[1]["messages"] if m["role"] == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in tool_msgs], ["c1", "c2"])
+        self.assertIn("dictRehash", tool_msgs[0]["content"])
+        self.assertIn("说明", tool_msgs[1]["content"])
+
+    def test_brief_args_show_around_and_column(self):
+        brief = knowledge_agent._brief_args("read", {"source": "redis", "path": "a.c", "around": 12})
+        self.assertIn("第 12 行附近", brief)
+        brief = knowledge_agent._brief_args("read", {"source": "redis", "path": "a.c",
+                                                     "start": 2, "column": 5})
+        self.assertIn("从第 5 字符", brief)
+        brief = knowledge_agent._brief_args("grep", {"pattern": "x", "mode": "content", "context": 2})
+        self.assertIn("±2 行", brief)
+
     def test_system_prompt_lists_sources(self):
         captured = []
         drive(self.sources, [{"text": ["好"]}], captured=captured)

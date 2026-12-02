@@ -74,6 +74,27 @@ def build_system_prompt(sources: list, tool_names: list[str] | None = None) -> s
                     "用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。"
                     "涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。"
                 )
+            # 以下几条是工具本身的用法（随工具能力变化），放在代码里而不是提示词文件里：
+            # 老用户的提示词早就在数据库里激活了，改 .md 不会同步过去，用户自己改过的更不该覆盖。
+            if can_grep and can_read:
+                method.append(
+                    "命中行本身看不清上下文时，用 grep 的 context=2 或 3 直接带回命中前后几行，"
+                    "不要为了看一眼再单独 read 一次。"
+                )
+            if can_read:
+                method.append(
+                    "只拿到行号、不确定该读多少行时，用 around 读锚点前后各 8 行的小窗口，"
+                    "比猜 start/end 更省。"
+                )
+                method.append(
+                    "read 结果被字符上限截断时，会给出准确的续读位置：「续读 start=N」照它接着读；"
+                    "末行只返回了一部分时还会给 column=C，带上它从该字符继续，不要重复读已看过的内容。"
+                )
+                if can_grep or can_list:
+                    method.append(
+                        "已经定位到多个位置、且这些读取互不依赖时，在同一次回复里并行发起多个 read，"
+                        "一轮读多处，不要一次只读一处再等一轮。"
+                    )
             method.append("搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。")
             lines.extend(method)
     else:
@@ -196,11 +217,17 @@ def _brief_args(name: str, args: dict) -> str:
             bits.append(f"in {args['glob']}")
         if args.get("mode") == "content":
             bits.append("(content)")
+            if args.get("context"):
+                bits.append(f"±{args['context']} 行")
         return " ".join(b for b in bits if b)
     if name in ("read", "list_files"):
         span = ""
         if args.get("start") or args.get("end"):
             span = f" 行 {args.get('start') or 1}-{args.get('end') or '…'}"
+        if args.get("around"):
+            span = f" 第 {args['around']} 行附近"
+        if args.get("column"):
+            span += f" 从第 {args['column']} 字符"
         where = args.get("path") or ""
         if args.get("source"):
             where = f"{args['source']}/{where}" if where else str(args["source"])
