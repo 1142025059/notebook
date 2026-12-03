@@ -71,8 +71,9 @@ from .knowledge import (
     fetch_url,
     source_dir,
 )
-from .questions import (bulk_create_questions, ensure_question_set, get_category,
-                        get_question, load_categories, save_answer)
+from .questions import (bulk_create_questions, clear_views, ensure_question_set,
+                        get_category, get_question, list_recent_views,
+                        load_categories, record_view, save_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -950,6 +951,22 @@ def category_page(request: Request, category_id: int, status: str = "", q: str =
     return render_question_list(request, category_id, status, q)
 
 
+# ---------- 浏览历史：打开题目详情就记一条，一题一条、按时间倒序 ----------
+
+@app.get("/history")
+def question_history(request: Request):
+    with db() as conn:
+        views = list_recent_views(conn)
+    return page(request, "question_history.html", views=views)
+
+
+@app.post("/history/clear")
+def question_history_clear():
+    with db() as conn:
+        clear_views(conn)
+    return redirect("/history")
+
+
 # ---------- 清单：导入时填的标题，一批题目挂在一个标题下 ----------
 
 @app.get("/lists")
@@ -1496,6 +1513,8 @@ def question_detail(request: Request, question_id: int):
             ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+        # 打开详情就记一条浏览历史：一题只留一条，重复访问只刷新时间
+        record_view(conn, question_id)
     # 面包屑只保留一条链：题库/分类/题目 或 题库/清单/题目；
     # 清单不在了就退回分类那条链，避免点进去落到空页面
     if origin == "list" and question_set is not None:

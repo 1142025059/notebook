@@ -3,6 +3,8 @@
 网页路由、JSON API 和审批入库都调用这里，避免各入口各写一套 SQL。
 本模块只依赖 db/render，不导入 FastAPI。
 """
+from datetime import datetime
+
 from .db import now
 from .render import clean_empty_headings
 
@@ -59,6 +61,42 @@ def get_question_detail(conn, question_id: int):
         "answer": answer,
         "set": question_set,
     }
+
+
+# ---------- 浏览历史：一题一条，重复访问只刷新时间 ----------
+
+def record_view(conn, question_id: int) -> None:
+    """记下「打开过这道题」。
+
+    时间精确到微秒：连着点开几道题常在同一秒内，秒级时间戳分不出先后。
+    """
+    conn.execute(
+        """
+        INSERT INTO question_views (question_id, viewed_at) VALUES (?, ?)
+        ON CONFLICT(question_id) DO UPDATE SET viewed_at = excluded.viewed_at
+        """,
+        (question_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")),
+    )
+
+
+def list_recent_views(conn, limit: int = 300) -> list:
+    """最近浏览的题目（一题一条），按浏览时间倒序；题目已删掉的不返回。"""
+    return conn.execute(
+        """
+        SELECT v.viewed_at, q.id, q.title, q.status, q.module_id,
+               m.name AS category_name
+        FROM question_views v
+        JOIN questions q ON q.id = v.question_id
+        JOIN modules m ON m.id = q.module_id
+        ORDER BY v.viewed_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+
+
+def clear_views(conn) -> None:
+    conn.execute("DELETE FROM question_views")
 
 
 def ensure_question_set(conn, name: str):

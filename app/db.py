@@ -373,6 +373,15 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_agent_step_msg ON agent_steps(message_id);
+
+-- 浏览历史：打开题目详情就记一条。一题只留一条（question_id 主键），
+-- 再次访问只刷新时间，列表按 viewed_at 倒序就是「最近在看什么」。
+-- 题目删了历史跟着删，不留指向空题的记录。
+CREATE TABLE IF NOT EXISTS question_views (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    viewed_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_question_views_time ON question_views(viewed_at DESC);
 """
 
 

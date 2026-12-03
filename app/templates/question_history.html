@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}浏览历史 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>浏览历史</h1>
+    <p class="muted">最近打开过的题目，一题一条、按浏览时间倒序 · 共 {{ views|length }} 条</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/">返回题库</a>
+    {% if views %}
+    <form method="post" action="/history/clear"
+          onsubmit="return confirm('清空全部浏览历史？只删记录，不影响题目和回答。')">
+      <button class="btn danger" type="submit">清空历史</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<ul class="qlist">
+  {% for v in views %}
+  <li class="qitem">
+    {# 带上 back，详情页的「返回」直接回到历史列表 #}
+    <a class="qitem-title" href="/questions/{{ v.id }}?back=/history">{{ v.title|first_line }}</a>
+    <div class="qitem-meta">
+      {{ ui.badge(v.status, status_labels) }}
+      <a class="muted" href="/categories/{{ v.module_id }}">{{ v.category_name }}</a>
+      <span class="muted">浏览 {{ v.viewed_at[:16] }}</span>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>还没有浏览记录。打开任意题目，这里会自动记下最近看过的题。</p>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}
