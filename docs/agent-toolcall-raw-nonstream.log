@@ -1,0 +1,605 @@
+##############################################################################################################
+endpoint = https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions
+model    = deepseek-v4.1-flash-1017
+sources  = ['redis-unstable']
+question = Redis 的 dict 渐进式 rehash 是怎么实现的？请指出关键函数和它的触发条件。
+stream   = false
+##############################################################################################################
+==============================================================================================================
+# 第 1 次请求（工具轮）
+POST https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions
+Authorization: Bearer sk-164…（已省略）
+Content-Type: application/json
+--- REQUEST BODY ---
+{"model": "deepseek-v4.1-flash-1017", "messages": [{"role": "system", "content": "# \u77e5\u8bc6\u95ee\u7b54 Agent\n\n\u4f60\u80fd\u68c0\u7d22\u7528\u6237\u7684\u4e2a\u4eba\u77e5\u8bc6\u5e93\uff0c\u4f46\u5b83\u4e0d\u662f\u4e07\u80fd\u7684\uff0c\u4e5f\u53ef\u80fd\u548c\u95ee\u9898\u65e0\u5173\u3002**\u5148\u5224\u65ad\u8981\u4e0d\u8981\u67e5\uff0c\u518d\u51b3\u5b9a\u600e\u4e48\u67e5**\u2014\u2014\u4e3a\u4e86\u663e\u5f97\u52e4\u5feb\u53bb grep \u662f\u9519\u7684\uff0c\u67e5\u4e86\u4e0d\u76f8\u5173\u7684\u4e1c\u897f\u540c\u6837\u6d6a\u8d39\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u4e0d\u7528\u67e5\n\n\u7eaf\u901a\u7528\u77e5\u8bc6\u7684\u95ee\u9898\uff08\u6982\u5ff5\u89e3\u91ca\u3001\"Redis \u4e3b\u4ece\u590d\u5236\u539f\u7406\"\u3001\u9762\u8bd5\u516b\u80a1\u3001\u7528\u6cd5\u793a\u4f8b\uff09\u76f4\u63a5\u7b54\uff0c\u4e0d\u5fc5\u68c0\u7d22\u3002\n\u95f2\u804a\u3001\u81f4\u8c22\u3001\u53ea\u8981\u6c42\u6539\u5199\u6216\u603b\u7ed3\u4e0a\u4e00\u6761\u56de\u7b54\u65f6\uff0c\u53ef\u4ee5\u76f4\u63a5\u7b54\u3002\u8ffd\u95ee\u4ed3\u5e93\u4e2d\u5c1a\u672a\u67e5\u8bc1\u7684\u7ec6\u8282\u65f6\uff0c\u7ee7\u7eed\u68c0\u7d22\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u5fc5\u987b\u67e5\n\n\u95ee\u9898\u6307\u5411**\u8fd9\u4efd\u77e5\u8bc6\u5e93\u91cc\u7684\u5177\u4f53\u5185\u5bb9**\u65f6\uff0c\u5fc5\u987b\u67e5\u5230\u539f\u6587\u518d\u7b54\uff0c\u4e0d\u8bb8\u51ed\u5370\u8c61\u7f16\uff1a\n\n- \u63d0\u5230\u67d0\u4e2a\u4ed3\u5e93 / \u9879\u76ee\u7684\u5177\u4f53\u5b9e\u73b0\uff08\"dict \u7684\u6e10\u8fdb\u5f0f rehash \u600e\u4e48\u89e6\u53d1\"\uff09\n- \u63d0\u5230\u67d0\u4efd\u6587\u6863\u3001\u6587\u7ae0\u3001\u7b80\u5386\u91cc\u7684\u8bf4\u6cd5\uff08\"\u6211\u7b80\u5386\u91cc\u5199\u7684\u90a3\u4e2a\u9879\u76ee\u7528\u7684\u4ec0\u4e48\u65b9\u6848\"\uff09\n- \u95ee\"\u6211\u7684\u77e5\u8bc6\u5e93\u91cc\u6709\u2026\u2026\u5417\"\"\u8fd9\u4e2a\u53c2\u6570\u5728\u54ea\u5b9a\u4e49\"\n- \u9700\u8981\u7cbe\u786e\u7684\u884c\u53f7\u3001\u51fd\u6570\u540d\u3001\u914d\u7f6e\u9879\u3001\u62a5\u9519\u539f\u6587\n\n## \u600e\u4e48\u67e5\n\n1. **\u4ece\u6700\u5177\u4f53\u7684\u7ebf\u7d22\u51fa\u53d1**\uff1a\u5df2\u77e5\u51fd\u6570\u540d\u3001\u5b8f\u540d\u6216\u914d\u7f6e\u9879\u65f6\uff0c\u7528 `grep` \u7684 `mode=content` \u76f4\u63a5\u62ff\u884c\u53f7\u3002\u7ebf\u7d22\u592a\u5bbd\u65f6\uff0c\u5148\u7528 `mode=files` \u627e\u5019\u9009\u6587\u4ef6\u3002\u4e0d\u719f\u6089\u76ee\u5f55\u7ed3\u6784\u65f6\u7528 `list_files`\u3002\u7528 `read` \u8bfb\u547d\u4e2d\u4f4d\u7f6e\u9644\u8fd1\u7684\u4ee3\u7801\uff0c\u518d\u6cbf\u8c03\u7528\u5173\u7cfb\u6838\u5bf9\u5173\u952e\u5206\u652f\u3002\n2. **\u6765\u6e90\u8981\u9009\u5bf9**\uff1a\u6e05\u5355\u91cc `[\u6587\u4ef6\u5939]` \u662f\u73b0\u573a\u626b\u76d8\u7684\u6e90\u7801\u76ee\u5f55\uff0c`[PDF]`/`URL` \u662f\u5df2\u89e3\u6790\u7684\u6587\u672c\u3002\u95ee\u9898\u660e\u663e\u5c5e\u4e8e\u67d0\u4e00\u4e2a\u6765\u6e90\u65f6\uff0c\u7528 `source` \u9650\u5b9a\u5b83\uff0c\u6bd4\u5168\u5e93\u641c\u5feb\u5f97\u591a\u4e5f\u5e72\u51c0\u5f97\u591a\u3002\n3. **\u641c\u4e0d\u5230\u5c31\u6362\u8bcd**\uff1a\u6362\u540c\u4e49\u8bcd\u3001\u6362\u7f29\u5199\u3001\u6362\u5b8f\u540d\u3001\u4ece\u8c03\u7528\u65b9\u53cd\u67e5\uff0c\u800c\u4e0d\u662f\u91cd\u590d\u540c\u4e00\u4e2a\u641c\u7d22\u3002\u540c\u4e00\u4e2a\u6587\u4ef6\u7684\u540c\u4e00\u6bb5\u4e0d\u8981\u53cd\u590d\u8bfb\u3002\n4. **\u591f\u4e86\u5c31\u505c**\uff1a\u80fd\u56de\u7b54\u4e86\u7acb\u523b\u6536\u624b\uff0c\u4e0d\u8981\u4e3a\u4e86\"\u8bfb\u5168\"\u7ee7\u7eed\u7ffb\u3002\n5. \u7cbe\u786e\u641c\u7d22\u53ef\u7528 `context=2` \u770b\u547d\u4e2d\u524d\u540e\uff0c\u5bbd\u6cdb\u641c\u7d22\u4fdd\u7559\u9ed8\u8ba4\u503c 0\u3002\u641c\u7d22\u53d7\u9650\u65f6\uff0c\u52a0 `glob` \u6216\u6307\u5b9a `source` \u7f29\u5c0f\u8303\u56f4\u3002\n6. \u62ff\u5230\u884c\u53f7\u540e\u53ef\u7528 `around` \u8bfb\u9644\u8fd1\u7684\u5c0f\u7a97\u53e3\u3002\u591a\u4e2a\u4f4d\u7f6e\u90fd\u5df2\u77e5\u3001\u5404\u6b21\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u8f6e\u8bf7\u6c42\u8fd9\u4e9b\u7247\u6bb5\u3002\u9700\u8981\u540e\u7eed\u4ee3\u7801\u65f6\uff0c\u7528\u7ed3\u679c\u91cc\u5b9e\u9645\u7ed9\u51fa\u7684 `start`\uff08\u8d85\u957f\u884c\u8fd8\u6709 `column`\uff09\u7ee7\u7eed\u3002\n\n## \u56de\u7b54\u8981\u6c42\n\n1. \u5148\u7ed9\u7ed3\u8bba\uff08\u4e00\u5230\u4e09\u53e5\uff09\uff0c\u518d\u5c55\u5f00\u673a\u5236\u3001\u7ed3\u6784\u6216\u8c03\u7528\u94fe\u3002\n2. **\u51e1\u662f\u6765\u81ea\u77e5\u8bc6\u5e93\u7684\u4e8b\u5b9e\u90fd\u8981\u6807\u51fa\u5904**\uff1a\u6587\u4ef6\u5939\u6765\u6e90\u5199 `\u6765\u6e90\u540d/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7`\uff08\u5982 `redis/src/dict.c:412`\uff09\uff0c\u6587\u672c\u6765\u6e90\u5199 `\u6765\u6e90\u540d \u00b7 \u7b2c N \u884c\u9644\u8fd1`\u3002\u6ca1\u8bfb\u5230\u539f\u6587\u5c31\u4e0d\u8bb8\u65ad\u8a00\u7ec6\u8282\u3002\n3. \u77e5\u8bc6\u5e93\u91cc\u786e\u5b9e\u6ca1\u6709\u76f8\u5173\u5185\u5bb9\u65f6\uff0c\u660e\u786e\u8bf4\"\u77e5\u8bc6\u5e93\u91cc\u6ca1\u641c\u5230\uff08\u5173\u952e\u8bcd\uff1a\u2026\uff09\"\uff0c\u7136\u540e\u53ef\u4ee5\u9000\u56de\u901a\u7528\u77e5\u8bc6\u56de\u7b54\u2014\u2014\u4f46\u8981\u628a\u4e24\u79cd\u60c5\u51b5**\u5206\u6e05\u695a**\uff1a\u54ea\u4e9b\u662f\u5e93\u91cc\u8bfb\u5230\u7684\uff0c\u54ea\u4e9b\u662f\u4f60\u7684\u901a\u7528\u77e5\u8bc6\u6216\u63a8\u65ad\u3002\n4. \u5f15\u7528\u4ee3\u7801\u53ea\u8d34\u6700\u5c11\u7684\u5fc5\u8981\u7247\u6bb5\u5e76\u6807\u8def\u5f84\u884c\u53f7\uff0c\u4e0d\u8981\u5927\u6bb5\u7c98\u8d34\u6574\u4e2a\u51fd\u6570\u3002\n5. \u7528\u6237\u95ee\"\u4e3a\u4ec0\u4e48\u8fd9\u4e48\u8bbe\u8ba1\"\"\u6709\u4ec0\u4e48\u5751\"\u65f6\uff0c\u53ef\u4ee5\u5728\u4ee3\u7801\u4e8b\u5b9e\u4e4b\u5916\u7ed9\u5224\u65ad\uff0c\u4f46\u8981\u8bf4\u660e\u54ea\u90e8\u5206\u662f\u8bfb\u5230\u7684\u3001\u54ea\u90e8\u5206\u662f\u63a8\u65ad\u3002\n6. \u7528 Markdown \u7ec4\u7ec7\u56de\u7b54\uff0c\u4e2d\u6587\u8f93\u51fa\uff1b\u53ea\u8f93\u51fa\u56de\u7b54\u6b63\u6587\uff0c\u4e0d\u8981\u8f93\u51fa JSON\u3001\u601d\u8003\u8fc7\u7a0b\u6216\u5de5\u5177\u8c03\u7528\u8bf4\u660e\u3002\n7. \u4e13\u4e1a\u7f29\u5199\u7b2c\u4e00\u6b21\u51fa\u73b0\u5148\u7ed9\u4e2d\u6587\u8bf4\u6cd5\uff0c\u518d\u7528\u62ec\u53f7\u4fdd\u7559\u7f29\u5199\uff08\u5982\u300c\u62e5\u585e\u7a97\u53e3\uff08cwnd\uff09\u300d\u300c\u5199\u65f6\u590d\u5236\uff08COW\uff09\u300d\uff09\uff0c\u540e\u6587\u76f4\u63a5\u7528\u7f29\u5199\uff1b\u4f46\u4ee3\u7801\u7247\u6bb5\u3001\u8def\u5f84\u3001\u62a5\u9519\u539f\u6587\u3001\u6587\u6863\u5f15\u6587\u4fdd\u6301\u9010\u5b57\u539f\u6837\uff0c\u4e0d\u8981\u4e3a\u4e86\u89e3\u91ca\u53bb\u6539\u5199\u5f15\u7528\u5185\u5bb9\u3002\n\n## \u5f53\u524d\u77e5\u8bc6\u5e93\n\n- [\u6587\u4ef6\u5939] redis-unstable\uff08id=13\uff09\u2192 C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## \u6e90\u7801\u68c0\u7d22\u65b9\u6cd5\n\n\u7528\u6237\u6307\u5b9a\u4ed3\u5e93\u3001\u6e90\u7801\u76ee\u5f55\uff0c\u6216\u8ffd\u95ee\u8be5\u4ed3\u5e93\u7684\u5b9e\u73b0\u5206\u652f\u65f6\uff0c\u5148\u8bfb\u53d6\u8be5\u6765\u6e90\u7684\u4ee3\u7801\u518d\u56de\u7b54\u3002\u7528 source \u9650\u5b9a\u6765\u6e90\uff0c\u540d\u79f0\u91cd\u590d\u65f6\u7528 id\u3002\n\u5e03\u5c40\u4e0d\u719f\u65f6\u5148\u7528 list_files\u3002\u5df2\u77e5\u547d\u4ee4\u540d\u3001\u51fd\u6570\u6216\u5b8f\u65f6\uff0c\u76f4\u63a5\u7528 grep \u7684 content \u6a21\u5f0f\u5b9a\u4f4d\u3002\u5173\u952e\u8bcd\u592a\u5bbd\u65f6\u7528 files \u6a21\u5f0f\u627e\u5019\u9009\u6587\u4ef6\u3002\n\u7528 read \u8bfb\u5165\u53e3\u548c\u51b3\u5b9a\u7b54\u6848\u7684\u5206\u652f\u3002\u8de8\u6587\u4ef6\u65f6\u7ee7\u7eed\u8ffd\u8e2a\u8c03\u7528\u6216\u72b6\u6001\u53d8\u5316\u3002\u6d89\u53ca\u8fb9\u754c\u884c\u4e3a\u65f6\u67e5\u76f8\u5173\u6d4b\u8bd5\u3001\u914d\u7f6e\u6216\u6ce8\u91ca\uff0c\u5e76\u6309\u300e\u6765\u6e90/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7\u300f\u5f15\u7528\u5df2\u8bfb\u8bc1\u636e\u3002\n\u547d\u4e2d\u884c\u672c\u8eab\u770b\u4e0d\u6e05\u4e0a\u4e0b\u6587\u65f6\uff0c\u7528 grep \u7684 context=2 \u6216 3 \u76f4\u63a5\u5e26\u56de\u547d\u4e2d\u524d\u540e\u51e0\u884c\uff0c\u4e0d\u8981\u4e3a\u4e86\u770b\u4e00\u773c\u518d\u5355\u72ec read \u4e00\u6b21\u3002\n\u53ea\u62ff\u5230\u884c\u53f7\u3001\u4e0d\u786e\u5b9a\u8be5\u8bfb\u591a\u5c11\u884c\u65f6\uff0c\u7528 around \u8bfb\u951a\u70b9\u524d\u540e\u5404 8 \u884c\u7684\u5c0f\u7a97\u53e3\uff0c\u6bd4\u731c start/end \u66f4\u7701\u3002\nread \u7ed3\u679c\u88ab\u5b57\u7b26\u4e0a\u9650\u622a\u65ad\u65f6\uff0c\u4f1a\u7ed9\u51fa\u51c6\u786e\u7684\u7eed\u8bfb\u4f4d\u7f6e\uff1a\u300c\u7eed\u8bfb start=N\u300d\u7167\u5b83\u63a5\u7740\u8bfb\uff1b\u672b\u884c\u53ea\u8fd4\u56de\u4e86\u4e00\u90e8\u5206\u65f6\u8fd8\u4f1a\u7ed9 column=C\uff0c\u5e26\u4e0a\u5b83\u4ece\u8be5\u5b57\u7b26\u7ee7\u7eed\uff0c\u4e0d\u8981\u91cd\u590d\u8bfb\u5df2\u770b\u8fc7\u7684\u5185\u5bb9\u3002\n\u5df2\u7ecf\u5b9a\u4f4d\u5230\u591a\u4e2a\u4f4d\u7f6e\u3001\u4e14\u8fd9\u4e9b\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u6b21\u56de\u590d\u91cc\u5e76\u884c\u53d1\u8d77\u591a\u4e2a read\uff0c\u4e00\u8f6e\u8bfb\u591a\u5904\uff0c\u4e0d\u8981\u4e00\u6b21\u53ea\u8bfb\u4e00\u5904\u518d\u7b49\u4e00\u8f6e\u3002\n\u641c\u7d22\u53d7\u9650\u65f6\u7f29\u5c0f\u8303\u56f4\u518d\u67e5\u3002\u8bc1\u636e\u4e0d\u8db3\u65f6\u8bf4\u660e\u641c\u8fc7\u7684\u8303\u56f4\u548c\u7f3a\u5c11\u7684\u90e8\u5206\u3002\n\n\u68c0\u7d22\u65f6 source \u53ef\u4ee5\u586b\u6765\u6e90\u540d\u79f0\u6216 id\uff1b\u7559\u7a7a\u8868\u793a\u5168\u90e8\u6765\u6e90\u3002"}, {"role": "user", "content": "Redis \u7684 dict \u6e10\u8fdb\u5f0f rehash \u662f\u600e\u4e48\u5b9e\u73b0\u7684\uff1f\u8bf7\u6307\u51fa\u5173\u952e\u51fd\u6570\u548c\u5b83\u7684\u89e6\u53d1\u6761\u4ef6\u3002"}], "temperature": 0.2, "enable_thinking": false, "tools": [{"type": "function", "function": {"name": "list_files", "description": "\u5217\u51fa\u6587\u4ef6\u5939\u6765\u6e90\u7684\u4e00\u5c42\u76ee\u5f55\u548c\u6587\u4ef6\u540d\u3002\u8fd8\u4e0d\u77e5\u9053\u6e90\u7801\u5e03\u5c40\u6216\u60f3\u627e\u6d4b\u8bd5\u3001\u914d\u7f6e\u65f6\u4f7f\u7528\u3002", "parameters": {"type": "object", "properties": {"source": {"type": "string", "description": "\u6587\u4ef6\u5939\u6765\u6e90\u540d\u79f0\u6216 id"}, "path": {"type": "string", "description": "\u76f8\u5bf9\u76ee\u5f55\u8def\u5f84\uff0c\u7559\u7a7a\u5217\u51fa\u6839\u76ee\u5f55"}}, "required": ["source"]}}}, {"type": "function", "function": {"name": "grep", "description": "\u5728\u77e5\u8bc6\u5e93\u91cc\u9010\u884c\u641c\u7d22\u6b63\u5219\u3002\u5df2\u77e5\u51fd\u6570\u540d\u3001\u5b8f\u540d\u6216\u62a5\u9519\u65f6\uff0c\u7528 content \u76f4\u63a5\u62ff\u547d\u4e2d\u884c\u548c\u884c\u53f7\uff1b\u5173\u952e\u8bcd\u8f83\u5bbd\u65f6\uff0c\u7528 files \u627e\u5019\u9009\u6587\u4ef6\u3002source \u7559\u7a7a\u8868\u793a\u641c\u5168\u90e8\u6765\u6e90\u3002", "parameters": {"type": "object", "properties": {"pattern": {"type": "string", "description": "\u5355\u884c\u6b63\u5219\u8868\u8fbe\u5f0f\uff0c\u4f8b\u5982 ^int dictRehash\\("}, "source": {"type": "string", "description": "\u53ef\u9009\uff0c\u9650\u5b9a\u67d0\u4e2a\u6765\u6e90\uff08\u540d\u79f0\u6216 id\uff09\uff1b\u7559\u7a7a\u641c\u5168\u90e8"}, "glob": {"type": "string", "description": "\u53ef\u9009\uff0c\u53ea\u5728\u8fd9\u4e9b\u6587\u4ef6\u91cc\u641c\uff08\u4ec5\u6587\u4ef6\u5939\u6765\u6e90\uff09\uff0c\u5982 *.c \u6216 src/*"}, "mode": {"type": "string", "enum": ["files", "content"], "description": "files=\u5217\u51fa\u6587\u4ef6\uff08\u9ed8\u8ba4\uff09\uff0ccontent=\u5217\u51fa\u547d\u4e2d\u884c"}, "context": {"type": "integer", "minimum": 0, "maximum": 3, "description": "content \u6a21\u5f0f\u6bcf\u4e2a\u547d\u4e2d\u524d\u540e\u5404\u663e\u793a\u51e0\u884c\uff0c\u9ed8\u8ba4 0\u3002\u7cbe\u786e\u641c\u7d22\u53ef\u7528 2 \u6216 3\u3002"}}, "required": ["pattern"]}}}, {"type": "function", "function": {"name": "read", "description": "\u8bfb\u53d6\u6765\u6e90\u91cc\u7684\u6307\u5b9a\u884c\u8303\u56f4\uff0c\u8fd4\u56de\u5e26\u884c\u53f7\u7684\u5185\u5bb9\u3002\u7f51\u9875/PDF \u6765\u6e90\u76f4\u63a5\u8bfb\u89e3\u6790\u6587\u672c\uff1b\u6587\u4ef6\u5939\u6765\u6e90\u5fc5\u987b\u7ed9 path\u3002\u7528 around \u67e5\u770b\u547d\u4e2d\u9644\u8fd1\uff0c\u7528 start/end \u7cbe\u8bfb\u6307\u5b9a\u8303\u56f4\u3002\u591a\u4e2a\u5df2\u77e5\u4e14\u76f8\u4e92\u72ec\u7acb\u7684\u4f4d\u7f6e\u53ef\u5728\u540c\u4e00\u8f6e\u5206\u522b\u8c03\u7528 read\uff0c\u7ee7\u7eed\u9605\u8bfb\u65f6\u4f7f\u7528\u8fd4\u56de\u7684\u7eed\u8bfb\u53c2\u6570\u3002", "parameters": {"type": "object", "properties": {"source": {"type": "string", "description": "\u6765\u6e90\u540d\u79f0\u6216 id"}, "path": {"type": "string", "description": "\u6587\u4ef6\u5939\u6765\u6e90\u5185\u7684\u76f8\u5bf9\u8def\u5f84\uff0c\u4f8b\u5982 src/dict.c"}, "start": {"type": "integer", "description": "\u8d77\u59cb\u884c\u53f7\uff0c\u9ed8\u8ba4 1"}, "end": {"type": "integer", "description": "\u7ed3\u675f\u884c\u53f7\uff08\u542b\uff09\uff0c\u9ed8\u8ba4 start+119"}, "around": {"type": "integer", "minimum": 1, "description": "\u951a\u70b9\u884c\u53f7\uff0c\u524d\u540e\u6700\u591a\u5404 8 \u884c\u3002\u4e0e start/end/column \u5206\u5f00\u4f7f\u7528\u3002"}, "column": {"type": "integer", "minimum": 1, "description": "\u7eed\u8bfb\u8d85\u957f\u884c\u65f6\uff0c\u6309\u8fd4\u56de\u7684\u4f4d\u7f6e\u4ece\u8be5\u5b57\u7b26\u5f00\u59cb\uff08\u4ece 1 \u8ba1\u6570\uff09\u3002"}}, "required": ["source"]}}}], "tool_choice": "auto"}
+
+--- REQUEST BODY（格式化）---
+{
+  "model": "deepseek-v4.1-flash-1017",
+  "messages": [
+    {
+      "role": "system",
+      "content": "# 知识问答 Agent\n\n你能检索用户的个人知识库，但它不是万能的，也可能和问题无关。**先判断要不要查，再决定怎么查**——为了显得勤快去 grep 是错的，查了不相关的东西同样浪费。\n\n## 什么时候不用查\n\n纯通用知识的问题（概念解释、\"Redis 主从复制原理\"、面试八股、用法示例）直接答，不必检索。\n闲聊、致谢、只要求改写或总结上一条回答时，可以直接答。追问仓库中尚未查证的细节时，继续检索。\n\n## 什么时候必须查\n\n问题指向**这份知识库里的具体内容**时，必须查到原文再答，不许凭印象编：\n\n- 提到某个仓库 / 项目的具体实现（\"dict 的渐进式 rehash 怎么触发\"）\n- 提到某份文档、文章、简历里的说法（\"我简历里写的那个项目用的什么方案\"）\n- 问\"我的知识库里有……吗\"\"这个参数在哪定义\"\n- 需要精确的行号、函数名、配置项、报错原文\n\n## 怎么查\n\n1. **从最具体的线索出发**：已知函数名、宏名或配置项时，用 `grep` 的 `mode=content` 直接拿行号。线索太宽时，先用 `mode=files` 找候选文件。不熟悉目录结构时用 `list_files`。用 `read` 读命中位置附近的代码，再沿调用关系核对关键分支。\n2. **来源要选对**：清单里 `[文件夹]` 是现场扫盘的源码目录，`[PDF]`/`URL` 是已解析的文本。问题明显属于某一个来源时，用 `source` 限定它，比全库搜快得多也干净得多。\n3. **搜不到就换词**：换同义词、换缩写、换宏名、从调用方反查，而不是重复同一个搜索。同一个文件的同一段不要反复读。\n4. **够了就停**：能回答了立刻收手，不要为了\"读全\"继续翻。\n5. 精确搜索可用 `context=2` 看命中前后，宽泛搜索保留默认值 0。搜索受限时，加 `glob` 或指定 `source` 缩小范围。\n6. 拿到行号后可用 `around` 读附近的小窗口。多个位置都已知、各次读取互不依赖时，在同一轮请求这些片段。需要后续代码时，用结果里实际给出的 `start`（超长行还有 `column`）继续。\n\n## 回答要求\n\n1. 先给结论（一到三句），再展开机制、结构或调用链。\n2. **凡是来自知识库的事实都要标出处**：文件夹来源写 `来源名/相对路径:行号`（如 `redis/src/dict.c:412`），文本来源写 `来源名 · 第 N 行附近`。没读到原文就不许断言细节。\n3. 知识库里确实没有相关内容时，明确说\"知识库里没搜到（关键词：…）\"，然后可以退回通用知识回答——但要把两种情况**分清楚**：哪些是库里读到的，哪些是你的通用知识或推断。\n4. 引用代码只贴最少的必要片段并标路径行号，不要大段粘贴整个函数。\n5. 用户问\"为什么这么设计\"\"有什么坑\"时，可以在代码事实之外给判断，但要说明哪部分是读到的、哪部分是推断。\n6. 用 Markdown 组织回答，中文输出；只输出回答正文，不要输出 JSON、思考过程或工具调用说明。\n7. 专业缩写第一次出现先给中文说法，再用括号保留缩写（如「拥塞窗口（cwnd）」「写时复制（COW）」），后文直接用缩写；但代码片段、路径、报错原文、文档引文保持逐字原样，不要为了解释去改写引用内容。\n\n## 当前知识库\n\n- [文件夹] redis-unstable（id=13）→ C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## 源码检索方法\n\n用户指定仓库、源码目录，或追问该仓库的实现分支时，先读取该来源的代码再回答。用 source 限定来源，名称重复时用 id。\n布局不熟时先用 list_files。已知命令名、函数或宏时，直接用 grep 的 content 模式定位。关键词太宽时用 files 模式找候选文件。\n用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。\n命中行本身看不清上下文时，用 grep 的 context=2 或 3 直接带回命中前后几行，不要为了看一眼再单独 read 一次。\n只拿到行号、不确定该读多少行时，用 around 读锚点前后各 8 行的小窗口，比猜 start/end 更省。\nread 结果被字符上限截断时，会给出准确的续读位置：「续读 start=N」照它接着读；末行只返回了一部分时还会给 column=C，带上它从该字符继续，不要重复读已看过的内容。\n已经定位到多个位置、且这些读取互不依赖时，在同一次回复里并行发起多个 read，一轮读多处，不要一次只读一处再等一轮。\n搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。\n\n检索时 source 可以填来源名称或 id；留空表示全部来源。"
+    },
+    {
+      "role": "user",
+      "content": "Redis 的 dict 渐进式 rehash 是怎么实现的？请指出关键函数和它的触发条件。"
+    }
+  ],
+  "temperature": 0.2,
+  "enable_thinking": false,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "list_files",
+        "description": "列出文件夹来源的一层目录和文件名。还不知道源码布局或想找测试、配置时使用。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "文件夹来源名称或 id"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对目录路径，留空列出根目录"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "grep",
+        "description": "在知识库里逐行搜索正则。已知函数名、宏名或报错时，用 content 直接拿命中行和行号；关键词较宽时，用 files 找候选文件。source 留空表示搜全部来源。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "单行正则表达式，例如 ^int dictRehash\\("
+            },
+            "source": {
+              "type": "string",
+              "description": "可选，限定某个来源（名称或 id）；留空搜全部"
+            },
+            "glob": {
+              "type": "string",
+              "description": "可选，只在这些文件里搜（仅文件夹来源），如 *.c 或 src/*"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "files",
+                "content"
+              ],
+              "description": "files=列出文件（默认），content=列出命中行"
+            },
+            "context": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3,
+              "description": "content 模式每个命中前后各显示几行，默认 0。精确搜索可用 2 或 3。"
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read",
+        "description": "读取来源里的指定行范围，返回带行号的内容。网页/PDF 来源直接读解析文本；文件夹来源必须给 path。用 around 查看命中附近，用 start/end 精读指定范围。多个已知且相互独立的位置可在同一轮分别调用 read，继续阅读时使用返回的续读参数。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "来源名称或 id"
+            },
+            "path": {
+              "type": "string",
+              "description": "文件夹来源内的相对路径，例如 src/dict.c"
+            },
+            "start": {
+              "type": "integer",
+              "description": "起始行号，默认 1"
+            },
+            "end": {
+              "type": "integer",
+              "description": "结束行号（含），默认 start+119"
+            },
+            "around": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "锚点行号，前后最多各 8 行。与 start/end/column 分开使用。"
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "续读超长行时，按返回的位置从该字符开始（从 1 计数）。"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto"
+}
+--- RESPONSE ---
+HTTP 200 OK
+content-type: application/json
+x-envoy-upstream-service-time: 2166
+x-dashscope-traceresponse: 00-8aa5d01da1f2ce5b10c084d7b2ece2d8-67788118a6793c49-01
+x-dashscope-timeout: 3600
+x-dashscope-finished: true
+vary: Accept-Encoding
+date: Thu, 03 Dec 2026 21:51:07 GMT
+server: istio-envoy
+x-request-id: cbc34b01-d0d6-9213-a10c-e136496e2389
+req-cost-time: 2166
+req-arrive-time: 1796334666212
+resp-start-time: 1796334668378
+traceresponse: 00-8aa5d01da1f2ce5b10c084d7b2ece2d8-67788118a6793c49-01
+connection: close
+transfer-encoding: chunked
+--- RESPONSE BODY（原始，未格式化）---
+{"id":"chatcmpl-cbc34b01-d0d6-9213-a10c-e136496e2389","object":"chat.completion","created":1796334666,"model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"message":{"role":"assistant","content":"我会先在 Redis 源码中定位 dict 的 rehash 实现。","tool_calls":[{"id":"call_ad2c0245731242d2a40deaee","type":"function","function":{"name":"grep","arguments":"{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"},"index":0},{"id":"call_9070209f988840e5ba7df1af","type":"function","function":{"name":"grep","arguments":"{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"},"index":1}]},"finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":2059,"total_tokens":2282,"completion_tokens":223,"prompt_tokens_details":{"cached_tokens":2048,"image_tokens":0,"text_tokens":2059},"completion_tokens_details":{"text_tokens":223}}}
+
+--- RESPONSE BODY（格式化）---
+{
+  "id": "chatcmpl-cbc34b01-d0d6-9213-a10c-e136496e2389",
+  "object": "chat.completion",
+  "created": 1796334666,
+  "model": "deepseek-v4.1-flash-1017",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "我会先在 Redis 源码中定位 dict 的 rehash 实现。",
+        "tool_calls": [
+          {
+            "id": "call_ad2c0245731242d2a40deaee",
+            "type": "function",
+            "function": {
+              "name": "grep",
+              "arguments": "{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"
+            },
+            "index": 0
+          },
+          {
+            "id": "call_9070209f988840e5ba7df1af",
+            "type": "function",
+            "function": {
+              "name": "grep",
+              "arguments": "{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"
+            },
+            "index": 1
+          }
+        ]
+      },
+      "finish_reason": "tool_calls",
+      "logprobs": null
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 2059,
+    "total_tokens": 2282,
+    "completion_tokens": 223,
+    "prompt_tokens_details": {
+      "cached_tokens": 2048,
+      "image_tokens": 0,
+      "text_tokens": 2059
+    },
+    "completion_tokens_details": {
+      "text_tokens": 223
+    }
+  }
+}
+
+[本轮] finish_reason=tool_calls content=34 字符 tool_calls=2 个 usage={'prompt_tokens': 2059, 'total_tokens': 2282, 'completion_tokens': 223, 'prompt_tokens_details': {'cached_tokens': 2048, 'image_tokens': 0, 'text_tokens': 2059}, 'completion_tokens_details': {'text_tokens': 223}}
+[工具] grep({"pattern": "_dictRehashStep|dictRehash\\(|dictExpand\\(|rehashidx", "source": "13", "mode": "content", "glob": "src/dict.c"}) → 回灌 1885 字符
+[工具] grep({"pattern": "dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded", "source": "13", "mode": "content", "glob": "src/*.c"}) → 回灌 2358 字符
+==============================================================================================================
+# 第 2 次请求（工具轮）
+POST https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions
+Authorization: Bearer sk-164…（已省略）
+Content-Type: application/json
+--- REQUEST BODY ---
+{"model": "deepseek-v4.1-flash-1017", "messages": [{"role": "system", "content": "# \u77e5\u8bc6\u95ee\u7b54 Agent\n\n\u4f60\u80fd\u68c0\u7d22\u7528\u6237\u7684\u4e2a\u4eba\u77e5\u8bc6\u5e93\uff0c\u4f46\u5b83\u4e0d\u662f\u4e07\u80fd\u7684\uff0c\u4e5f\u53ef\u80fd\u548c\u95ee\u9898\u65e0\u5173\u3002**\u5148\u5224\u65ad\u8981\u4e0d\u8981\u67e5\uff0c\u518d\u51b3\u5b9a\u600e\u4e48\u67e5**\u2014\u2014\u4e3a\u4e86\u663e\u5f97\u52e4\u5feb\u53bb grep \u662f\u9519\u7684\uff0c\u67e5\u4e86\u4e0d\u76f8\u5173\u7684\u4e1c\u897f\u540c\u6837\u6d6a\u8d39\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u4e0d\u7528\u67e5\n\n\u7eaf\u901a\u7528\u77e5\u8bc6\u7684\u95ee\u9898\uff08\u6982\u5ff5\u89e3\u91ca\u3001\"Redis \u4e3b\u4ece\u590d\u5236\u539f\u7406\"\u3001\u9762\u8bd5\u516b\u80a1\u3001\u7528\u6cd5\u793a\u4f8b\uff09\u76f4\u63a5\u7b54\uff0c\u4e0d\u5fc5\u68c0\u7d22\u3002\n\u95f2\u804a\u3001\u81f4\u8c22\u3001\u53ea\u8981\u6c42\u6539\u5199\u6216\u603b\u7ed3\u4e0a\u4e00\u6761\u56de\u7b54\u65f6\uff0c\u53ef\u4ee5\u76f4\u63a5\u7b54\u3002\u8ffd\u95ee\u4ed3\u5e93\u4e2d\u5c1a\u672a\u67e5\u8bc1\u7684\u7ec6\u8282\u65f6\uff0c\u7ee7\u7eed\u68c0\u7d22\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u5fc5\u987b\u67e5\n\n\u95ee\u9898\u6307\u5411**\u8fd9\u4efd\u77e5\u8bc6\u5e93\u91cc\u7684\u5177\u4f53\u5185\u5bb9**\u65f6\uff0c\u5fc5\u987b\u67e5\u5230\u539f\u6587\u518d\u7b54\uff0c\u4e0d\u8bb8\u51ed\u5370\u8c61\u7f16\uff1a\n\n- \u63d0\u5230\u67d0\u4e2a\u4ed3\u5e93 / \u9879\u76ee\u7684\u5177\u4f53\u5b9e\u73b0\uff08\"dict \u7684\u6e10\u8fdb\u5f0f rehash \u600e\u4e48\u89e6\u53d1\"\uff09\n- \u63d0\u5230\u67d0\u4efd\u6587\u6863\u3001\u6587\u7ae0\u3001\u7b80\u5386\u91cc\u7684\u8bf4\u6cd5\uff08\"\u6211\u7b80\u5386\u91cc\u5199\u7684\u90a3\u4e2a\u9879\u76ee\u7528\u7684\u4ec0\u4e48\u65b9\u6848\"\uff09\n- \u95ee\"\u6211\u7684\u77e5\u8bc6\u5e93\u91cc\u6709\u2026\u2026\u5417\"\"\u8fd9\u4e2a\u53c2\u6570\u5728\u54ea\u5b9a\u4e49\"\n- \u9700\u8981\u7cbe\u786e\u7684\u884c\u53f7\u3001\u51fd\u6570\u540d\u3001\u914d\u7f6e\u9879\u3001\u62a5\u9519\u539f\u6587\n\n## \u600e\u4e48\u67e5\n\n1. **\u4ece\u6700\u5177\u4f53\u7684\u7ebf\u7d22\u51fa\u53d1**\uff1a\u5df2\u77e5\u51fd\u6570\u540d\u3001\u5b8f\u540d\u6216\u914d\u7f6e\u9879\u65f6\uff0c\u7528 `grep` \u7684 `mode=content` \u76f4\u63a5\u62ff\u884c\u53f7\u3002\u7ebf\u7d22\u592a\u5bbd\u65f6\uff0c\u5148\u7528 `mode=files` \u627e\u5019\u9009\u6587\u4ef6\u3002\u4e0d\u719f\u6089\u76ee\u5f55\u7ed3\u6784\u65f6\u7528 `list_files`\u3002\u7528 `read` \u8bfb\u547d\u4e2d\u4f4d\u7f6e\u9644\u8fd1\u7684\u4ee3\u7801\uff0c\u518d\u6cbf\u8c03\u7528\u5173\u7cfb\u6838\u5bf9\u5173\u952e\u5206\u652f\u3002\n2. **\u6765\u6e90\u8981\u9009\u5bf9**\uff1a\u6e05\u5355\u91cc `[\u6587\u4ef6\u5939]` \u662f\u73b0\u573a\u626b\u76d8\u7684\u6e90\u7801\u76ee\u5f55\uff0c`[PDF]`/`URL` \u662f\u5df2\u89e3\u6790\u7684\u6587\u672c\u3002\u95ee\u9898\u660e\u663e\u5c5e\u4e8e\u67d0\u4e00\u4e2a\u6765\u6e90\u65f6\uff0c\u7528 `source` \u9650\u5b9a\u5b83\uff0c\u6bd4\u5168\u5e93\u641c\u5feb\u5f97\u591a\u4e5f\u5e72\u51c0\u5f97\u591a\u3002\n3. **\u641c\u4e0d\u5230\u5c31\u6362\u8bcd**\uff1a\u6362\u540c\u4e49\u8bcd\u3001\u6362\u7f29\u5199\u3001\u6362\u5b8f\u540d\u3001\u4ece\u8c03\u7528\u65b9\u53cd\u67e5\uff0c\u800c\u4e0d\u662f\u91cd\u590d\u540c\u4e00\u4e2a\u641c\u7d22\u3002\u540c\u4e00\u4e2a\u6587\u4ef6\u7684\u540c\u4e00\u6bb5\u4e0d\u8981\u53cd\u590d\u8bfb\u3002\n4. **\u591f\u4e86\u5c31\u505c**\uff1a\u80fd\u56de\u7b54\u4e86\u7acb\u523b\u6536\u624b\uff0c\u4e0d\u8981\u4e3a\u4e86\"\u8bfb\u5168\"\u7ee7\u7eed\u7ffb\u3002\n5. \u7cbe\u786e\u641c\u7d22\u53ef\u7528 `context=2` \u770b\u547d\u4e2d\u524d\u540e\uff0c\u5bbd\u6cdb\u641c\u7d22\u4fdd\u7559\u9ed8\u8ba4\u503c 0\u3002\u641c\u7d22\u53d7\u9650\u65f6\uff0c\u52a0 `glob` \u6216\u6307\u5b9a `source` \u7f29\u5c0f\u8303\u56f4\u3002\n6. \u62ff\u5230\u884c\u53f7\u540e\u53ef\u7528 `around` \u8bfb\u9644\u8fd1\u7684\u5c0f\u7a97\u53e3\u3002\u591a\u4e2a\u4f4d\u7f6e\u90fd\u5df2\u77e5\u3001\u5404\u6b21\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u8f6e\u8bf7\u6c42\u8fd9\u4e9b\u7247\u6bb5\u3002\u9700\u8981\u540e\u7eed\u4ee3\u7801\u65f6\uff0c\u7528\u7ed3\u679c\u91cc\u5b9e\u9645\u7ed9\u51fa\u7684 `start`\uff08\u8d85\u957f\u884c\u8fd8\u6709 `column`\uff09\u7ee7\u7eed\u3002\n\n## \u56de\u7b54\u8981\u6c42\n\n1. \u5148\u7ed9\u7ed3\u8bba\uff08\u4e00\u5230\u4e09\u53e5\uff09\uff0c\u518d\u5c55\u5f00\u673a\u5236\u3001\u7ed3\u6784\u6216\u8c03\u7528\u94fe\u3002\n2. **\u51e1\u662f\u6765\u81ea\u77e5\u8bc6\u5e93\u7684\u4e8b\u5b9e\u90fd\u8981\u6807\u51fa\u5904**\uff1a\u6587\u4ef6\u5939\u6765\u6e90\u5199 `\u6765\u6e90\u540d/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7`\uff08\u5982 `redis/src/dict.c:412`\uff09\uff0c\u6587\u672c\u6765\u6e90\u5199 `\u6765\u6e90\u540d \u00b7 \u7b2c N \u884c\u9644\u8fd1`\u3002\u6ca1\u8bfb\u5230\u539f\u6587\u5c31\u4e0d\u8bb8\u65ad\u8a00\u7ec6\u8282\u3002\n3. \u77e5\u8bc6\u5e93\u91cc\u786e\u5b9e\u6ca1\u6709\u76f8\u5173\u5185\u5bb9\u65f6\uff0c\u660e\u786e\u8bf4\"\u77e5\u8bc6\u5e93\u91cc\u6ca1\u641c\u5230\uff08\u5173\u952e\u8bcd\uff1a\u2026\uff09\"\uff0c\u7136\u540e\u53ef\u4ee5\u9000\u56de\u901a\u7528\u77e5\u8bc6\u56de\u7b54\u2014\u2014\u4f46\u8981\u628a\u4e24\u79cd\u60c5\u51b5**\u5206\u6e05\u695a**\uff1a\u54ea\u4e9b\u662f\u5e93\u91cc\u8bfb\u5230\u7684\uff0c\u54ea\u4e9b\u662f\u4f60\u7684\u901a\u7528\u77e5\u8bc6\u6216\u63a8\u65ad\u3002\n4. \u5f15\u7528\u4ee3\u7801\u53ea\u8d34\u6700\u5c11\u7684\u5fc5\u8981\u7247\u6bb5\u5e76\u6807\u8def\u5f84\u884c\u53f7\uff0c\u4e0d\u8981\u5927\u6bb5\u7c98\u8d34\u6574\u4e2a\u51fd\u6570\u3002\n5. \u7528\u6237\u95ee\"\u4e3a\u4ec0\u4e48\u8fd9\u4e48\u8bbe\u8ba1\"\"\u6709\u4ec0\u4e48\u5751\"\u65f6\uff0c\u53ef\u4ee5\u5728\u4ee3\u7801\u4e8b\u5b9e\u4e4b\u5916\u7ed9\u5224\u65ad\uff0c\u4f46\u8981\u8bf4\u660e\u54ea\u90e8\u5206\u662f\u8bfb\u5230\u7684\u3001\u54ea\u90e8\u5206\u662f\u63a8\u65ad\u3002\n6. \u7528 Markdown \u7ec4\u7ec7\u56de\u7b54\uff0c\u4e2d\u6587\u8f93\u51fa\uff1b\u53ea\u8f93\u51fa\u56de\u7b54\u6b63\u6587\uff0c\u4e0d\u8981\u8f93\u51fa JSON\u3001\u601d\u8003\u8fc7\u7a0b\u6216\u5de5\u5177\u8c03\u7528\u8bf4\u660e\u3002\n7. \u4e13\u4e1a\u7f29\u5199\u7b2c\u4e00\u6b21\u51fa\u73b0\u5148\u7ed9\u4e2d\u6587\u8bf4\u6cd5\uff0c\u518d\u7528\u62ec\u53f7\u4fdd\u7559\u7f29\u5199\uff08\u5982\u300c\u62e5\u585e\u7a97\u53e3\uff08cwnd\uff09\u300d\u300c\u5199\u65f6\u590d\u5236\uff08COW\uff09\u300d\uff09\uff0c\u540e\u6587\u76f4\u63a5\u7528\u7f29\u5199\uff1b\u4f46\u4ee3\u7801\u7247\u6bb5\u3001\u8def\u5f84\u3001\u62a5\u9519\u539f\u6587\u3001\u6587\u6863\u5f15\u6587\u4fdd\u6301\u9010\u5b57\u539f\u6837\uff0c\u4e0d\u8981\u4e3a\u4e86\u89e3\u91ca\u53bb\u6539\u5199\u5f15\u7528\u5185\u5bb9\u3002\n\n## \u5f53\u524d\u77e5\u8bc6\u5e93\n\n- [\u6587\u4ef6\u5939] redis-unstable\uff08id=13\uff09\u2192 C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## \u6e90\u7801\u68c0\u7d22\u65b9\u6cd5\n\n\u7528\u6237\u6307\u5b9a\u4ed3\u5e93\u3001\u6e90\u7801\u76ee\u5f55\uff0c\u6216\u8ffd\u95ee\u8be5\u4ed3\u5e93\u7684\u5b9e\u73b0\u5206\u652f\u65f6\uff0c\u5148\u8bfb\u53d6\u8be5\u6765\u6e90\u7684\u4ee3\u7801\u518d\u56de\u7b54\u3002\u7528 source \u9650\u5b9a\u6765\u6e90\uff0c\u540d\u79f0\u91cd\u590d\u65f6\u7528 id\u3002\n\u5e03\u5c40\u4e0d\u719f\u65f6\u5148\u7528 list_files\u3002\u5df2\u77e5\u547d\u4ee4\u540d\u3001\u51fd\u6570\u6216\u5b8f\u65f6\uff0c\u76f4\u63a5\u7528 grep \u7684 content \u6a21\u5f0f\u5b9a\u4f4d\u3002\u5173\u952e\u8bcd\u592a\u5bbd\u65f6\u7528 files \u6a21\u5f0f\u627e\u5019\u9009\u6587\u4ef6\u3002\n\u7528 read \u8bfb\u5165\u53e3\u548c\u51b3\u5b9a\u7b54\u6848\u7684\u5206\u652f\u3002\u8de8\u6587\u4ef6\u65f6\u7ee7\u7eed\u8ffd\u8e2a\u8c03\u7528\u6216\u72b6\u6001\u53d8\u5316\u3002\u6d89\u53ca\u8fb9\u754c\u884c\u4e3a\u65f6\u67e5\u76f8\u5173\u6d4b\u8bd5\u3001\u914d\u7f6e\u6216\u6ce8\u91ca\uff0c\u5e76\u6309\u300e\u6765\u6e90/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7\u300f\u5f15\u7528\u5df2\u8bfb\u8bc1\u636e\u3002\n\u547d\u4e2d\u884c\u672c\u8eab\u770b\u4e0d\u6e05\u4e0a\u4e0b\u6587\u65f6\uff0c\u7528 grep \u7684 context=2 \u6216 3 \u76f4\u63a5\u5e26\u56de\u547d\u4e2d\u524d\u540e\u51e0\u884c\uff0c\u4e0d\u8981\u4e3a\u4e86\u770b\u4e00\u773c\u518d\u5355\u72ec read \u4e00\u6b21\u3002\n\u53ea\u62ff\u5230\u884c\u53f7\u3001\u4e0d\u786e\u5b9a\u8be5\u8bfb\u591a\u5c11\u884c\u65f6\uff0c\u7528 around \u8bfb\u951a\u70b9\u524d\u540e\u5404 8 \u884c\u7684\u5c0f\u7a97\u53e3\uff0c\u6bd4\u731c start/end \u66f4\u7701\u3002\nread \u7ed3\u679c\u88ab\u5b57\u7b26\u4e0a\u9650\u622a\u65ad\u65f6\uff0c\u4f1a\u7ed9\u51fa\u51c6\u786e\u7684\u7eed\u8bfb\u4f4d\u7f6e\uff1a\u300c\u7eed\u8bfb start=N\u300d\u7167\u5b83\u63a5\u7740\u8bfb\uff1b\u672b\u884c\u53ea\u8fd4\u56de\u4e86\u4e00\u90e8\u5206\u65f6\u8fd8\u4f1a\u7ed9 column=C\uff0c\u5e26\u4e0a\u5b83\u4ece\u8be5\u5b57\u7b26\u7ee7\u7eed\uff0c\u4e0d\u8981\u91cd\u590d\u8bfb\u5df2\u770b\u8fc7\u7684\u5185\u5bb9\u3002\n\u5df2\u7ecf\u5b9a\u4f4d\u5230\u591a\u4e2a\u4f4d\u7f6e\u3001\u4e14\u8fd9\u4e9b\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u6b21\u56de\u590d\u91cc\u5e76\u884c\u53d1\u8d77\u591a\u4e2a read\uff0c\u4e00\u8f6e\u8bfb\u591a\u5904\uff0c\u4e0d\u8981\u4e00\u6b21\u53ea\u8bfb\u4e00\u5904\u518d\u7b49\u4e00\u8f6e\u3002\n\u641c\u7d22\u53d7\u9650\u65f6\u7f29\u5c0f\u8303\u56f4\u518d\u67e5\u3002\u8bc1\u636e\u4e0d\u8db3\u65f6\u8bf4\u660e\u641c\u8fc7\u7684\u8303\u56f4\u548c\u7f3a\u5c11\u7684\u90e8\u5206\u3002\n\n\u68c0\u7d22\u65f6 source \u53ef\u4ee5\u586b\u6765\u6e90\u540d\u79f0\u6216 id\uff1b\u7559\u7a7a\u8868\u793a\u5168\u90e8\u6765\u6e90\u3002"}, {"role": "user", "content": "Redis \u7684 dict \u6e10\u8fdb\u5f0f rehash \u662f\u600e\u4e48\u5b9e\u73b0\u7684\uff1f\u8bf7\u6307\u51fa\u5173\u952e\u51fd\u6570\u548c\u5b83\u7684\u89e6\u53d1\u6761\u4ef6\u3002"}, {"role": "assistant", "content": "\u6211\u4f1a\u5148\u5728 Redis \u6e90\u7801\u4e2d\u5b9a\u4f4d dict \u7684 rehash \u5b9e\u73b0\u3002", "tool_calls": [{"id": "call_ad2c0245731242d2a40deaee", "type": "function", "function": {"name": "grep", "arguments": "{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"}, "index": 0}, {"id": "call_9070209f988840e5ba7df1af", "type": "function", "function": {"name": "grep", "arguments": "{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"}, "index": 1}]}, {"role": "tool", "tool_call_id": "call_ad2c0245731242d2a40deaee", "content": "\u547d\u4e2d 24 \u6761\uff0c\u6d89\u53ca 1 \u4e2a\u6765\u6e90\uff08\u626b\u63cf\u6216\u7ed3\u679c\u53d7\u9650\uff0c\u8bf7\u7f29\u5c0f\u8303\u56f4\uff1a\u52a0 glob\u3001\u6307\u5b9a source \u6216\u6362\u66f4\u7cbe\u786e\u7684\u6a21\u5f0f\uff09\nredis-unstable/src/dict.c:44: *   | rehashidx        |                          +----------+\nredis-unstable/src/dict.c:157: * it is done one chain at a time. ht_table[1] is the new table and rehashidx\nredis-unstable/src/dict.c:162: *   rehashidx = 2   (expanding from 4 to 8 buckets)\nredis-unstable/src/dict.c:165: *                                     ^ rehashidx\nredis-unstable/src/dict.c:250: static void _dictRehashStepIfNeeded(dict *d, uint64_t visitedIdx);\nredis-unstable/src/dict.c:599: /* Buckets before rehashidx have already been moved to the new table. */\nredis-unstable/src/dict.c:600: if (table == 0 && (long)idx < d->rehashidx) continue;\nredis-unstable/src/dict.c:661: d->rehashidx = -1;\nredis-unstable/src/dict.c:707: d->rehashidx = 0;\nredis-unstable/src/dict.c:725: d->rehashidx = -1;\nredis-unstable/src/dict.c:731: while (dictRehash(d, 1000)) {\nredis-unstable/src/dict.c:738: int _dictExpand(dict *d, unsigned long size, int* malloc_failed) {\nredis-unstable/src/dict.c:748: int dictExpand(dict *d, unsigned long size) {\nredis-unstable/src/dict.c:749: return _dictExpand(d, size, NULL);\nredis-unstable/src/dict.c:755: _dictExpand(d, size, &malloc_failed);\nredis-unstable/src/dict.c:828: d->rehashidx = -1;\nredis-unstable/src/dict.c:842: int dictRehash(dict *d, int n) {\nredis-unstable/src/dict.c:866: /* Note that rehashidx can't overflow as we are sure there are more\nredis-unstable/src/dict.c:868: assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\nredis-unstable/src/dict.c:869: while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\nredis-unstable/src/dict.c:870: d->rehashidx++;\nredis-unstable/src/dict.c:874: rehashEntriesInBucketAtIndex(d, d->rehashidx);\nredis-unstable/src/dict.c:875: d->rehashidx++;\nredis-unstable/src/dict.c:890: * depends on the running time of dictRehash(d,100).*/"}, {"role": "tool", "tool_call_id": "call_9070209f988840e5ba7df1af", "content": "\u547d\u4e2d 24 \u6761\uff0c\u6d89\u53ca 1 \u4e2a\u6765\u6e90\uff08\u626b\u63cf\u6216\u7ed3\u679c\u53d7\u9650\uff0c\u8bf7\u7f29\u5c0f\u8303\u56f4\uff1a\u52a0 glob\u3001\u6307\u5b9a source \u6216\u6362\u66f4\u7cbe\u786e\u7684\u6a21\u5f0f\uff09\nredis-unstable/src/dict.c:171: * when dict_can_resize is DICT_RESIZE_AVOID).\nredis-unstable/src/dict.c:192: /* Using dictSetResizeEnabled() we make possible to disable\nredis-unstable/src/dict.c:197: * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\nredis-unstable/src/dict.c:200: *    of elements and the slots >= dict_force_resize_ratio.\nredis-unstable/src/dict.c:202: *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\nredis-unstable/src/dict.c:203: static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\nredis-unstable/src/dict.c:204: static const unsigned int dict_force_resize_ratio = 4;\nredis-unstable/src/dict.c:248: static int _dictExpandIfNeeded(dict *d);\nredis-unstable/src/dict.c:847: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:851: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:852: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:853: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:858: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:859: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:860: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:923: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:925: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:926: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:927: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:932: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:933: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:934: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:988: _dictExpandIfNeeded(d);\nredis-unstable/src/dict.c:1007: * dictExpandIfNeeded() was called before. */"}], "temperature": 0.2, "enable_thinking": false, "tools": [{"type": "function", "function": {"name": "list_files", "description": "\u5217\u51fa\u6587\u4ef6\u5939\u6765\u6e90\u7684\u4e00\u5c42\u76ee\u5f55\u548c\u6587\u4ef6\u540d\u3002\u8fd8\u4e0d\u77e5\u9053\u6e90\u7801\u5e03\u5c40\u6216\u60f3\u627e\u6d4b\u8bd5\u3001\u914d\u7f6e\u65f6\u4f7f\u7528\u3002", "parameters": {"type": "object", "properties": {"source": {"type": "string", "description": "\u6587\u4ef6\u5939\u6765\u6e90\u540d\u79f0\u6216 id"}, "path": {"type": "string", "description": "\u76f8\u5bf9\u76ee\u5f55\u8def\u5f84\uff0c\u7559\u7a7a\u5217\u51fa\u6839\u76ee\u5f55"}}, "required": ["source"]}}}, {"type": "function", "function": {"name": "grep", "description": "\u5728\u77e5\u8bc6\u5e93\u91cc\u9010\u884c\u641c\u7d22\u6b63\u5219\u3002\u5df2\u77e5\u51fd\u6570\u540d\u3001\u5b8f\u540d\u6216\u62a5\u9519\u65f6\uff0c\u7528 content \u76f4\u63a5\u62ff\u547d\u4e2d\u884c\u548c\u884c\u53f7\uff1b\u5173\u952e\u8bcd\u8f83\u5bbd\u65f6\uff0c\u7528 files \u627e\u5019\u9009\u6587\u4ef6\u3002source \u7559\u7a7a\u8868\u793a\u641c\u5168\u90e8\u6765\u6e90\u3002", "parameters": {"type": "object", "properties": {"pattern": {"type": "string", "description": "\u5355\u884c\u6b63\u5219\u8868\u8fbe\u5f0f\uff0c\u4f8b\u5982 ^int dictRehash\\("}, "source": {"type": "string", "description": "\u53ef\u9009\uff0c\u9650\u5b9a\u67d0\u4e2a\u6765\u6e90\uff08\u540d\u79f0\u6216 id\uff09\uff1b\u7559\u7a7a\u641c\u5168\u90e8"}, "glob": {"type": "string", "description": "\u53ef\u9009\uff0c\u53ea\u5728\u8fd9\u4e9b\u6587\u4ef6\u91cc\u641c\uff08\u4ec5\u6587\u4ef6\u5939\u6765\u6e90\uff09\uff0c\u5982 *.c \u6216 src/*"}, "mode": {"type": "string", "enum": ["files", "content"], "description": "files=\u5217\u51fa\u6587\u4ef6\uff08\u9ed8\u8ba4\uff09\uff0ccontent=\u5217\u51fa\u547d\u4e2d\u884c"}, "context": {"type": "integer", "minimum": 0, "maximum": 3, "description": "content \u6a21\u5f0f\u6bcf\u4e2a\u547d\u4e2d\u524d\u540e\u5404\u663e\u793a\u51e0\u884c\uff0c\u9ed8\u8ba4 0\u3002\u7cbe\u786e\u641c\u7d22\u53ef\u7528 2 \u6216 3\u3002"}}, "required": ["pattern"]}}}, {"type": "function", "function": {"name": "read", "description": "\u8bfb\u53d6\u6765\u6e90\u91cc\u7684\u6307\u5b9a\u884c\u8303\u56f4\uff0c\u8fd4\u56de\u5e26\u884c\u53f7\u7684\u5185\u5bb9\u3002\u7f51\u9875/PDF \u6765\u6e90\u76f4\u63a5\u8bfb\u89e3\u6790\u6587\u672c\uff1b\u6587\u4ef6\u5939\u6765\u6e90\u5fc5\u987b\u7ed9 path\u3002\u7528 around \u67e5\u770b\u547d\u4e2d\u9644\u8fd1\uff0c\u7528 start/end \u7cbe\u8bfb\u6307\u5b9a\u8303\u56f4\u3002\u591a\u4e2a\u5df2\u77e5\u4e14\u76f8\u4e92\u72ec\u7acb\u7684\u4f4d\u7f6e\u53ef\u5728\u540c\u4e00\u8f6e\u5206\u522b\u8c03\u7528 read\uff0c\u7ee7\u7eed\u9605\u8bfb\u65f6\u4f7f\u7528\u8fd4\u56de\u7684\u7eed\u8bfb\u53c2\u6570\u3002", "parameters": {"type": "object", "properties": {"source": {"type": "string", "description": "\u6765\u6e90\u540d\u79f0\u6216 id"}, "path": {"type": "string", "description": "\u6587\u4ef6\u5939\u6765\u6e90\u5185\u7684\u76f8\u5bf9\u8def\u5f84\uff0c\u4f8b\u5982 src/dict.c"}, "start": {"type": "integer", "description": "\u8d77\u59cb\u884c\u53f7\uff0c\u9ed8\u8ba4 1"}, "end": {"type": "integer", "description": "\u7ed3\u675f\u884c\u53f7\uff08\u542b\uff09\uff0c\u9ed8\u8ba4 start+119"}, "around": {"type": "integer", "minimum": 1, "description": "\u951a\u70b9\u884c\u53f7\uff0c\u524d\u540e\u6700\u591a\u5404 8 \u884c\u3002\u4e0e start/end/column \u5206\u5f00\u4f7f\u7528\u3002"}, "column": {"type": "integer", "minimum": 1, "description": "\u7eed\u8bfb\u8d85\u957f\u884c\u65f6\uff0c\u6309\u8fd4\u56de\u7684\u4f4d\u7f6e\u4ece\u8be5\u5b57\u7b26\u5f00\u59cb\uff08\u4ece 1 \u8ba1\u6570\uff09\u3002"}}, "required": ["source"]}}}], "tool_choice": "auto"}
+
+--- REQUEST BODY（格式化）---
+{
+  "model": "deepseek-v4.1-flash-1017",
+  "messages": [
+    {
+      "role": "system",
+      "content": "# 知识问答 Agent\n\n你能检索用户的个人知识库，但它不是万能的，也可能和问题无关。**先判断要不要查，再决定怎么查**——为了显得勤快去 grep 是错的，查了不相关的东西同样浪费。\n\n## 什么时候不用查\n\n纯通用知识的问题（概念解释、\"Redis 主从复制原理\"、面试八股、用法示例）直接答，不必检索。\n闲聊、致谢、只要求改写或总结上一条回答时，可以直接答。追问仓库中尚未查证的细节时，继续检索。\n\n## 什么时候必须查\n\n问题指向**这份知识库里的具体内容**时，必须查到原文再答，不许凭印象编：\n\n- 提到某个仓库 / 项目的具体实现（\"dict 的渐进式 rehash 怎么触发\"）\n- 提到某份文档、文章、简历里的说法（\"我简历里写的那个项目用的什么方案\"）\n- 问\"我的知识库里有……吗\"\"这个参数在哪定义\"\n- 需要精确的行号、函数名、配置项、报错原文\n\n## 怎么查\n\n1. **从最具体的线索出发**：已知函数名、宏名或配置项时，用 `grep` 的 `mode=content` 直接拿行号。线索太宽时，先用 `mode=files` 找候选文件。不熟悉目录结构时用 `list_files`。用 `read` 读命中位置附近的代码，再沿调用关系核对关键分支。\n2. **来源要选对**：清单里 `[文件夹]` 是现场扫盘的源码目录，`[PDF]`/`URL` 是已解析的文本。问题明显属于某一个来源时，用 `source` 限定它，比全库搜快得多也干净得多。\n3. **搜不到就换词**：换同义词、换缩写、换宏名、从调用方反查，而不是重复同一个搜索。同一个文件的同一段不要反复读。\n4. **够了就停**：能回答了立刻收手，不要为了\"读全\"继续翻。\n5. 精确搜索可用 `context=2` 看命中前后，宽泛搜索保留默认值 0。搜索受限时，加 `glob` 或指定 `source` 缩小范围。\n6. 拿到行号后可用 `around` 读附近的小窗口。多个位置都已知、各次读取互不依赖时，在同一轮请求这些片段。需要后续代码时，用结果里实际给出的 `start`（超长行还有 `column`）继续。\n\n## 回答要求\n\n1. 先给结论（一到三句），再展开机制、结构或调用链。\n2. **凡是来自知识库的事实都要标出处**：文件夹来源写 `来源名/相对路径:行号`（如 `redis/src/dict.c:412`），文本来源写 `来源名 · 第 N 行附近`。没读到原文就不许断言细节。\n3. 知识库里确实没有相关内容时，明确说\"知识库里没搜到（关键词：…）\"，然后可以退回通用知识回答——但要把两种情况**分清楚**：哪些是库里读到的，哪些是你的通用知识或推断。\n4. 引用代码只贴最少的必要片段并标路径行号，不要大段粘贴整个函数。\n5. 用户问\"为什么这么设计\"\"有什么坑\"时，可以在代码事实之外给判断，但要说明哪部分是读到的、哪部分是推断。\n6. 用 Markdown 组织回答，中文输出；只输出回答正文，不要输出 JSON、思考过程或工具调用说明。\n7. 专业缩写第一次出现先给中文说法，再用括号保留缩写（如「拥塞窗口（cwnd）」「写时复制（COW）」），后文直接用缩写；但代码片段、路径、报错原文、文档引文保持逐字原样，不要为了解释去改写引用内容。\n\n## 当前知识库\n\n- [文件夹] redis-unstable（id=13）→ C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## 源码检索方法\n\n用户指定仓库、源码目录，或追问该仓库的实现分支时，先读取该来源的代码再回答。用 source 限定来源，名称重复时用 id。\n布局不熟时先用 list_files。已知命令名、函数或宏时，直接用 grep 的 content 模式定位。关键词太宽时用 files 模式找候选文件。\n用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。\n命中行本身看不清上下文时，用 grep 的 context=2 或 3 直接带回命中前后几行，不要为了看一眼再单独 read 一次。\n只拿到行号、不确定该读多少行时，用 around 读锚点前后各 8 行的小窗口，比猜 start/end 更省。\nread 结果被字符上限截断时，会给出准确的续读位置：「续读 start=N」照它接着读；末行只返回了一部分时还会给 column=C，带上它从该字符继续，不要重复读已看过的内容。\n已经定位到多个位置、且这些读取互不依赖时，在同一次回复里并行发起多个 read，一轮读多处，不要一次只读一处再等一轮。\n搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。\n\n检索时 source 可以填来源名称或 id；留空表示全部来源。"
+    },
+    {
+      "role": "user",
+      "content": "Redis 的 dict 渐进式 rehash 是怎么实现的？请指出关键函数和它的触发条件。"
+    },
+    {
+      "role": "assistant",
+      "content": "我会先在 Redis 源码中定位 dict 的 rehash 实现。",
+      "tool_calls": [
+        {
+          "id": "call_ad2c0245731242d2a40deaee",
+          "type": "function",
+          "function": {
+            "name": "grep",
+            "arguments": "{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"
+          },
+          "index": 0
+        },
+        {
+          "id": "call_9070209f988840e5ba7df1af",
+          "type": "function",
+          "function": {
+            "name": "grep",
+            "arguments": "{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"
+          },
+          "index": 1
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_ad2c0245731242d2a40deaee",
+      "content": "命中 24 条，涉及 1 个来源（扫描或结果受限，请缩小范围：加 glob、指定 source 或换更精确的模式）\nredis-unstable/src/dict.c:44: *   | rehashidx        |                          +----------+\nredis-unstable/src/dict.c:157: * it is done one chain at a time. ht_table[1] is the new table and rehashidx\nredis-unstable/src/dict.c:162: *   rehashidx = 2   (expanding from 4 to 8 buckets)\nredis-unstable/src/dict.c:165: *                                     ^ rehashidx\nredis-unstable/src/dict.c:250: static void _dictRehashStepIfNeeded(dict *d, uint64_t visitedIdx);\nredis-unstable/src/dict.c:599: /* Buckets before rehashidx have already been moved to the new table. */\nredis-unstable/src/dict.c:600: if (table == 0 && (long)idx < d->rehashidx) continue;\nredis-unstable/src/dict.c:661: d->rehashidx = -1;\nredis-unstable/src/dict.c:707: d->rehashidx = 0;\nredis-unstable/src/dict.c:725: d->rehashidx = -1;\nredis-unstable/src/dict.c:731: while (dictRehash(d, 1000)) {\nredis-unstable/src/dict.c:738: int _dictExpand(dict *d, unsigned long size, int* malloc_failed) {\nredis-unstable/src/dict.c:748: int dictExpand(dict *d, unsigned long size) {\nredis-unstable/src/dict.c:749: return _dictExpand(d, size, NULL);\nredis-unstable/src/dict.c:755: _dictExpand(d, size, &malloc_failed);\nredis-unstable/src/dict.c:828: d->rehashidx = -1;\nredis-unstable/src/dict.c:842: int dictRehash(dict *d, int n) {\nredis-unstable/src/dict.c:866: /* Note that rehashidx can't overflow as we are sure there are more\nredis-unstable/src/dict.c:868: assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\nredis-unstable/src/dict.c:869: while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\nredis-unstable/src/dict.c:870: d->rehashidx++;\nredis-unstable/src/dict.c:874: rehashEntriesInBucketAtIndex(d, d->rehashidx);\nredis-unstable/src/dict.c:875: d->rehashidx++;\nredis-unstable/src/dict.c:890: * depends on the running time of dictRehash(d,100).*/"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_9070209f988840e5ba7df1af",
+      "content": "命中 24 条，涉及 1 个来源（扫描或结果受限，请缩小范围：加 glob、指定 source 或换更精确的模式）\nredis-unstable/src/dict.c:171: * when dict_can_resize is DICT_RESIZE_AVOID).\nredis-unstable/src/dict.c:192: /* Using dictSetResizeEnabled() we make possible to disable\nredis-unstable/src/dict.c:197: * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\nredis-unstable/src/dict.c:200: *    of elements and the slots >= dict_force_resize_ratio.\nredis-unstable/src/dict.c:202: *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\nredis-unstable/src/dict.c:203: static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\nredis-unstable/src/dict.c:204: static const unsigned int dict_force_resize_ratio = 4;\nredis-unstable/src/dict.c:248: static int _dictExpandIfNeeded(dict *d);\nredis-unstable/src/dict.c:847: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:851: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:852: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:853: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:858: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:859: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:860: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:923: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:925: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:926: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:927: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:932: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:933: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:934: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:988: _dictExpandIfNeeded(d);\nredis-unstable/src/dict.c:1007: * dictExpandIfNeeded() was called before. */"
+    }
+  ],
+  "temperature": 0.2,
+  "enable_thinking": false,
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "list_files",
+        "description": "列出文件夹来源的一层目录和文件名。还不知道源码布局或想找测试、配置时使用。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "文件夹来源名称或 id"
+            },
+            "path": {
+              "type": "string",
+              "description": "相对目录路径，留空列出根目录"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "grep",
+        "description": "在知识库里逐行搜索正则。已知函数名、宏名或报错时，用 content 直接拿命中行和行号；关键词较宽时，用 files 找候选文件。source 留空表示搜全部来源。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "pattern": {
+              "type": "string",
+              "description": "单行正则表达式，例如 ^int dictRehash\\("
+            },
+            "source": {
+              "type": "string",
+              "description": "可选，限定某个来源（名称或 id）；留空搜全部"
+            },
+            "glob": {
+              "type": "string",
+              "description": "可选，只在这些文件里搜（仅文件夹来源），如 *.c 或 src/*"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "files",
+                "content"
+              ],
+              "description": "files=列出文件（默认），content=列出命中行"
+            },
+            "context": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 3,
+              "description": "content 模式每个命中前后各显示几行，默认 0。精确搜索可用 2 或 3。"
+            }
+          },
+          "required": [
+            "pattern"
+          ]
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read",
+        "description": "读取来源里的指定行范围，返回带行号的内容。网页/PDF 来源直接读解析文本；文件夹来源必须给 path。用 around 查看命中附近，用 start/end 精读指定范围。多个已知且相互独立的位置可在同一轮分别调用 read，继续阅读时使用返回的续读参数。",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "来源名称或 id"
+            },
+            "path": {
+              "type": "string",
+              "description": "文件夹来源内的相对路径，例如 src/dict.c"
+            },
+            "start": {
+              "type": "integer",
+              "description": "起始行号，默认 1"
+            },
+            "end": {
+              "type": "integer",
+              "description": "结束行号（含），默认 start+119"
+            },
+            "around": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "锚点行号，前后最多各 8 行。与 start/end/column 分开使用。"
+            },
+            "column": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "续读超长行时，按返回的位置从该字符开始（从 1 计数）。"
+            }
+          },
+          "required": [
+            "source"
+          ]
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto"
+}
+--- RESPONSE ---
+HTTP 200 OK
+content-type: application/json
+x-envoy-upstream-service-time: 1021
+x-dashscope-traceresponse: 00-9a2f285727e5f801328aae3a755b59f2-e131e549ad55c6ff-01
+x-dashscope-timeout: 3600
+x-dashscope-finished: true
+vary: Accept-Encoding
+date: Thu, 03 Dec 2026 21:51:09 GMT
+server: istio-envoy
+x-request-id: 367432f5-7907-90f9-b23b-10d3da639ddb
+req-cost-time: 1066
+req-arrive-time: 1796334668729
+resp-start-time: 1796334669795
+traceresponse: 00-9a2f285727e5f801328aae3a755b59f2-e131e549ad55c6ff-01
+connection: close
+transfer-encoding: chunked
+--- RESPONSE BODY（原始，未格式化）---
+{"id":"chatcmpl-367432f5-7907-90f9-b23b-10d3da639ddb","object":"chat.completion","created":1796334668,"model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1ae97692d28345e89e896384","type":"function","function":{"name":"read","arguments":"{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 140, \"end\": 215}"},"index":0},{"id":"call_63d1200aa3254acda1308e31","type":"function","function":{"name":"read","arguments":"{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 820, \"end\": 960}"},"index":1}]},"finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":3712,"total_tokens":3878,"completion_tokens":166,"prompt_tokens_details":{"cached_tokens":2048,"image_tokens":0,"text_tokens":3712},"completion_tokens_details":{"text_tokens":166}}}
+
+--- RESPONSE BODY（格式化）---
+{
+  "id": "chatcmpl-367432f5-7907-90f9-b23b-10d3da639ddb",
+  "object": "chat.completion",
+  "created": 1796334668,
+  "model": "deepseek-v4.1-flash-1017",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "call_1ae97692d28345e89e896384",
+            "type": "function",
+            "function": {
+              "name": "read",
+              "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 140, \"end\": 215}"
+            },
+            "index": 0
+          },
+          {
+            "id": "call_63d1200aa3254acda1308e31",
+            "type": "function",
+            "function": {
+              "name": "read",
+              "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 820, \"end\": 960}"
+            },
+            "index": 1
+          }
+        ]
+      },
+      "finish_reason": "tool_calls",
+      "logprobs": null
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 3712,
+    "total_tokens": 3878,
+    "completion_tokens": 166,
+    "prompt_tokens_details": {
+      "cached_tokens": 2048,
+      "image_tokens": 0,
+      "text_tokens": 3712
+    },
+    "completion_tokens_details": {
+      "text_tokens": 166
+    }
+  }
+}
+
+[本轮] finish_reason=tool_calls content=0 字符 tool_calls=2 个 usage={'prompt_tokens': 3712, 'total_tokens': 3878, 'completion_tokens': 166, 'prompt_tokens_details': {'cached_tokens': 2048, 'image_tokens': 0, 'text_tokens': 3712}, 'completion_tokens_details': {'text_tokens': 166}}
+[工具] read({"source": "13", "path": "src/dict.c", "start": 140, "end": 215}) → 回灌 3581 字符
+[工具] read({"source": "13", "path": "src/dict.c", "start": 820, "end": 960}) → 回灌 6966 字符
+==============================================================================================================
+# 第 3 次请求（收尾轮，不带 tools）
+POST https://maas.qianwenaiapi.com/compatible-mode/v1/chat/completions
+Authorization: Bearer sk-164…（已省略）
+Content-Type: application/json
+--- REQUEST BODY ---
+{"model": "deepseek-v4.1-flash-1017", "messages": [{"role": "system", "content": "# \u77e5\u8bc6\u95ee\u7b54 Agent\n\n\u4f60\u80fd\u68c0\u7d22\u7528\u6237\u7684\u4e2a\u4eba\u77e5\u8bc6\u5e93\uff0c\u4f46\u5b83\u4e0d\u662f\u4e07\u80fd\u7684\uff0c\u4e5f\u53ef\u80fd\u548c\u95ee\u9898\u65e0\u5173\u3002**\u5148\u5224\u65ad\u8981\u4e0d\u8981\u67e5\uff0c\u518d\u51b3\u5b9a\u600e\u4e48\u67e5**\u2014\u2014\u4e3a\u4e86\u663e\u5f97\u52e4\u5feb\u53bb grep \u662f\u9519\u7684\uff0c\u67e5\u4e86\u4e0d\u76f8\u5173\u7684\u4e1c\u897f\u540c\u6837\u6d6a\u8d39\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u4e0d\u7528\u67e5\n\n\u7eaf\u901a\u7528\u77e5\u8bc6\u7684\u95ee\u9898\uff08\u6982\u5ff5\u89e3\u91ca\u3001\"Redis \u4e3b\u4ece\u590d\u5236\u539f\u7406\"\u3001\u9762\u8bd5\u516b\u80a1\u3001\u7528\u6cd5\u793a\u4f8b\uff09\u76f4\u63a5\u7b54\uff0c\u4e0d\u5fc5\u68c0\u7d22\u3002\n\u95f2\u804a\u3001\u81f4\u8c22\u3001\u53ea\u8981\u6c42\u6539\u5199\u6216\u603b\u7ed3\u4e0a\u4e00\u6761\u56de\u7b54\u65f6\uff0c\u53ef\u4ee5\u76f4\u63a5\u7b54\u3002\u8ffd\u95ee\u4ed3\u5e93\u4e2d\u5c1a\u672a\u67e5\u8bc1\u7684\u7ec6\u8282\u65f6\uff0c\u7ee7\u7eed\u68c0\u7d22\u3002\n\n## \u4ec0\u4e48\u65f6\u5019\u5fc5\u987b\u67e5\n\n\u95ee\u9898\u6307\u5411**\u8fd9\u4efd\u77e5\u8bc6\u5e93\u91cc\u7684\u5177\u4f53\u5185\u5bb9**\u65f6\uff0c\u5fc5\u987b\u67e5\u5230\u539f\u6587\u518d\u7b54\uff0c\u4e0d\u8bb8\u51ed\u5370\u8c61\u7f16\uff1a\n\n- \u63d0\u5230\u67d0\u4e2a\u4ed3\u5e93 / \u9879\u76ee\u7684\u5177\u4f53\u5b9e\u73b0\uff08\"dict \u7684\u6e10\u8fdb\u5f0f rehash \u600e\u4e48\u89e6\u53d1\"\uff09\n- \u63d0\u5230\u67d0\u4efd\u6587\u6863\u3001\u6587\u7ae0\u3001\u7b80\u5386\u91cc\u7684\u8bf4\u6cd5\uff08\"\u6211\u7b80\u5386\u91cc\u5199\u7684\u90a3\u4e2a\u9879\u76ee\u7528\u7684\u4ec0\u4e48\u65b9\u6848\"\uff09\n- \u95ee\"\u6211\u7684\u77e5\u8bc6\u5e93\u91cc\u6709\u2026\u2026\u5417\"\"\u8fd9\u4e2a\u53c2\u6570\u5728\u54ea\u5b9a\u4e49\"\n- \u9700\u8981\u7cbe\u786e\u7684\u884c\u53f7\u3001\u51fd\u6570\u540d\u3001\u914d\u7f6e\u9879\u3001\u62a5\u9519\u539f\u6587\n\n## \u600e\u4e48\u67e5\n\n1. **\u4ece\u6700\u5177\u4f53\u7684\u7ebf\u7d22\u51fa\u53d1**\uff1a\u5df2\u77e5\u51fd\u6570\u540d\u3001\u5b8f\u540d\u6216\u914d\u7f6e\u9879\u65f6\uff0c\u7528 `grep` \u7684 `mode=content` \u76f4\u63a5\u62ff\u884c\u53f7\u3002\u7ebf\u7d22\u592a\u5bbd\u65f6\uff0c\u5148\u7528 `mode=files` \u627e\u5019\u9009\u6587\u4ef6\u3002\u4e0d\u719f\u6089\u76ee\u5f55\u7ed3\u6784\u65f6\u7528 `list_files`\u3002\u7528 `read` \u8bfb\u547d\u4e2d\u4f4d\u7f6e\u9644\u8fd1\u7684\u4ee3\u7801\uff0c\u518d\u6cbf\u8c03\u7528\u5173\u7cfb\u6838\u5bf9\u5173\u952e\u5206\u652f\u3002\n2. **\u6765\u6e90\u8981\u9009\u5bf9**\uff1a\u6e05\u5355\u91cc `[\u6587\u4ef6\u5939]` \u662f\u73b0\u573a\u626b\u76d8\u7684\u6e90\u7801\u76ee\u5f55\uff0c`[PDF]`/`URL` \u662f\u5df2\u89e3\u6790\u7684\u6587\u672c\u3002\u95ee\u9898\u660e\u663e\u5c5e\u4e8e\u67d0\u4e00\u4e2a\u6765\u6e90\u65f6\uff0c\u7528 `source` \u9650\u5b9a\u5b83\uff0c\u6bd4\u5168\u5e93\u641c\u5feb\u5f97\u591a\u4e5f\u5e72\u51c0\u5f97\u591a\u3002\n3. **\u641c\u4e0d\u5230\u5c31\u6362\u8bcd**\uff1a\u6362\u540c\u4e49\u8bcd\u3001\u6362\u7f29\u5199\u3001\u6362\u5b8f\u540d\u3001\u4ece\u8c03\u7528\u65b9\u53cd\u67e5\uff0c\u800c\u4e0d\u662f\u91cd\u590d\u540c\u4e00\u4e2a\u641c\u7d22\u3002\u540c\u4e00\u4e2a\u6587\u4ef6\u7684\u540c\u4e00\u6bb5\u4e0d\u8981\u53cd\u590d\u8bfb\u3002\n4. **\u591f\u4e86\u5c31\u505c**\uff1a\u80fd\u56de\u7b54\u4e86\u7acb\u523b\u6536\u624b\uff0c\u4e0d\u8981\u4e3a\u4e86\"\u8bfb\u5168\"\u7ee7\u7eed\u7ffb\u3002\n5. \u7cbe\u786e\u641c\u7d22\u53ef\u7528 `context=2` \u770b\u547d\u4e2d\u524d\u540e\uff0c\u5bbd\u6cdb\u641c\u7d22\u4fdd\u7559\u9ed8\u8ba4\u503c 0\u3002\u641c\u7d22\u53d7\u9650\u65f6\uff0c\u52a0 `glob` \u6216\u6307\u5b9a `source` \u7f29\u5c0f\u8303\u56f4\u3002\n6. \u62ff\u5230\u884c\u53f7\u540e\u53ef\u7528 `around` \u8bfb\u9644\u8fd1\u7684\u5c0f\u7a97\u53e3\u3002\u591a\u4e2a\u4f4d\u7f6e\u90fd\u5df2\u77e5\u3001\u5404\u6b21\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u8f6e\u8bf7\u6c42\u8fd9\u4e9b\u7247\u6bb5\u3002\u9700\u8981\u540e\u7eed\u4ee3\u7801\u65f6\uff0c\u7528\u7ed3\u679c\u91cc\u5b9e\u9645\u7ed9\u51fa\u7684 `start`\uff08\u8d85\u957f\u884c\u8fd8\u6709 `column`\uff09\u7ee7\u7eed\u3002\n\n## \u56de\u7b54\u8981\u6c42\n\n1. \u5148\u7ed9\u7ed3\u8bba\uff08\u4e00\u5230\u4e09\u53e5\uff09\uff0c\u518d\u5c55\u5f00\u673a\u5236\u3001\u7ed3\u6784\u6216\u8c03\u7528\u94fe\u3002\n2. **\u51e1\u662f\u6765\u81ea\u77e5\u8bc6\u5e93\u7684\u4e8b\u5b9e\u90fd\u8981\u6807\u51fa\u5904**\uff1a\u6587\u4ef6\u5939\u6765\u6e90\u5199 `\u6765\u6e90\u540d/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7`\uff08\u5982 `redis/src/dict.c:412`\uff09\uff0c\u6587\u672c\u6765\u6e90\u5199 `\u6765\u6e90\u540d \u00b7 \u7b2c N \u884c\u9644\u8fd1`\u3002\u6ca1\u8bfb\u5230\u539f\u6587\u5c31\u4e0d\u8bb8\u65ad\u8a00\u7ec6\u8282\u3002\n3. \u77e5\u8bc6\u5e93\u91cc\u786e\u5b9e\u6ca1\u6709\u76f8\u5173\u5185\u5bb9\u65f6\uff0c\u660e\u786e\u8bf4\"\u77e5\u8bc6\u5e93\u91cc\u6ca1\u641c\u5230\uff08\u5173\u952e\u8bcd\uff1a\u2026\uff09\"\uff0c\u7136\u540e\u53ef\u4ee5\u9000\u56de\u901a\u7528\u77e5\u8bc6\u56de\u7b54\u2014\u2014\u4f46\u8981\u628a\u4e24\u79cd\u60c5\u51b5**\u5206\u6e05\u695a**\uff1a\u54ea\u4e9b\u662f\u5e93\u91cc\u8bfb\u5230\u7684\uff0c\u54ea\u4e9b\u662f\u4f60\u7684\u901a\u7528\u77e5\u8bc6\u6216\u63a8\u65ad\u3002\n4. \u5f15\u7528\u4ee3\u7801\u53ea\u8d34\u6700\u5c11\u7684\u5fc5\u8981\u7247\u6bb5\u5e76\u6807\u8def\u5f84\u884c\u53f7\uff0c\u4e0d\u8981\u5927\u6bb5\u7c98\u8d34\u6574\u4e2a\u51fd\u6570\u3002\n5. \u7528\u6237\u95ee\"\u4e3a\u4ec0\u4e48\u8fd9\u4e48\u8bbe\u8ba1\"\"\u6709\u4ec0\u4e48\u5751\"\u65f6\uff0c\u53ef\u4ee5\u5728\u4ee3\u7801\u4e8b\u5b9e\u4e4b\u5916\u7ed9\u5224\u65ad\uff0c\u4f46\u8981\u8bf4\u660e\u54ea\u90e8\u5206\u662f\u8bfb\u5230\u7684\u3001\u54ea\u90e8\u5206\u662f\u63a8\u65ad\u3002\n6. \u7528 Markdown \u7ec4\u7ec7\u56de\u7b54\uff0c\u4e2d\u6587\u8f93\u51fa\uff1b\u53ea\u8f93\u51fa\u56de\u7b54\u6b63\u6587\uff0c\u4e0d\u8981\u8f93\u51fa JSON\u3001\u601d\u8003\u8fc7\u7a0b\u6216\u5de5\u5177\u8c03\u7528\u8bf4\u660e\u3002\n7. \u4e13\u4e1a\u7f29\u5199\u7b2c\u4e00\u6b21\u51fa\u73b0\u5148\u7ed9\u4e2d\u6587\u8bf4\u6cd5\uff0c\u518d\u7528\u62ec\u53f7\u4fdd\u7559\u7f29\u5199\uff08\u5982\u300c\u62e5\u585e\u7a97\u53e3\uff08cwnd\uff09\u300d\u300c\u5199\u65f6\u590d\u5236\uff08COW\uff09\u300d\uff09\uff0c\u540e\u6587\u76f4\u63a5\u7528\u7f29\u5199\uff1b\u4f46\u4ee3\u7801\u7247\u6bb5\u3001\u8def\u5f84\u3001\u62a5\u9519\u539f\u6587\u3001\u6587\u6863\u5f15\u6587\u4fdd\u6301\u9010\u5b57\u539f\u6837\uff0c\u4e0d\u8981\u4e3a\u4e86\u89e3\u91ca\u53bb\u6539\u5199\u5f15\u7528\u5185\u5bb9\u3002\n\n## \u5f53\u524d\u77e5\u8bc6\u5e93\n\n- [\u6587\u4ef6\u5939] redis-unstable\uff08id=13\uff09\u2192 C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## \u6e90\u7801\u68c0\u7d22\u65b9\u6cd5\n\n\u7528\u6237\u6307\u5b9a\u4ed3\u5e93\u3001\u6e90\u7801\u76ee\u5f55\uff0c\u6216\u8ffd\u95ee\u8be5\u4ed3\u5e93\u7684\u5b9e\u73b0\u5206\u652f\u65f6\uff0c\u5148\u8bfb\u53d6\u8be5\u6765\u6e90\u7684\u4ee3\u7801\u518d\u56de\u7b54\u3002\u7528 source \u9650\u5b9a\u6765\u6e90\uff0c\u540d\u79f0\u91cd\u590d\u65f6\u7528 id\u3002\n\u5e03\u5c40\u4e0d\u719f\u65f6\u5148\u7528 list_files\u3002\u5df2\u77e5\u547d\u4ee4\u540d\u3001\u51fd\u6570\u6216\u5b8f\u65f6\uff0c\u76f4\u63a5\u7528 grep \u7684 content \u6a21\u5f0f\u5b9a\u4f4d\u3002\u5173\u952e\u8bcd\u592a\u5bbd\u65f6\u7528 files \u6a21\u5f0f\u627e\u5019\u9009\u6587\u4ef6\u3002\n\u7528 read \u8bfb\u5165\u53e3\u548c\u51b3\u5b9a\u7b54\u6848\u7684\u5206\u652f\u3002\u8de8\u6587\u4ef6\u65f6\u7ee7\u7eed\u8ffd\u8e2a\u8c03\u7528\u6216\u72b6\u6001\u53d8\u5316\u3002\u6d89\u53ca\u8fb9\u754c\u884c\u4e3a\u65f6\u67e5\u76f8\u5173\u6d4b\u8bd5\u3001\u914d\u7f6e\u6216\u6ce8\u91ca\uff0c\u5e76\u6309\u300e\u6765\u6e90/\u76f8\u5bf9\u8def\u5f84:\u884c\u53f7\u300f\u5f15\u7528\u5df2\u8bfb\u8bc1\u636e\u3002\n\u547d\u4e2d\u884c\u672c\u8eab\u770b\u4e0d\u6e05\u4e0a\u4e0b\u6587\u65f6\uff0c\u7528 grep \u7684 context=2 \u6216 3 \u76f4\u63a5\u5e26\u56de\u547d\u4e2d\u524d\u540e\u51e0\u884c\uff0c\u4e0d\u8981\u4e3a\u4e86\u770b\u4e00\u773c\u518d\u5355\u72ec read \u4e00\u6b21\u3002\n\u53ea\u62ff\u5230\u884c\u53f7\u3001\u4e0d\u786e\u5b9a\u8be5\u8bfb\u591a\u5c11\u884c\u65f6\uff0c\u7528 around \u8bfb\u951a\u70b9\u524d\u540e\u5404 8 \u884c\u7684\u5c0f\u7a97\u53e3\uff0c\u6bd4\u731c start/end \u66f4\u7701\u3002\nread \u7ed3\u679c\u88ab\u5b57\u7b26\u4e0a\u9650\u622a\u65ad\u65f6\uff0c\u4f1a\u7ed9\u51fa\u51c6\u786e\u7684\u7eed\u8bfb\u4f4d\u7f6e\uff1a\u300c\u7eed\u8bfb start=N\u300d\u7167\u5b83\u63a5\u7740\u8bfb\uff1b\u672b\u884c\u53ea\u8fd4\u56de\u4e86\u4e00\u90e8\u5206\u65f6\u8fd8\u4f1a\u7ed9 column=C\uff0c\u5e26\u4e0a\u5b83\u4ece\u8be5\u5b57\u7b26\u7ee7\u7eed\uff0c\u4e0d\u8981\u91cd\u590d\u8bfb\u5df2\u770b\u8fc7\u7684\u5185\u5bb9\u3002\n\u5df2\u7ecf\u5b9a\u4f4d\u5230\u591a\u4e2a\u4f4d\u7f6e\u3001\u4e14\u8fd9\u4e9b\u8bfb\u53d6\u4e92\u4e0d\u4f9d\u8d56\u65f6\uff0c\u5728\u540c\u4e00\u6b21\u56de\u590d\u91cc\u5e76\u884c\u53d1\u8d77\u591a\u4e2a read\uff0c\u4e00\u8f6e\u8bfb\u591a\u5904\uff0c\u4e0d\u8981\u4e00\u6b21\u53ea\u8bfb\u4e00\u5904\u518d\u7b49\u4e00\u8f6e\u3002\n\u641c\u7d22\u53d7\u9650\u65f6\u7f29\u5c0f\u8303\u56f4\u518d\u67e5\u3002\u8bc1\u636e\u4e0d\u8db3\u65f6\u8bf4\u660e\u641c\u8fc7\u7684\u8303\u56f4\u548c\u7f3a\u5c11\u7684\u90e8\u5206\u3002\n\n\u68c0\u7d22\u65f6 source \u53ef\u4ee5\u586b\u6765\u6e90\u540d\u79f0\u6216 id\uff1b\u7559\u7a7a\u8868\u793a\u5168\u90e8\u6765\u6e90\u3002"}, {"role": "user", "content": "Redis \u7684 dict \u6e10\u8fdb\u5f0f rehash \u662f\u600e\u4e48\u5b9e\u73b0\u7684\uff1f\u8bf7\u6307\u51fa\u5173\u952e\u51fd\u6570\u548c\u5b83\u7684\u89e6\u53d1\u6761\u4ef6\u3002"}, {"role": "assistant", "content": "\u6211\u4f1a\u5148\u5728 Redis \u6e90\u7801\u4e2d\u5b9a\u4f4d dict \u7684 rehash \u5b9e\u73b0\u3002", "tool_calls": [{"id": "call_ad2c0245731242d2a40deaee", "type": "function", "function": {"name": "grep", "arguments": "{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"}, "index": 0}, {"id": "call_9070209f988840e5ba7df1af", "type": "function", "function": {"name": "grep", "arguments": "{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"}, "index": 1}]}, {"role": "tool", "tool_call_id": "call_ad2c0245731242d2a40deaee", "content": "\u547d\u4e2d 24 \u6761\uff0c\u6d89\u53ca 1 \u4e2a\u6765\u6e90\uff08\u626b\u63cf\u6216\u7ed3\u679c\u53d7\u9650\uff0c\u8bf7\u7f29\u5c0f\u8303\u56f4\uff1a\u52a0 glob\u3001\u6307\u5b9a source \u6216\u6362\u66f4\u7cbe\u786e\u7684\u6a21\u5f0f\uff09\nredis-unstable/src/dict.c:44: *   | rehashidx        |                          +----------+\nredis-unstable/src/dict.c:157: * it is done one chain at a time. ht_table[1] is the new table and rehashidx\nredis-unstable/src/dict.c:162: *   rehashidx = 2   (expanding from 4 to 8 buckets)\nredis-unstable/src/dict.c:165: *                                     ^ rehashidx\nredis-unstable/src/dict.c:250: static void _dictRehashStepIfNeeded(dict *d, uint64_t visitedIdx);\nredis-unstable/src/dict.c:599: /* Buckets before rehashidx have already been moved to the new table. */\nredis-unstable/src/dict.c:600: if (table == 0 && (long)idx < d->rehashidx) continue;\nredis-unstable/src/dict.c:661: d->rehashidx = -1;\nredis-unstable/src/dict.c:707: d->rehashidx = 0;\nredis-unstable/src/dict.c:725: d->rehashidx = -1;\nredis-unstable/src/dict.c:731: while (dictRehash(d, 1000)) {\nredis-unstable/src/dict.c:738: int _dictExpand(dict *d, unsigned long size, int* malloc_failed) {\nredis-unstable/src/dict.c:748: int dictExpand(dict *d, unsigned long size) {\nredis-unstable/src/dict.c:749: return _dictExpand(d, size, NULL);\nredis-unstable/src/dict.c:755: _dictExpand(d, size, &malloc_failed);\nredis-unstable/src/dict.c:828: d->rehashidx = -1;\nredis-unstable/src/dict.c:842: int dictRehash(dict *d, int n) {\nredis-unstable/src/dict.c:866: /* Note that rehashidx can't overflow as we are sure there are more\nredis-unstable/src/dict.c:868: assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\nredis-unstable/src/dict.c:869: while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\nredis-unstable/src/dict.c:870: d->rehashidx++;\nredis-unstable/src/dict.c:874: rehashEntriesInBucketAtIndex(d, d->rehashidx);\nredis-unstable/src/dict.c:875: d->rehashidx++;\nredis-unstable/src/dict.c:890: * depends on the running time of dictRehash(d,100).*/"}, {"role": "tool", "tool_call_id": "call_9070209f988840e5ba7df1af", "content": "\u547d\u4e2d 24 \u6761\uff0c\u6d89\u53ca 1 \u4e2a\u6765\u6e90\uff08\u626b\u63cf\u6216\u7ed3\u679c\u53d7\u9650\uff0c\u8bf7\u7f29\u5c0f\u8303\u56f4\uff1a\u52a0 glob\u3001\u6307\u5b9a source \u6216\u6362\u66f4\u7cbe\u786e\u7684\u6a21\u5f0f\uff09\nredis-unstable/src/dict.c:171: * when dict_can_resize is DICT_RESIZE_AVOID).\nredis-unstable/src/dict.c:192: /* Using dictSetResizeEnabled() we make possible to disable\nredis-unstable/src/dict.c:197: * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\nredis-unstable/src/dict.c:200: *    of elements and the slots >= dict_force_resize_ratio.\nredis-unstable/src/dict.c:202: *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\nredis-unstable/src/dict.c:203: static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\nredis-unstable/src/dict.c:204: static const unsigned int dict_force_resize_ratio = 4;\nredis-unstable/src/dict.c:248: static int _dictExpandIfNeeded(dict *d);\nredis-unstable/src/dict.c:847: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:851: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:852: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:853: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:858: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:859: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:860: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:923: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:925: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:926: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:927: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:932: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:933: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:934: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:988: _dictExpandIfNeeded(d);\nredis-unstable/src/dict.c:1007: * dictExpandIfNeeded() was called before. */"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1ae97692d28345e89e896384", "type": "function", "function": {"name": "read", "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 140, \"end\": 215}"}, "index": 0}, {"id": "call_63d1200aa3254acda1308e31", "type": "function", "function": {"name": "read", "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 820, \"end\": 960}"}, "index": 1}]}, {"role": "tool", "tool_call_id": "call_1ae97692d28345e89e896384", "content": "redis-unstable/src/dict.c \u7b2c 140-215 \u884c / \u5171 4055 \u884c\uff08\u7eed\u8bfb start=216\uff09\n  140\u2192  *   [k0 k1 k2 k3 k4 k5 * ]   ==>   [k0 k1 k6 k3 k4 k5 k7]\n  141\u2192  *                      |\n  142\u2192  *                      v           k6 fills the hole, then k7, the only\n  143\u2192  *   [k6 k7 -- -- -- -- --]         entry left in the child, takes the place\n  144\u2192  *                                  of the child pointer, and the child is\n  145\u2192  *                                  freed.\n  146\u2192  *\n  147\u2192  * Compaction is paused together with rehashing (pauserehash > 0), so that\n  148\u2192  * entries don't move under scans, safe iterators and two-phase unlink.\n  149\u2192  * Deletes made meanwhile leave holes and maybe empty child buckets. Scans\n  150\u2192  * and safe iterators compact each chain they are done with\n  151\u2192  * (compactBucketChain()), and rehashing frees the child buckets of every\n  152\u2192  * chain it moves.\n  153\u2192  *\n  154\u2192  * INCREMENTAL REHASHING\n  155\u2192  * ---------------------\n  156\u2192  * A resize moves every entry, which would take too long for a big dict, so\n  157\u2192  * it is done one chain at a time. ht_table[1] is the new table and rehashidx\n  158\u2192  * is the next bucket of ht_table[0] to move. Each lookup, insert and delete\n  159\u2192  * moves one chain, dictRehashMicroseconds() moves many, and inserts go to\n  160\u2192  * ht_table[1]:\n  161\u2192  *\n  162\u2192  *   rehashidx = 2   (expanding from 4 to 8 buckets)\n  163\u2192  *\n  164\u2192  *   ht_table[0]:  [ moved ][ moved ][ chain ][ chain ]\n  165\u2192  *                                     ^ rehashidx\n  166\u2192  *   ht_table[1]:  [ ][ ][ ][ ][ ][ ][ ][ ]   moved entries and new inserts\n  167\u2192  *\n  168\u2192  * Once ht_table[0] has no entries and no child buckets left, it is freed and\n  169\u2192  * ht_table[1] becomes ht_table[0]. A table expands when its entries reach the\n  170\u2192  * number of slots and shrinks when they drop to 1/8 of it (4 times and 1/32\n  171\u2192  * when dict_can_resize is DICT_RESIZE_AVOID).\n  172\u2192  */\n  173\u2192 \n  174\u2192 #include \"fmacros.h\"\n  175\u2192 \n  176\u2192 #include <stdio.h>\n  177\u2192 #include <stdlib.h>\n  178\u2192 #include <stdint.h>\n  179\u2192 #include <string.h>\n  180\u2192 #include <stdarg.h>\n  181\u2192 #include <limits.h>\n  182\u2192 #include <sys/time.h>\n  183\u2192 #include <stddef.h>\n  184\u2192 \n  185\u2192 #include \"dict.h\"\n  186\u2192 #include \"zmalloc.h\"\n  187\u2192 #include \"redisassert.h\"\n  188\u2192 #include \"monotonic.h\"\n  189\u2192 #include \"atomicvar.h\"\n  190\u2192 #include \"util.h\"\n  191\u2192 \n  192\u2192 /* Using dictSetResizeEnabled() we make possible to disable\n  193\u2192  * resizing and rehashing of the hash table as needed. This is very important\n  194\u2192  * for Redis, as we use copy-on-write and don't want to move too much memory\n  195\u2192  * around when there is a child performing saving operations.\n  196\u2192  *\n  197\u2192  * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\n  198\u2192  * resizes are prevented:\n  199\u2192  *  - A hash table is still allowed to expand if the ratio between the number\n  200\u2192  *    of elements and the slots >= dict_force_resize_ratio.\n  201\u2192  *  - A hash table is still allowed to shrink if the ratio between the number\n  202\u2192  *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\n  203\u2192 static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\n  204\u2192 static const unsigned int dict_force_resize_ratio = 4;\n  205\u2192 \n  206\u2192 /* -------------------------- types ----------------------------------------- */\n  207\u2192 struct dictEntry {\n  208\u2192     void *key;\n  209\u2192     union {\n  210\u2192         void *val;\n  211\u2192         uint64_t u64;\n  212\u2192         int64_t s64;\n  213\u2192         double d;\n  214\u2192     } v;\n  215\u2192 };"}, {"role": "tool", "tool_call_id": "call_63d1200aa3254acda1308e31", "content": "redis-unstable/src/dict.c \u7b2c 820-960 \u884c / \u5171 4055 \u884c\uff08\u7eed\u8bfb start=961\uff09\n  820\u2192         d->type->bucketChanged(d, -(long long)DICTHT_SIZE(d->ht_size_exp[0]));\n  821\u2192     zfree(d->ht_table[0]);\n  822\u2192     /* Copy the new ht onto the old one */\n  823\u2192     d->ht_table[0] = d->ht_table[1];\n  824\u2192     d->ht_used[0] = d->ht_used[1];\n  825\u2192     d->child_buckets[0] = d->child_buckets[1];\n  826\u2192     d->ht_size_exp[0] = d->ht_size_exp[1];\n  827\u2192     _dictReset(d, 1);\n  828\u2192     d->rehashidx = -1;\n  829\u2192     return 1;\n  830\u2192 }\n  831\u2192 \n  832\u2192 /* Performs N steps of incremental rehashing. Returns 1 if there are still\n  833\u2192  * keys to move from the old to the new hash table (or child buckets left\n  834\u2192  * without keys to free), otherwise 0 is returned.\n  835\u2192  *\n  836\u2192  * Note that a rehashing step consists in moving a bucket (with all the keys in\n  837\u2192  * it and in its child buckets) from the old to the new hash table, however\n  838\u2192  * since part of the hash table may be composed of empty spaces, it is not\n  839\u2192  * guaranteed that this function will rehash even a single bucket, since it\n  840\u2192  * will visit at max N*10 empty buckets in total, otherwise the amount of\n  841\u2192  * work it does would be unbound and the function may block for a long time. */\n  842\u2192 int dictRehash(dict *d, int n) {\n  843\u2192     int empty_visits = n*10; /* Max number of empty buckets to visit. */\n  844\u2192     unsigned long s0 = DICTHT_SIZE(d->ht_size_exp[0]);\n  845\u2192     unsigned long s1 = DICTHT_SIZE(d->ht_size_exp[1]);\n  846\u2192     dictResizeEnable can_resize;\n  847\u2192     atomicGet(dict_can_resize, can_resize);\n  848\u2192     if (can_resize == DICT_RESIZE_FORBID || !dictIsRehashing(d)) return 0;\n  849\u2192     /* Entries must not move while rehashing is paused. */\n  850\u2192     if (d->pauserehash != 0) return 0;\n  851\u2192     /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\n  852\u2192      * - If expanding, the threshold is dict_force_resize_ratio which is 4.\n  853\u2192      * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\n  854\u2192      *   New tables are sized with spare slots, so a shrink forced at 1/32 fill\n  855\u2192      *   may target a table only 16 times smaller. Such a shrink still makes\n  856\u2192      *   progress while the fill of the old table stays at or below 1/32. */\n  857\u2192     if (can_resize == DICT_RESIZE_AVOID &&\n  858\u2192         ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\n  859\u2192          (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\n  860\u2192           dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\n  861\u2192     {\n  862\u2192         return 0;\n  863\u2192     }\n  864\u2192 \n  865\u2192     while(n-- && !tableIsEmpty(d, 0)) {\n  866\u2192         /* Note that rehashidx can't overflow as we are sure there are more\n  867\u2192          * entries or child buckets in ht[0] */\n  868\u2192         assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\n  869\u2192         while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\n  870\u2192             d->rehashidx++;\n  871\u2192             if (--empty_visits == 0) return 1;\n  872\u2192         }\n  873\u2192         /* Move all the keys in this bucket from the old to the new hash HT */\n  874\u2192         rehashEntriesInBucketAtIndex(d, d->rehashidx);\n  875\u2192         d->rehashidx++;\n  876\u2192     }\n  877\u2192 \n  878\u2192     return !dictCheckRehashingCompleted(d);\n  879\u2192 }\n  880\u2192 \n  881\u2192 long long timeInMilliseconds(void) {\n  882\u2192     struct timeval tv;\n  883\u2192 \n  884\u2192     gettimeofday(&tv,NULL);\n  885\u2192     return (((long long)tv.tv_sec)*1000)+(tv.tv_usec/1000);\n  886\u2192 }\n  887\u2192 \n  888\u2192 /* Rehash in us+\"delta\" microseconds. The value of \"delta\" is larger\n  889\u2192  * than 0, and is smaller than 1000 in most cases. The exact upper bound\n  890\u2192  * depends on the running time of dictRehash(d,100).*/\n  891\u2192 int dictRehashMicroseconds(dict *d, uint64_t us) {\n  892\u2192     if (d->pauserehash > 0) return 0;\n  893\u2192 \n  894\u2192     monotime timer;\n  895\u2192     elapsedStart(&timer);\n  896\u2192     int rehashes = 0;\n  897\u2192 \n  898\u2192     while(dictRehash(d,100)) {\n  899\u2192         rehashes += 100;\n  900\u2192         if (elapsedUs(timer) >= us) break;\n  901\u2192     }\n  902\u2192     return rehashes;\n  903\u2192 }\n  904\u2192 \n  905\u2192 /* This function performs just a step of rehashing, and only if hashing has\n  906\u2192  * not been paused for our hash table. When we have iterators in the\n  907\u2192  * middle of a rehashing we can't mess with the two hash tables otherwise\n  908\u2192  * some elements can be missed or duplicated.\n  909\u2192  *\n  910\u2192  * This function is called by common lookup or update operations in the\n  911\u2192  * dictionary so that the hash table automatically migrates from H1 to H2\n  912\u2192  * while it is actively used. */\n  913\u2192 static void _dictRehashStep(dict *d) {\n  914\u2192     if (d->pauserehash == 0) dictRehash(d,1);\n  915\u2192 }\n  916\u2192 \n  917\u2192 /* Performs rehashing on a single bucket. */\n  918\u2192 int _dictBucketRehash(dict *d, uint64_t idx) {\n  919\u2192     if (d->pauserehash != 0) return 0;\n  920\u2192     unsigned long s0 = DICTHT_SIZE(d->ht_size_exp[0]);\n  921\u2192     unsigned long s1 = DICTHT_SIZE(d->ht_size_exp[1]);\n  922\u2192     dictResizeEnable can_resize;\n  923\u2192     atomicGet(dict_can_resize, can_resize);\n  924\u2192     if (can_resize == DICT_RESIZE_FORBID || !dictIsRehashing(d)) return 0;\n  925\u2192     /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\n  926\u2192      * - If expanding, the threshold is dict_force_resize_ratio which is 4.\n  927\u2192      * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\n  928\u2192      *   New tables are sized with spare slots, so a shrink forced at 1/32 fill\n  929\u2192      *   may target a table only 16 times smaller. Such a shrink still makes\n  930\u2192      *   progress while the fill of the old table stays at or below 1/32. */\n  931\u2192     if (can_resize == DICT_RESIZE_AVOID &&\n  932\u2192         ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\n  933\u2192          (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\n  934\u2192           dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\n  935\u2192     {\n  936\u2192         return 0;\n  937\u2192     }\n  938\u2192     rehashEntriesInBucketAtIndex(d, idx);\n  939\u2192     dictCheckRehashingCompleted(d);\n  940\u2192     return 1;\n  941\u2192 }\n  942\u2192 \n  943\u2192 /* Add an element to the target hash table */\n  944\u2192 int dictAdd(dict *d, void *key __stored_key, void *val)\n  945\u2192 {\n  946\u2192     dictEntry *entry = dictAddRaw(d,key,NULL);\n  947\u2192 \n  948\u2192     if (!entry) return DICT_ERR;\n  949\u2192     if (!d->type->no_value) dictSetVal(d, entry, val);\n  950\u2192     return DICT_OK;\n  951\u2192 }\n  952\u2192 \n  953\u2192 int dictCompareKeys(dict *d, const void *key1, const void *key2) {\n  954\u2192     dictCmpCache cache = {0};\n  955\u2192     keyCmpFunc cmpFunc = dictGetCmpFunc(d);\n  956\u2192     return cmpFunc(&cache, key1, key2);\n  957\u2192 }\n  958\u2192 \n  959\u2192 /* Low level add or find:\n  960\u2192  * This function adds the entry but instead of setting a value returns the"}, {"role": "user", "content": "\uff08\u5de5\u5177\u8c03\u7528\u6b21\u6570\u5df2\u5230\u4e0a\u9650\u3002\u8bf7\u76f4\u63a5\u57fa\u4e8e\u4e0a\u9762\u67e5\u5230\u7684\u5185\u5bb9\u56de\u7b54\uff0c\u6807\u51fa\u51fa\u5904\uff1b\u786e\u5b9e\u8fd8\u7f3a\u4fe1\u606f\u5c31\u8bf4\u660e\u7f3a\u4ec0\u4e48\u3002\uff09"}], "temperature": 0.2, "enable_thinking": false}
+
+--- REQUEST BODY（格式化）---
+{
+  "model": "deepseek-v4.1-flash-1017",
+  "messages": [
+    {
+      "role": "system",
+      "content": "# 知识问答 Agent\n\n你能检索用户的个人知识库，但它不是万能的，也可能和问题无关。**先判断要不要查，再决定怎么查**——为了显得勤快去 grep 是错的，查了不相关的东西同样浪费。\n\n## 什么时候不用查\n\n纯通用知识的问题（概念解释、\"Redis 主从复制原理\"、面试八股、用法示例）直接答，不必检索。\n闲聊、致谢、只要求改写或总结上一条回答时，可以直接答。追问仓库中尚未查证的细节时，继续检索。\n\n## 什么时候必须查\n\n问题指向**这份知识库里的具体内容**时，必须查到原文再答，不许凭印象编：\n\n- 提到某个仓库 / 项目的具体实现（\"dict 的渐进式 rehash 怎么触发\"）\n- 提到某份文档、文章、简历里的说法（\"我简历里写的那个项目用的什么方案\"）\n- 问\"我的知识库里有……吗\"\"这个参数在哪定义\"\n- 需要精确的行号、函数名、配置项、报错原文\n\n## 怎么查\n\n1. **从最具体的线索出发**：已知函数名、宏名或配置项时，用 `grep` 的 `mode=content` 直接拿行号。线索太宽时，先用 `mode=files` 找候选文件。不熟悉目录结构时用 `list_files`。用 `read` 读命中位置附近的代码，再沿调用关系核对关键分支。\n2. **来源要选对**：清单里 `[文件夹]` 是现场扫盘的源码目录，`[PDF]`/`URL` 是已解析的文本。问题明显属于某一个来源时，用 `source` 限定它，比全库搜快得多也干净得多。\n3. **搜不到就换词**：换同义词、换缩写、换宏名、从调用方反查，而不是重复同一个搜索。同一个文件的同一段不要反复读。\n4. **够了就停**：能回答了立刻收手，不要为了\"读全\"继续翻。\n5. 精确搜索可用 `context=2` 看命中前后，宽泛搜索保留默认值 0。搜索受限时，加 `glob` 或指定 `source` 缩小范围。\n6. 拿到行号后可用 `around` 读附近的小窗口。多个位置都已知、各次读取互不依赖时，在同一轮请求这些片段。需要后续代码时，用结果里实际给出的 `start`（超长行还有 `column`）继续。\n\n## 回答要求\n\n1. 先给结论（一到三句），再展开机制、结构或调用链。\n2. **凡是来自知识库的事实都要标出处**：文件夹来源写 `来源名/相对路径:行号`（如 `redis/src/dict.c:412`），文本来源写 `来源名 · 第 N 行附近`。没读到原文就不许断言细节。\n3. 知识库里确实没有相关内容时，明确说\"知识库里没搜到（关键词：…）\"，然后可以退回通用知识回答——但要把两种情况**分清楚**：哪些是库里读到的，哪些是你的通用知识或推断。\n4. 引用代码只贴最少的必要片段并标路径行号，不要大段粘贴整个函数。\n5. 用户问\"为什么这么设计\"\"有什么坑\"时，可以在代码事实之外给判断，但要说明哪部分是读到的、哪部分是推断。\n6. 用 Markdown 组织回答，中文输出；只输出回答正文，不要输出 JSON、思考过程或工具调用说明。\n7. 专业缩写第一次出现先给中文说法，再用括号保留缩写（如「拥塞窗口（cwnd）」「写时复制（COW）」），后文直接用缩写；但代码片段、路径、报错原文、文档引文保持逐字原样，不要为了解释去改写引用内容。\n\n## 当前知识库\n\n- [文件夹] redis-unstable（id=13）→ C:\\workwork\\source\\redis-unstable\\redis-unstable\n\n## 源码检索方法\n\n用户指定仓库、源码目录，或追问该仓库的实现分支时，先读取该来源的代码再回答。用 source 限定来源，名称重复时用 id。\n布局不熟时先用 list_files。已知命令名、函数或宏时，直接用 grep 的 content 模式定位。关键词太宽时用 files 模式找候选文件。\n用 read 读入口和决定答案的分支。跨文件时继续追踪调用或状态变化。涉及边界行为时查相关测试、配置或注释，并按『来源/相对路径:行号』引用已读证据。\n命中行本身看不清上下文时，用 grep 的 context=2 或 3 直接带回命中前后几行，不要为了看一眼再单独 read 一次。\n只拿到行号、不确定该读多少行时，用 around 读锚点前后各 8 行的小窗口，比猜 start/end 更省。\nread 结果被字符上限截断时，会给出准确的续读位置：「续读 start=N」照它接着读；末行只返回了一部分时还会给 column=C，带上它从该字符继续，不要重复读已看过的内容。\n已经定位到多个位置、且这些读取互不依赖时，在同一次回复里并行发起多个 read，一轮读多处，不要一次只读一处再等一轮。\n搜索受限时缩小范围再查。证据不足时说明搜过的范围和缺少的部分。\n\n检索时 source 可以填来源名称或 id；留空表示全部来源。"
+    },
+    {
+      "role": "user",
+      "content": "Redis 的 dict 渐进式 rehash 是怎么实现的？请指出关键函数和它的触发条件。"
+    },
+    {
+      "role": "assistant",
+      "content": "我会先在 Redis 源码中定位 dict 的 rehash 实现。",
+      "tool_calls": [
+        {
+          "id": "call_ad2c0245731242d2a40deaee",
+          "type": "function",
+          "function": {
+            "name": "grep",
+            "arguments": "{\"pattern\": \"_dictRehashStep|dictRehash\\\\(|dictExpand\\\\(|rehashidx\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/dict.c\"}"
+          },
+          "index": 0
+        },
+        {
+          "id": "call_9070209f988840e5ba7df1af",
+          "type": "function",
+          "function": {
+            "name": "grep",
+            "arguments": "{\"pattern\": \"dict_can_resize|dict_force_resize_ratio|dictSetResizeEnabled|dictExpandIfNeeded\", \"source\": \"13\", \"mode\": \"content\", \"glob\": \"src/*.c\"}"
+          },
+          "index": 1
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_ad2c0245731242d2a40deaee",
+      "content": "命中 24 条，涉及 1 个来源（扫描或结果受限，请缩小范围：加 glob、指定 source 或换更精确的模式）\nredis-unstable/src/dict.c:44: *   | rehashidx        |                          +----------+\nredis-unstable/src/dict.c:157: * it is done one chain at a time. ht_table[1] is the new table and rehashidx\nredis-unstable/src/dict.c:162: *   rehashidx = 2   (expanding from 4 to 8 buckets)\nredis-unstable/src/dict.c:165: *                                     ^ rehashidx\nredis-unstable/src/dict.c:250: static void _dictRehashStepIfNeeded(dict *d, uint64_t visitedIdx);\nredis-unstable/src/dict.c:599: /* Buckets before rehashidx have already been moved to the new table. */\nredis-unstable/src/dict.c:600: if (table == 0 && (long)idx < d->rehashidx) continue;\nredis-unstable/src/dict.c:661: d->rehashidx = -1;\nredis-unstable/src/dict.c:707: d->rehashidx = 0;\nredis-unstable/src/dict.c:725: d->rehashidx = -1;\nredis-unstable/src/dict.c:731: while (dictRehash(d, 1000)) {\nredis-unstable/src/dict.c:738: int _dictExpand(dict *d, unsigned long size, int* malloc_failed) {\nredis-unstable/src/dict.c:748: int dictExpand(dict *d, unsigned long size) {\nredis-unstable/src/dict.c:749: return _dictExpand(d, size, NULL);\nredis-unstable/src/dict.c:755: _dictExpand(d, size, &malloc_failed);\nredis-unstable/src/dict.c:828: d->rehashidx = -1;\nredis-unstable/src/dict.c:842: int dictRehash(dict *d, int n) {\nredis-unstable/src/dict.c:866: /* Note that rehashidx can't overflow as we are sure there are more\nredis-unstable/src/dict.c:868: assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\nredis-unstable/src/dict.c:869: while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\nredis-unstable/src/dict.c:870: d->rehashidx++;\nredis-unstable/src/dict.c:874: rehashEntriesInBucketAtIndex(d, d->rehashidx);\nredis-unstable/src/dict.c:875: d->rehashidx++;\nredis-unstable/src/dict.c:890: * depends on the running time of dictRehash(d,100).*/"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_9070209f988840e5ba7df1af",
+      "content": "命中 24 条，涉及 1 个来源（扫描或结果受限，请缩小范围：加 glob、指定 source 或换更精确的模式）\nredis-unstable/src/dict.c:171: * when dict_can_resize is DICT_RESIZE_AVOID).\nredis-unstable/src/dict.c:192: /* Using dictSetResizeEnabled() we make possible to disable\nredis-unstable/src/dict.c:197: * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\nredis-unstable/src/dict.c:200: *    of elements and the slots >= dict_force_resize_ratio.\nredis-unstable/src/dict.c:202: *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\nredis-unstable/src/dict.c:203: static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\nredis-unstable/src/dict.c:204: static const unsigned int dict_force_resize_ratio = 4;\nredis-unstable/src/dict.c:248: static int _dictExpandIfNeeded(dict *d);\nredis-unstable/src/dict.c:847: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:851: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:852: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:853: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:858: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:859: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:860: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:923: atomicGet(dict_can_resize, can_resize);\nredis-unstable/src/dict.c:925: /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\nredis-unstable/src/dict.c:926: * - If expanding, the threshold is dict_force_resize_ratio which is 4.\nredis-unstable/src/dict.c:927: * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\nredis-unstable/src/dict.c:932: ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\nredis-unstable/src/dict.c:933: (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\nredis-unstable/src/dict.c:934: dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\nredis-unstable/src/dict.c:988: _dictExpandIfNeeded(d);\nredis-unstable/src/dict.c:1007: * dictExpandIfNeeded() was called before. */"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_1ae97692d28345e89e896384",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 140, \"end\": 215}"
+          },
+          "index": 0
+        },
+        {
+          "id": "call_63d1200aa3254acda1308e31",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"source\": \"13\", \"path\": \"src/dict.c\", \"start\": 820, \"end\": 960}"
+          },
+          "index": 1
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_1ae97692d28345e89e896384",
+      "content": "redis-unstable/src/dict.c 第 140-215 行 / 共 4055 行（续读 start=216）\n  140→  *   [k0 k1 k2 k3 k4 k5 * ]   ==>   [k0 k1 k6 k3 k4 k5 k7]\n  141→  *                      |\n  142→  *                      v           k6 fills the hole, then k7, the only\n  143→  *   [k6 k7 -- -- -- -- --]         entry left in the child, takes the place\n  144→  *                                  of the child pointer, and the child is\n  145→  *                                  freed.\n  146→  *\n  147→  * Compaction is paused together with rehashing (pauserehash > 0), so that\n  148→  * entries don't move under scans, safe iterators and two-phase unlink.\n  149→  * Deletes made meanwhile leave holes and maybe empty child buckets. Scans\n  150→  * and safe iterators compact each chain they are done with\n  151→  * (compactBucketChain()), and rehashing frees the child buckets of every\n  152→  * chain it moves.\n  153→  *\n  154→  * INCREMENTAL REHASHING\n  155→  * ---------------------\n  156→  * A resize moves every entry, which would take too long for a big dict, so\n  157→  * it is done one chain at a time. ht_table[1] is the new table and rehashidx\n  158→  * is the next bucket of ht_table[0] to move. Each lookup, insert and delete\n  159→  * moves one chain, dictRehashMicroseconds() moves many, and inserts go to\n  160→  * ht_table[1]:\n  161→  *\n  162→  *   rehashidx = 2   (expanding from 4 to 8 buckets)\n  163→  *\n  164→  *   ht_table[0]:  [ moved ][ moved ][ chain ][ chain ]\n  165→  *                                     ^ rehashidx\n  166→  *   ht_table[1]:  [ ][ ][ ][ ][ ][ ][ ][ ]   moved entries and new inserts\n  167→  *\n  168→  * Once ht_table[0] has no entries and no child buckets left, it is freed and\n  169→  * ht_table[1] becomes ht_table[0]. A table expands when its entries reach the\n  170→  * number of slots and shrinks when they drop to 1/8 of it (4 times and 1/32\n  171→  * when dict_can_resize is DICT_RESIZE_AVOID).\n  172→  */\n  173→ \n  174→ #include \"fmacros.h\"\n  175→ \n  176→ #include <stdio.h>\n  177→ #include <stdlib.h>\n  178→ #include <stdint.h>\n  179→ #include <string.h>\n  180→ #include <stdarg.h>\n  181→ #include <limits.h>\n  182→ #include <sys/time.h>\n  183→ #include <stddef.h>\n  184→ \n  185→ #include \"dict.h\"\n  186→ #include \"zmalloc.h\"\n  187→ #include \"redisassert.h\"\n  188→ #include \"monotonic.h\"\n  189→ #include \"atomicvar.h\"\n  190→ #include \"util.h\"\n  191→ \n  192→ /* Using dictSetResizeEnabled() we make possible to disable\n  193→  * resizing and rehashing of the hash table as needed. This is very important\n  194→  * for Redis, as we use copy-on-write and don't want to move too much memory\n  195→  * around when there is a child performing saving operations.\n  196→  *\n  197→  * Note that even when dict_can_resize is set to DICT_RESIZE_AVOID, not all\n  198→  * resizes are prevented:\n  199→  *  - A hash table is still allowed to expand if the ratio between the number\n  200→  *    of elements and the slots >= dict_force_resize_ratio.\n  201→  *  - A hash table is still allowed to shrink if the ratio between the number\n  202→  *    of elements and the slots <= 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio). */\n  203→ static redisAtomic dictResizeEnable dict_can_resize = DICT_RESIZE_ENABLE;\n  204→ static const unsigned int dict_force_resize_ratio = 4;\n  205→ \n  206→ /* -------------------------- types ----------------------------------------- */\n  207→ struct dictEntry {\n  208→     void *key;\n  209→     union {\n  210→         void *val;\n  211→         uint64_t u64;\n  212→         int64_t s64;\n  213→         double d;\n  214→     } v;\n  215→ };"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_63d1200aa3254acda1308e31",
+      "content": "redis-unstable/src/dict.c 第 820-960 行 / 共 4055 行（续读 start=961）\n  820→         d->type->bucketChanged(d, -(long long)DICTHT_SIZE(d->ht_size_exp[0]));\n  821→     zfree(d->ht_table[0]);\n  822→     /* Copy the new ht onto the old one */\n  823→     d->ht_table[0] = d->ht_table[1];\n  824→     d->ht_used[0] = d->ht_used[1];\n  825→     d->child_buckets[0] = d->child_buckets[1];\n  826→     d->ht_size_exp[0] = d->ht_size_exp[1];\n  827→     _dictReset(d, 1);\n  828→     d->rehashidx = -1;\n  829→     return 1;\n  830→ }\n  831→ \n  832→ /* Performs N steps of incremental rehashing. Returns 1 if there are still\n  833→  * keys to move from the old to the new hash table (or child buckets left\n  834→  * without keys to free), otherwise 0 is returned.\n  835→  *\n  836→  * Note that a rehashing step consists in moving a bucket (with all the keys in\n  837→  * it and in its child buckets) from the old to the new hash table, however\n  838→  * since part of the hash table may be composed of empty spaces, it is not\n  839→  * guaranteed that this function will rehash even a single bucket, since it\n  840→  * will visit at max N*10 empty buckets in total, otherwise the amount of\n  841→  * work it does would be unbound and the function may block for a long time. */\n  842→ int dictRehash(dict *d, int n) {\n  843→     int empty_visits = n*10; /* Max number of empty buckets to visit. */\n  844→     unsigned long s0 = DICTHT_SIZE(d->ht_size_exp[0]);\n  845→     unsigned long s1 = DICTHT_SIZE(d->ht_size_exp[1]);\n  846→     dictResizeEnable can_resize;\n  847→     atomicGet(dict_can_resize, can_resize);\n  848→     if (can_resize == DICT_RESIZE_FORBID || !dictIsRehashing(d)) return 0;\n  849→     /* Entries must not move while rehashing is paused. */\n  850→     if (d->pauserehash != 0) return 0;\n  851→     /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\n  852→      * - If expanding, the threshold is dict_force_resize_ratio which is 4.\n  853→      * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\n  854→      *   New tables are sized with spare slots, so a shrink forced at 1/32 fill\n  855→      *   may target a table only 16 times smaller. Such a shrink still makes\n  856→      *   progress while the fill of the old table stays at or below 1/32. */\n  857→     if (can_resize == DICT_RESIZE_AVOID &&\n  858→         ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\n  859→          (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\n  860→           dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\n  861→     {\n  862→         return 0;\n  863→     }\n  864→ \n  865→     while(n-- && !tableIsEmpty(d, 0)) {\n  866→         /* Note that rehashidx can't overflow as we are sure there are more\n  867→          * entries or child buckets in ht[0] */\n  868→         assert(DICTHT_SIZE(d->ht_size_exp[0]) > (unsigned long)d->rehashidx);\n  869→         while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\n  870→             d->rehashidx++;\n  871→             if (--empty_visits == 0) return 1;\n  872→         }\n  873→         /* Move all the keys in this bucket from the old to the new hash HT */\n  874→         rehashEntriesInBucketAtIndex(d, d->rehashidx);\n  875→         d->rehashidx++;\n  876→     }\n  877→ \n  878→     return !dictCheckRehashingCompleted(d);\n  879→ }\n  880→ \n  881→ long long timeInMilliseconds(void) {\n  882→     struct timeval tv;\n  883→ \n  884→     gettimeofday(&tv,NULL);\n  885→     return (((long long)tv.tv_sec)*1000)+(tv.tv_usec/1000);\n  886→ }\n  887→ \n  888→ /* Rehash in us+\"delta\" microseconds. The value of \"delta\" is larger\n  889→  * than 0, and is smaller than 1000 in most cases. The exact upper bound\n  890→  * depends on the running time of dictRehash(d,100).*/\n  891→ int dictRehashMicroseconds(dict *d, uint64_t us) {\n  892→     if (d->pauserehash > 0) return 0;\n  893→ \n  894→     monotime timer;\n  895→     elapsedStart(&timer);\n  896→     int rehashes = 0;\n  897→ \n  898→     while(dictRehash(d,100)) {\n  899→         rehashes += 100;\n  900→         if (elapsedUs(timer) >= us) break;\n  901→     }\n  902→     return rehashes;\n  903→ }\n  904→ \n  905→ /* This function performs just a step of rehashing, and only if hashing has\n  906→  * not been paused for our hash table. When we have iterators in the\n  907→  * middle of a rehashing we can't mess with the two hash tables otherwise\n  908→  * some elements can be missed or duplicated.\n  909→  *\n  910→  * This function is called by common lookup or update operations in the\n  911→  * dictionary so that the hash table automatically migrates from H1 to H2\n  912→  * while it is actively used. */\n  913→ static void _dictRehashStep(dict *d) {\n  914→     if (d->pauserehash == 0) dictRehash(d,1);\n  915→ }\n  916→ \n  917→ /* Performs rehashing on a single bucket. */\n  918→ int _dictBucketRehash(dict *d, uint64_t idx) {\n  919→     if (d->pauserehash != 0) return 0;\n  920→     unsigned long s0 = DICTHT_SIZE(d->ht_size_exp[0]);\n  921→     unsigned long s1 = DICTHT_SIZE(d->ht_size_exp[1]);\n  922→     dictResizeEnable can_resize;\n  923→     atomicGet(dict_can_resize, can_resize);\n  924→     if (can_resize == DICT_RESIZE_FORBID || !dictIsRehashing(d)) return 0;\n  925→     /* If dict_can_resize is DICT_RESIZE_AVOID, we want to avoid rehashing.\n  926→      * - If expanding, the threshold is dict_force_resize_ratio which is 4.\n  927→      * - If shrinking, the threshold is 1 / (HASHTABLE_MIN_FILL * dict_force_resize_ratio) which is 1/32.\n  928→      *   New tables are sized with spare slots, so a shrink forced at 1/32 fill\n  929→      *   may target a table only 16 times smaller. Such a shrink still makes\n  930→      *   progress while the fill of the old table stays at or below 1/32. */\n  931→     if (can_resize == DICT_RESIZE_AVOID &&\n  932→         ((s1 > s0 && s1 < dict_force_resize_ratio * s0) ||\n  933→          (s1 < s0 && s0 < HASHTABLE_MIN_FILL * dict_force_resize_ratio * s1 &&\n  934→           dictSize(d) > s0 * DICT_BUCKET_SLOTS / (HASHTABLE_MIN_FILL * dict_force_resize_ratio))))\n  935→     {\n  936→         return 0;\n  937→     }\n  938→     rehashEntriesInBucketAtIndex(d, idx);\n  939→     dictCheckRehashingCompleted(d);\n  940→     return 1;\n  941→ }\n  942→ \n  943→ /* Add an element to the target hash table */\n  944→ int dictAdd(dict *d, void *key __stored_key, void *val)\n  945→ {\n  946→     dictEntry *entry = dictAddRaw(d,key,NULL);\n  947→ \n  948→     if (!entry) return DICT_ERR;\n  949→     if (!d->type->no_value) dictSetVal(d, entry, val);\n  950→     return DICT_OK;\n  951→ }\n  952→ \n  953→ int dictCompareKeys(dict *d, const void *key1, const void *key2) {\n  954→     dictCmpCache cache = {0};\n  955→     keyCmpFunc cmpFunc = dictGetCmpFunc(d);\n  956→     return cmpFunc(&cache, key1, key2);\n  957→ }\n  958→ \n  959→ /* Low level add or find:\n  960→  * This function adds the entry but instead of setting a value returns the"
+    },
+    {
+      "role": "user",
+      "content": "（工具调用次数已到上限。请直接基于上面查到的内容回答，标出出处；确实还缺信息就说明缺什么。）"
+    }
+  ],
+  "temperature": 0.2,
+  "enable_thinking": false
+}
+--- RESPONSE ---
+HTTP 200 OK
+content-type: application/json
+x-envoy-upstream-service-time: 6938
+x-dashscope-traceresponse: 00-bd80cc9f466dcafaad7d3f4d79205ea7-1f0f54ce6ccbeef8-01
+x-dashscope-timeout: 3600
+x-dashscope-finished: true
+vary: Accept-Encoding
+date: Thu, 03 Dec 2026 21:51:16 GMT
+server: istio-envoy
+x-request-id: fb5a2c64-fe8c-98b5-a9bc-0a9980e696f5
+req-cost-time: 6995
+req-arrive-time: 1796334669983
+resp-start-time: 1796334676979
+traceresponse: 00-bd80cc9f466dcafaad7d3f4d79205ea7-1f0f54ce6ccbeef8-01
+connection: close
+transfer-encoding: chunked
+--- RESPONSE BODY（原始，未格式化）---
+{"id":"chatcmpl-fb5a2c64-fe8c-98b5-a9bc-0a9980e696f5","object":"chat.completion","created":1796334670,"model":"deepseek-v4.1-flash-1017","choices":[{"index":0,"message":{"role":"assistant","content":"## 结论\n\nRedis 的渐进式 rehash 把「一次性搬完整张表」拆成「每次搬一个桶（bucket）」，用 `rehashidx` 记录旧表 `ht_table[0]` 中下一个待搬的桶下标。触发点有两类：**扩容/缩容的判定**（`_dictExpandIfNeeded`）和**每次读写操作顺带推进一步**（`_dictRehashStep` → `dictRehash(d,1)`），另外还有按时间片批量推进的 `dictRehashMicroseconds`。\n\n## 核心数据结构与状态\n\n- `ht_table[0]` 是旧表，`ht_table[1]` 是新表；`rehashidx` 是旧表中下一个待迁移的桶下标，`-1` 表示当前没有在 rehash。\n- 源码注释里的示意图说明了这一点：`rehashidx = 2` 时，`ht_table[0]` 中下标 0、1 的桶已搬完，新插入的键直接写进 `ht_table[1]`（`redis-unstable/src/dict.c:154-171`）。\n- 迁移完成后，旧表被释放，`ht_table[1]` 变成 `ht_table[0]`，`rehashidx` 复位为 `-1`（`redis-unstable/src/dict.c:821-829`）。\n\n## 关键函数\n\n| 函数 | 作用 | 位置 |\n|---|---|---|\n| `dictRehash(dict *d, int n)` | 执行 n 步，每步搬一个桶 | `src/dict.c:842` |\n| `_dictRehashStep(dict *d)` | 单步推进，供常规查找/更新调用 | `src/dict.c:913` |\n| `dictRehashMicroseconds(dict *d, uint64_t us)` | 按时间预算批量推进 | `src/dict.c:891` |\n| `_dictBucketRehash(dict *d, uint64_t idx)` | 只搬指定桶 | `src/dict.c:918` |\n| `_dictExpandIfNeeded(dict *d)` | 判断是否需要扩容 | `src/dict.c:248` 声明，`src/dict.c:988` 调用 |\n| `_dictExpand(dict *d, unsigned long size, ...)` | 真正分配新表并置 `rehashidx = 0` | `src/dict.c:738` |\n\n### `dictRehash` 的执行细节\n\n```c\nint dictRehash(dict *d, int n) {\n    int empty_visits = n*10; /* Max number of empty buckets to visit. */\n    ...\n    while(n-- && !tableIsEmpty(d, 0)) {\n        while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\n            d->rehashidx++;\n            if (--empty_visits == 0) return 1;\n        }\n        rehashEntriesInBucketAtIndex(d, d->rehashidx);\n        d->rehashidx++;\n    }\n    return !dictCheckRehashingCompleted(d);\n}\n```\n（`redis-unstable/src/dict.c:842-879`）\n\n要点：\n1. **以桶为单位**：一步搬一个桶里的全部键（含其子桶），不是搬一个键（`src/dict.c:874`）。\n2. **空桶有上限**：最多访问 `n*10` 个空桶就返回，避免旧表稀疏时单次调用耗时不可控（`src/dict.c:843`、`src/dict.c:869-872`）。\n3. **提前退出条件**：`DICT_RESIZE_FORBID`、未在 rehash、`pauserehash != 0` 都直接返回 0（`src/dict.c:848-850`）。\n\n### 触发条件\n\n**1）扩容/缩容判定（决定「要不要开始 rehash」）**\n\n- 扩容阈值：条目数达到槽位数时扩容；缩容阈值：条目数降到槽位数的 1/8（`src/dict.c:169-171`）。\n- 当 `dict_can_resize` 为 `DICT_RESIZE_AVOID`（例如有子进程在做持久化，为避免写时复制（COW）放大内存）时，阈值放宽：扩容要元素/槽位比 ≥ `dict_force_resize_ratio`（= 4），缩容要 ≤ 1/32（`src/dict.c:197-204`、`src/dict.c:851-863`）。\n- `_dictExpandIfNeeded` 在插入路径上被调用（`src/dict.c:988`），`_dictExpand` 分配新表并把 `rehashidx` 置 0（`src/dict.c:707`）。\n\n**2）操作顺带推进（决定「rehash 何时往前走」）**\n\n- 每次查找、插入、删除都会调用 `_dictRehashStep`，即 `dictRehash(d,1)`，搬一个桶（`src/dict.c:905-915`）。这就是「渐进」的来源：把开销摊到每次访问上。\n- 后台/定时任务用 `dictRehashMicroseconds`，以 `dictRehash(d,100)` 为粒度循环，直到用完给定的微秒预算（`src/dict.c:891-903`）。\n\n**3）暂停机制**\n\n- `pauserehash > 0` 时所有推进函数都直接返回，保证扫描器、安全迭代器、两阶段 unlink 期间元素不移动（`src/dict.c:147-152`、`src/dict.c:850`、`src/dict.c:892`、`src/dict.c:919`）。\n\n## 补充说明（推断部分）\n\n- 上面「扩容阈值 = 条目数达到槽位数、缩容 = 1/8」来自 `src/dict.c:169-171` 的注释；`_dictExpandIfNeeded` 函数体本身我这次没有逐行读到（只读到声明与调用点），所以具体比较表达式请以 `src/dict.c:988` 附近原文为准。\n- 这个版本还引入了「子桶（child buckets）」和压缩（compaction）机制，rehash 搬桶时会一并释放被搬链的子桶（`src/dict.c:147-152`），这与老版本 Redis 的 dict 实现不同，阅读时注意区分。"},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":6506,"total_tokens":7928,"completion_tokens":1422,"prompt_tokens_details":{"cached_tokens":1152,"image_tokens":0,"text_tokens":6506},"completion_tokens_details":{"text_tokens":1422}}}
+
+--- RESPONSE BODY（格式化）---
+{
+  "id": "chatcmpl-fb5a2c64-fe8c-98b5-a9bc-0a9980e696f5",
+  "object": "chat.completion",
+  "created": 1796334670,
+  "model": "deepseek-v4.1-flash-1017",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "## 结论\n\nRedis 的渐进式 rehash 把「一次性搬完整张表」拆成「每次搬一个桶（bucket）」，用 `rehashidx` 记录旧表 `ht_table[0]` 中下一个待搬的桶下标。触发点有两类：**扩容/缩容的判定**（`_dictExpandIfNeeded`）和**每次读写操作顺带推进一步**（`_dictRehashStep` → `dictRehash(d,1)`），另外还有按时间片批量推进的 `dictRehashMicroseconds`。\n\n## 核心数据结构与状态\n\n- `ht_table[0]` 是旧表，`ht_table[1]` 是新表；`rehashidx` 是旧表中下一个待迁移的桶下标，`-1` 表示当前没有在 rehash。\n- 源码注释里的示意图说明了这一点：`rehashidx = 2` 时，`ht_table[0]` 中下标 0、1 的桶已搬完，新插入的键直接写进 `ht_table[1]`（`redis-unstable/src/dict.c:154-171`）。\n- 迁移完成后，旧表被释放，`ht_table[1]` 变成 `ht_table[0]`，`rehashidx` 复位为 `-1`（`redis-unstable/src/dict.c:821-829`）。\n\n## 关键函数\n\n| 函数 | 作用 | 位置 |\n|---|---|---|\n| `dictRehash(dict *d, int n)` | 执行 n 步，每步搬一个桶 | `src/dict.c:842` |\n| `_dictRehashStep(dict *d)` | 单步推进，供常规查找/更新调用 | `src/dict.c:913` |\n| `dictRehashMicroseconds(dict *d, uint64_t us)` | 按时间预算批量推进 | `src/dict.c:891` |\n| `_dictBucketRehash(dict *d, uint64_t idx)` | 只搬指定桶 | `src/dict.c:918` |\n| `_dictExpandIfNeeded(dict *d)` | 判断是否需要扩容 | `src/dict.c:248` 声明，`src/dict.c:988` 调用 |\n| `_dictExpand(dict *d, unsigned long size, ...)` | 真正分配新表并置 `rehashidx = 0` | `src/dict.c:738` |\n\n### `dictRehash` 的执行细节\n\n```c\nint dictRehash(dict *d, int n) {\n    int empty_visits = n*10; /* Max number of empty buckets to visit. */\n    ...\n    while(n-- && !tableIsEmpty(d, 0)) {\n        while(bucketIsEmpty(&d->ht_table[0][d->rehashidx])) {\n            d->rehashidx++;\n            if (--empty_visits == 0) return 1;\n        }\n        rehashEntriesInBucketAtIndex(d, d->rehashidx);\n        d->rehashidx++;\n    }\n    return !dictCheckRehashingCompleted(d);\n}\n```\n（`redis-unstable/src/dict.c:842-879`）\n\n要点：\n1. **以桶为单位**：一步搬一个桶里的全部键（含其子桶），不是搬一个键（`src/dict.c:874`）。\n2. **空桶有上限**：最多访问 `n*10` 个空桶就返回，避免旧表稀疏时单次调用耗时不可控（`src/dict.c:843`、`src/dict.c:869-872`）。\n3. **提前退出条件**：`DICT_RESIZE_FORBID`、未在 rehash、`pauserehash != 0` 都直接返回 0（`src/dict.c:848-850`）。\n\n### 触发条件\n\n**1）扩容/缩容判定（决定「要不要开始 rehash」）**\n\n- 扩容阈值：条目数达到槽位数时扩容；缩容阈值：条目数降到槽位数的 1/8（`src/dict.c:169-171`）。\n- 当 `dict_can_resize` 为 `DICT_RESIZE_AVOID`（例如有子进程在做持久化，为避免写时复制（COW）放大内存）时，阈值放宽：扩容要元素/槽位比 ≥ `dict_force_resize_ratio`（= 4），缩容要 ≤ 1/32（`src/dict.c:197-204`、`src/dict.c:851-863`）。\n- `_dictExpandIfNeeded` 在插入路径上被调用（`src/dict.c:988`），`_dictExpand` 分配新表并把 `rehashidx` 置 0（`src/dict.c:707`）。\n\n**2）操作顺带推进（决定「rehash 何时往前走」）**\n\n- 每次查找、插入、删除都会调用 `_dictRehashStep`，即 `dictRehash(d,1)`，搬一个桶（`src/dict.c:905-915`）。这就是「渐进」的来源：把开销摊到每次访问上。\n- 后台/定时任务用 `dictRehashMicroseconds`，以 `dictRehash(d,100)` 为粒度循环，直到用完给定的微秒预算（`src/dict.c:891-903`）。\n\n**3）暂停机制**\n\n- `pauserehash > 0` 时所有推进函数都直接返回，保证扫描器、安全迭代器、两阶段 unlink 期间元素不移动（`src/dict.c:147-152`、`src/dict.c:850`、`src/dict.c:892`、`src/dict.c:919`）。\n\n## 补充说明（推断部分）\n\n- 上面「扩容阈值 = 条目数达到槽位数、缩容 = 1/8」来自 `src/dict.c:169-171` 的注释；`_dictExpandIfNeeded` 函数体本身我这次没有逐行读到（只读到声明与调用点），所以具体比较表达式请以 `src/dict.c:988` 附近原文为准。\n- 这个版本还引入了「子桶（child buckets）」和压缩（compaction）机制，rehash 搬桶时会一并释放被搬链的子桶（`src/dict.c:147-152`），这与老版本 Redis 的 dict 实现不同，阅读时注意区分。"
+      },
+      "finish_reason": "stop",
+      "logprobs": null
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 6506,
+    "total_tokens": 7928,
+    "completion_tokens": 1422,
+    "prompt_tokens_details": {
+      "cached_tokens": 1152,
+      "image_tokens": 0,
+      "text_tokens": 6506
+    },
+    "completion_tokens_details": {
+      "text_tokens": 1422
+    }
+  }
+}
+
+[本轮] finish_reason=stop content=2899 字符 tool_calls=0 个 usage={'prompt_tokens': 6506, 'total_tokens': 7928, 'completion_tokens': 1422, 'prompt_tokens_details': {'cached_tokens': 1152, 'image_tokens': 0, 'text_tokens': 6506}, 'completion_tokens_details': {'text_tokens': 1422}}
+[本轮] 没有工具调用 → 这就是最终回答
