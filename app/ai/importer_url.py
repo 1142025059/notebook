@@ -1,17 +1,20 @@
-"""面经链接 → 正文纯文本（AI 一键导入的链接抓取能力）。
+"""面经链接 → 正文文本 + 正文图片（AI 一键导入的链接抓取能力）。
 
 「AI 导入拆题」（importer）只接收文本：用户贴一个牛客 / 博客 / 公众号等
-面经链接时，先由本模块把网页抓下来，剥掉导航、评论、广告，只留正文，再
-和粘贴的文本、图片转录结果合并交给 importer 拆题。
+面经链接时，先由本模块把网页抓下来，剥掉导航、评论、广告，只留正文；正文
+里的图片（很多面经就是几张截图）再交给「AI 导入图片识别」转录成文本，最后
+和粘贴的文本一起送进拆题。
 
-只做规则抓取（不发 LLM、不花 token、不需要额外配置）：已知站点按内容
-容器的 class 取正文，其余站点按「文本多、链接少」给每个块打分取最优块。
-抓不到内容（需要登录、纯前端渲染、反爬）时抛 AIError，提示用户复制正文
-粘贴，绝不静默返回半截垃圾。
+只做规则抓取（抓页面本身不发 LLM、不需要额外配置）：已知站点按内容容器的
+class 取正文，其余站点按「文本多、链接少」给每个块打分取最优块。图片识别
+是单独一步，只有页面确实带正文图片时才会调用视觉模型。
+抓不到内容（需要登录、纯前端渲染、反爬）时抛 AIError，提示用户复制正文粘贴，
+绝不静默返回半截垃圾。
 """
 
 import gzip
 import ipaddress
+import json
 import re
 import socket
 import threading
@@ -26,7 +29,18 @@ from .llm import AIError
 TIMEOUT = 20                      # 秒；抓网页比调模型要求低，超时直接报错
 MAX_BYTES = 3 * 1024 * 1024       # 抓取上限，超出只读前 3MB
 MAX_TEXT = 60000                  # 提取正文上限（字符），避免把整站塞给模型
-MIN_TEXT = 80                     # 少于这个长度认为没抓到正文
+MIN_TEXT = 80                     # 少于这个长度、且没有正文图片时，认为没抓到正文
+
+# 正文图片：下载后用「AI 导入图片识别」转录，单次导入最多这么多张
+MAX_IMAGES = 5
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_TOTAL = 25 * 1024 * 1024
+IMAGE_TYPES = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+}
 
 # 礼貌抓取的自我约束：写库是本地个人工具，但目标站点是用户日常在用的，
 # 别因为反复点「解析」把人家当成爬虫。
@@ -36,7 +50,12 @@ CACHE_MAX = 16                    # 缓存条目上限
 
 _HOST_LOCK = threading.Lock()
 _HOST_LAST: dict[str, float] = {}
-_CACHE: dict[str, tuple[float, str]] = {}
+_CACHE: dict[str, tuple[float, dict]] = {}
+
+# 下载过的正文图片也缓一手：拆题失败重试时不必再拉一遍（图床请求最慢）
+IMAGE_CACHE_MAX_BYTES = 40 * 1024 * 1024
+_IMG_LOCK = threading.Lock()
+_IMG_CACHE: dict[str, tuple[float, bytes, str]] = {}
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
@@ -170,22 +189,35 @@ def _normalize(text: str) -> str:
     return "\n".join(lines)
 
 
-def _pick_known(root) -> _Node | None:
-    """命中已知站点的正文容器时返回它（取文字最多的那个）。"""
-    best, best_len = None, 0
+def _known_containers(root) -> list[_Node]:
+    """按文档顺序返回所有命中的已知容器（嵌套的只留外层，避免同一段重复出现）。
+
+    详情页里第一个才是正文，同一页面后面还会有「相关推荐」卡片带上同名
+    class；按「文字最多」选会选到别人的帖子（正文是纯图时尤其明显：自己的
+    正文只有几个话题标签，推荐帖反而是整段文字）。
+    """
+    found: list[_Node] = []
     for node in _walk(root):
         if node.tag == "#root":
             continue
         haystack = node.classes()
         if not haystack.strip():
             continue
-        for name in KNOWN_CONTAINERS:
-            if name.lower() in haystack.lower():
-                size = len(_raw_text(node))
-                if size > best_len:
-                    best, best_len = node, size
-                break
-    return best if best_len >= MIN_TEXT else None
+        if not any(name.lower() in haystack.lower() for name in KNOWN_CONTAINERS):
+            continue
+        if any(id(hit) in _ancestors(node) for hit in found):
+            continue        # 已经收过它的外层容器
+        found.append(node)
+    return found
+
+
+def _ancestors(node) -> set[int]:
+    """节点自身及所有祖先的 id 集合，用来判断嵌套。"""
+    ids, cur = set(), node
+    while cur is not None:
+        ids.add(id(cur))
+        cur = cur.parent
+    return ids
 
 
 def _pick_generic(root) -> _Node | None:
@@ -209,8 +241,125 @@ def _pick_generic(root) -> _Node | None:
     return min(close, key=lambda pair: pair[0])[1]
 
 
-def extract_content(html: str) -> tuple[str, str]:
-    """从 HTML 提取 (标题, 正文)。正文为空时返回空字符串。"""
+# ---------- 正文图片 ----------
+
+# 头像、图标、logo 这类小图不算正文；有宽高属性时按尺寸过滤，没有时按文件名兜一层
+_TINY_IMAGE_KEYS = ("avatar", "logo", "icon", "emoji", "badge", "qrcode")
+
+
+def _abs_url(src: str, base: str) -> str:
+    src = (src or "").strip()
+    if not src or src.startswith(("data:", "javascript:", "blob:", "#")):
+        return ""
+    if src.startswith("//"):
+        return "https:" + src
+    if src.startswith(("http://", "https://")):
+        return src
+    if base:
+        return urllib.parse.urljoin(base, src)
+    return ""
+
+
+def _images_in(node, base: str = "") -> list[str]:
+    """取容器内的正文图片（按文档顺序、去重，过滤明显的小图标）。"""
+    urls: list[str] = []
+    for child in _walk(node):
+        if child.tag != "img":
+            continue
+        url = _abs_url(child.attrs.get("src") or child.attrs.get("data-src") or "", base)
+        if not url:
+            continue
+        try:
+            width = int(child.attrs.get("width") or 0)
+            height = int(child.attrs.get("height") or 0)
+        except ValueError:
+            width = height = 0
+        if 0 < width < 100 and 0 < height < 100:
+            continue
+        if any(key in url.lower() for key in _TINY_IMAGE_KEYS):
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= MAX_IMAGES:
+            break
+    return urls
+
+
+def _state_json(html: str, marker: str = "window.__INITIAL_STATE__") -> dict | None:
+    """把 SSR 塞在 <script> 里的状态 JSON 抠出来（按括号配对，跳过字符串内容）。"""
+    start = html.find(marker)
+    if start < 0:
+        return None
+    start = html.find("{", start + len(marker))
+    if start < 0:
+        return None
+    depth, in_str, esc = 0, False, False
+    for i in range(start, min(len(html), start + MAX_BYTES)):
+        ch = html[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(html[start:i + 1])
+                except ValueError:
+                    return None
+    return None
+
+
+def _state_images(html: str, title: str = "") -> list[str]:
+    """牛客这类站点：正文图片不渲染成 <img>，而是放在 SSR 状态的 imgMoment 里。
+
+    同一份状态里还有「相关推荐」帖，按标题对一遍；标题对不上就只在唯一一个
+    带图帖子时采用，避免把别人的图识别进来。
+    """
+    state = _state_json(html)
+    if not state:
+        return []
+    posts: list[tuple[str, list[str]]] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            moment = node.get("imgMoment")
+            if isinstance(moment, list) and moment:
+                urls = []
+                for item in moment:
+                    src = _abs_url((item or {}).get("src") or "", "")
+                    if src and src not in urls:
+                        urls.append(src)
+                if urls:
+                    posts.append((str(node.get("title") or ""), urls))
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(state)
+    if not posts:
+        return []
+    want = (title or "").split("_")[0].strip()
+    for post_title, urls in posts:
+        if want and post_title.strip() == want:
+            return urls[:MAX_IMAGES]
+    if len(posts) == 1:
+        return posts[0][1][:MAX_IMAGES]
+    return []
+
+
+def extract_page(html: str, base_url: str = "") -> dict:
+    """从 HTML 提取 {title, text, images}；正文与图片都为空时返回空 text。"""
     builder = _TreeBuilder()
     builder.feed(html)
     builder.close()
@@ -227,11 +376,31 @@ def extract_content(html: str) -> tuple[str, str]:
                 title = _normalize(_raw_text(node))
                 break
 
-    container = _pick_known(root) or _pick_generic(root) or root
+    candidates = _known_containers(root)
+    if candidates:
+        container = candidates[0]
+    else:
+        container = _pick_generic(root) or root
     text = _normalize(_raw_text(container))
+    images = _state_images(html, title) or _images_in(container, base_url)
+
+    # 第一个容器既没字也没图（只是占位/标题区）时，退回文字最多的那个命中容器
+    if candidates and len(text) < MIN_TEXT and not images:
+        alt = max(candidates, key=lambda node: len(_raw_text(node)))
+        alt_text = _normalize(_raw_text(alt))
+        if len(alt_text) > len(text):
+            container, text = alt, alt_text
+            images = _images_in(container, base_url)
+
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT].rstrip() + "\n…（正文过长，已截断）"
-    return title, text
+    return {"title": title, "text": text, "images": images}
+
+
+def extract_content(html: str) -> tuple[str, str]:
+    """从 HTML 提取 (标题, 正文)。正文为空时返回空字符串。"""
+    page = extract_page(html)
+    return page["title"], page["text"]
 
 
 def _check_url(url: str) -> str:
@@ -326,26 +495,26 @@ def _throttle(host: str) -> None:
         _HOST_LAST[host] = time.monotonic()
 
 
-def _cache_get(url: str) -> str | None:
+def _cache_get(url: str) -> dict | None:
     hit = _CACHE.get(url)
     if hit is None:
         return None
-    stamp, text = hit
+    stamp, page = hit
     if time.monotonic() - stamp > CACHE_TTL:
         _CACHE.pop(url, None)
         return None
-    return text
+    return page
 
 
-def _cache_put(url: str, text: str) -> None:
+def _cache_put(url: str, page: dict) -> None:
     if len(_CACHE) >= CACHE_MAX:
         oldest = min(_CACHE, key=lambda k: _CACHE[k][0])
         _CACHE.pop(oldest, None)
-    _CACHE[url] = (time.monotonic(), text)
+    _CACHE[url] = (time.monotonic(), page)
 
 
-def fetch_url_text(url: str) -> str:
-    """抓取链接并返回「标题 + 正文」纯文本；抓不到正文抛 AIError。
+def fetch_page(url: str) -> dict:
+    """抓取链接并提取 {url, title, text, images}；正文和图片都拿不到时抛 AIError。
 
     同一链接在 CACHE_TTL 内重复解析直接用上次结果（重新点「解析」不会
     再去打扰对方站点一次）。
@@ -356,13 +525,99 @@ def fetch_url_text(url: str) -> str:
         return cached
     _throttle(urllib.parse.urlsplit(normalized).hostname or "")
     html = _fetch(normalized)
-    title, text = extract_content(html)
-    if len(text) < MIN_TEXT:
+    page = extract_page(html, normalized)
+    page["url"] = normalized
+    if len(page["text"]) < MIN_TEXT and not page["images"]:
         raise AIError("没能从这个链接里提取到正文（页面可能需要登录、靠 JS 渲染，"
                       "或有反爬限制）；请打开页面复制正文后粘贴到文本框")
-    header = f"来源链接：{normalized}"
-    if title:
-        header += f"\n标题：{title}"
-    result = f"{header}\n\n{text}"
-    _cache_put(normalized, result)
-    return result
+    _cache_put(normalized, page)
+    return page
+
+
+def page_as_text(page: dict) -> str:
+    """把抓取结果拼成给拆题模型看的文本（图片另外走视觉模型转录）。"""
+    header = f"来源链接：{page['url']}"
+    if page["title"]:
+        header += f"\n标题：{page['title']}"
+    body = page["text"]
+    if not body and page["images"]:
+        header += f"\n（正文是 {len(page['images'])} 张图片，已交给图片识别转录）"
+    return f"{header}\n\n{body}".rstrip()
+
+
+def fetch_url_text(url: str) -> str:
+    """抓取链接并返回「标题 + 正文」纯文本（不含图片内容）。"""
+    return page_as_text(fetch_page(url))
+
+
+def _image_cache_get(url: str) -> tuple[bytes, str] | None:
+    with _IMG_LOCK:
+        hit = _IMG_CACHE.get(url)
+        if hit is None:
+            return None
+        stamp, data, ext = hit
+        if time.monotonic() - stamp > CACHE_TTL:
+            _IMG_CACHE.pop(url, None)
+            return None
+        return data, ext
+
+
+def _image_cache_put(url: str, data: bytes, ext: str) -> None:
+    with _IMG_LOCK:
+        _IMG_CACHE[url] = (time.monotonic(), data, ext)
+        total = sum(len(item[1]) for item in _IMG_CACHE.values())
+        while total > IMAGE_CACHE_MAX_BYTES and len(_IMG_CACHE) > 1:
+            oldest = min(_IMG_CACHE, key=lambda key: _IMG_CACHE[key][0])
+            total -= len(_IMG_CACHE.pop(oldest)[1])
+
+
+def _fetch_image(url: str, referer: str = "") -> tuple[bytes, str] | None:
+    """下载一张正文图片，返回 (bytes, 扩展名)；不是图片或太大的跳过。"""
+    cached = _image_cache_get(url)
+    if cached is not None:
+        return cached
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    headers = {"User-Agent": UA, "Accept": "image/*,*/*;q=0.8"}
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with opener.open(req, timeout=TIMEOUT) as resp:
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            ext = IMAGE_TYPES.get(ctype)
+            if ext is None:
+                return None
+            data = resp.read(MAX_IMAGE_BYTES + 1)
+            if len(data) > MAX_IMAGE_BYTES or not data:
+                return None
+            _image_cache_put(url, data, ext)
+            return data, ext
+    except Exception:      # noqa: BLE001 - 单张图失败不该毁掉整次导入
+        return None
+
+
+def fetch_images(urls: list[str], referer: str = "") -> list[tuple[bytes, str]]:
+    """下载正文图片（顺序保留、失败跳过、总量封顶）。
+
+    调用方随后把这些图片交给「AI 导入图片识别」转录——那一步才产生模型
+    调用，这里只做 HTTP。
+    """
+    shots: list[tuple[bytes, str]] = []
+    total = 0
+    for url in urls[:MAX_IMAGES]:
+        normalized = _abs_url(url, referer)
+        if not normalized:
+            continue
+        try:
+            normalized = _check_url(normalized)
+        except AIError:
+            continue
+        _throttle(urllib.parse.urlsplit(normalized).hostname or "")
+        got = _fetch_image(normalized, referer)
+        if got is None:
+            continue
+        total += len(got[0])
+        if total > MAX_IMAGE_TOTAL:
+            break
+        shots.append(got)
+    return shots

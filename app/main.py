@@ -27,7 +27,8 @@ from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
                                get_enabled_tool_names, get_max_steps,
                                save_agent_settings)
 from .ai.importer import parse_questions
-from .ai.importer_url import fetch_url_text
+from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page,
+                             page_as_text)
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
@@ -1310,19 +1311,32 @@ async def question_ai_import(request: Request):
 
     try:
         parts = []
+        link_shots: list[tuple[bytes, str]] = []
         # 链接抓正文是阻塞的纯 HTTP，放线程池里跑；抓不到正文直接报错，
         # 不会把导航/评论之类的垃圾丢给拆题模型。
         if url:
-            parts.append(await run_in_threadpool(fetch_url_text, url))
+            link_page = await run_in_threadpool(fetch_page, url)
+            # 正文就是几张截图的帖子（牛客很常见）：图片链接在页面里单独取，
+            # 直接下载下来和用户上传的截图一起送进图片识别。
+            if link_page["images"]:
+                link_shots = await run_in_threadpool(
+                    fetch_images, link_page["images"], url)
+                if not link_shots and len(link_page["text"]) < MIN_URL_TEXT:
+                    raise AIError(
+                        f"这个链接的正文是 {len(link_page['images'])} 张图片，但图片没能下载下来；"
+                        f"请打开页面截图后用 Ctrl+V 粘贴")
+            parts.append(page_as_text(link_page))
         if text:
             parts.append(text)
-        if images:
+        # 上传的图片优先，其次才是链接里的图片；总数封顶，避免一条链接触发十几次模型调用
+        shots = (images + link_shots)[:MAX_IMAGES]
+        if shots:
             vcfgs = resolve_configs("importer_vision")
             # 视觉转录是同步阻塞的 LLM 调用，放线程池里跑，别卡住事件循环；
             # 多张图并发转录，耗时取最慢的一张。
             parts.extend(await asyncio.gather(*[
                 run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
-                for raw, ext in images
+                for raw, ext in shots
             ]))
         cfgs = resolve_configs("importer")
         rows = await run_in_threadpool(

@@ -48,7 +48,7 @@
                placeholder="https://www.nowcoder.com/feed/main/detail/…">
       </div>
       <p class="src-note">
-        支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端抓正文后拆题。同一链接 10 分钟内重复解析会复用上次抓到的正文，不会重复请求对方站点。
+        支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端抓正文后拆题。正文本身就是截图的帖子（牛客常见的图片面经）会自动下载图片做文字识别，最多 5 张、与上传图片合计；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。同一链接 10 分钟内重复解析会复用上次抓到的结果，不会重复请求对方站点。
       </p>
     </div>
 
@@ -96,7 +96,7 @@
       <input class="visually-hidden" id="image-input" type="file" name="images" multiple
              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
       <div class="paste-thumbs" id="paste-thumbs" hidden></div>
-      <p class="src-note" id="paste-hint">解析失败后图片需要重新附加；识别文字会额外消耗一次视觉模型调用。</p>
+      <p class="src-note" id="paste-hint">解析失败后图片需要重新附加；每张图额外消耗一次视觉模型调用（链接里的图片也算在内）。</p>
     </div>
   </section>
 
@@ -302,8 +302,8 @@
     status.classList.add('on');
     // 按实际给的输入拼出处理步骤，让等待期间知道自己提交了什么
     var steps = [];
-    if (urlInput.value.trim()) steps.push('抓取链接正文');
-    if (picked.length) steps.push('识别图片文字');
+    if (urlInput.value.trim()) steps.push('抓取链接正文/图片');
+    if (picked.length) steps.push('识别上传的图片');
     steps.push('拆题');
     var what = steps.join(' → ');
     var start = Date.now();

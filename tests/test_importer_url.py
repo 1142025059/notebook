@@ -40,6 +40,43 @@ PAGE_GENERIC = """
 
 PAGE_EMPTY = "<html><head><title>登录</title></head><body><div>请先登录</div></body></html>"
 
+# 正文是纯图帖 + 后面跟着「相关推荐」（另一个帖子的正文更长）——真实牛客详情页结构
+PAGE_IMAGE_POST = """
+<html><head><title>9.12得物JAVA一面面经_牛客网</title></head>
+<body>
+  <h1>9.12得物JAVA一面面经</h1>
+  <div class="feed-content-text">
+    <a class="subject" href="/s/1">#得物#</a> <a class="subject" href="/s/2">#秋招面试记录#</a>
+  </div>
+  <div class="feed-img">
+    <div class="el-image"><div class="el-image__placeholder"></div></div>
+    <div class="el-image"><div class="el-image__placeholder"></div></div>
+    <div class="el-image"><div class="el-image__placeholder"></div></div>
+  </div>
+  <h2>相关推荐</h2>
+  <div class="feed-content-text">
+    别人的帖子正文很长很长：项目深挖、技术难点复盘、AI Coding 使用情况、JVM 内存区域、
+    垃圾回收机制、CMS 过程、MySQL 淘汰策略、redis 淘汰策略、跳表实现、超买与双写一致性……
+    这段才是「解析出毫不相关内容」的来源。
+  </div>
+  <script>window.__INITIAL_STATE__ = {"feed":{"title":"9.12得物JAVA一面面经",
+    "imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/a"},
+                 {"src":"https://uploadfiles.nowcoder.com/images/b"}]}};</script>
+</body></html>
+"""
+
+# 图片不在 <img> 里，而在 SSR 状态 JSON 的 imgMoment 中；状态里还混着推荐帖
+PAGE_STATE_IMAGES = """
+<html><head><title>得物一面_牛客网</title></head><body>
+<div class="feed-content-text">#得物#</div>
+<script>window.__INITIAL_STATE__ = {"store":{"feed":{
+  "title":"得物一面",
+  "imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/a.png","width":935,"height":1620},
+               {"src":"https://uploadfiles.nowcoder.com/images/b.png","width":935,"height":1620}]
+},"recommend":{"title":"别人的面经","imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/x.png"}]}}};
+</script></body></html>
+"""
+
 
 class ExtractContentTest(unittest.TestCase):
     def test_known_container_skips_nav_and_comments(self):
@@ -85,6 +122,116 @@ class UrlGuardTest(unittest.TestCase):
                     "http://192.168.1.10/x", "http://10.0.0.1/"):
             with self.assertRaises(AIError):
                 _check_url(url)
+
+
+class ImagePostTest(unittest.TestCase):
+    def test_first_known_container_wins_over_recommendations(self):
+        """第一个命中的容器才是正文；后面的「相关推荐」不能抢走正文位置。"""
+        page = importer_url.extract_page(PAGE_IMAGE_POST)
+        self.assertIn("得物", page["text"])
+        self.assertNotIn("项目深挖", page["text"])
+        self.assertLess(len(page["text"]), 80)   # 纯图帖正文只有话题标签
+
+    def test_empty_first_container_falls_back_to_longest(self):
+        """第一个容器只是占位（无字无图）时，退回文字最多的容器——知乎这类页面的形态。"""
+        html = """
+        <html><head><title>问题_知乎</title></head><body>
+          <div class="RichText">（问题描述占位）</div>
+          <div class="RichText">回答正文：分布式锁要考虑锁续期、误删、可重入，以及 Redis 主从切换后的安全性。</div>
+        </body></html>
+        """
+        page = importer_url.extract_page(html)
+        self.assertIn("分布式锁", page["text"])
+
+    def test_state_images_match_post_title(self):
+        page = importer_url.extract_page(PAGE_STATE_IMAGES)
+        self.assertEqual(page["images"], [
+            "https://uploadfiles.nowcoder.com/images/a.png",
+            "https://uploadfiles.nowcoder.com/images/b.png",
+        ])
+
+    def test_container_images_skip_data_uri_and_icons(self):
+        html = """
+        <html><head><title>t</title></head><body>
+          <div class="markdown-body">
+            <p>正文文字</p>
+            <img src="data:image/png;base64,AAAA">
+            <img src="/static/logo.png">
+            <img src="https://cdn.example.com/a.jpg">
+            <img src="//cdn.example.com/b.png">
+          </div>
+        </body></html>
+        """
+        page = importer_url.extract_page(html, "https://example.com/post/1")
+        self.assertEqual(page["images"], [
+            "https://cdn.example.com/a.jpg",
+            "https://cdn.example.com/b.png",
+        ])
+
+    def test_page_as_text_notes_image_only_post(self):
+        page = {"url": "https://a.com/p", "title": "t", "text": "", "images": ["x"] * 3}
+        text = importer_url.page_as_text(page)
+        self.assertIn("3 张图片", text)
+        self.assertIn("来源链接：https://a.com/p", text)
+
+    def test_fetch_images_keeps_order_and_caps(self):
+        got = []
+
+        def fake(url, referer=""):
+            got.append(url)
+            return (b"x" * 10, ".png")
+
+        with patch.object(importer_url, "_throttle", lambda host: None), \
+                patch.object(importer_url, "_fetch_image", fake):
+            shots = importer_url.fetch_images(
+                ["https://cdn.example.com/%d.png" % i for i in range(9)])
+        self.assertEqual(len(shots), importer_url.MAX_IMAGES)
+        self.assertEqual(len(got), importer_url.MAX_IMAGES)
+
+    def test_fetch_images_skips_non_image(self):
+        with patch.object(importer_url, "_throttle", lambda host: None), \
+                patch.object(importer_url, "_fetch_image", lambda url, referer="": None):
+            self.assertEqual(importer_url.fetch_images(["https://a.com/x.png"]), [])
+
+    def test_fetch_images_rejects_local_hosts(self):
+        called = []
+        with patch.object(importer_url, "_throttle", lambda host: None), \
+                patch.object(importer_url, "_fetch_image",
+                             lambda url, referer="": called.append(url) or (b"x", ".png")):
+            shots = importer_url.fetch_images(["http://127.0.0.1:8000/a.png"])
+        self.assertEqual(shots, [])
+        self.assertEqual(called, [])
+
+
+    def test_image_cache_avoids_second_download(self):
+        calls = []
+
+        class Resp:
+            headers = {"Content-Type": "image/png"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size=-1):
+                return b"\x89PNG" + b"x" * 64
+
+        class Opener:
+            def open(self, req, timeout=0):
+                calls.append(req.full_url)
+                return Resp()
+
+        importer_url._IMG_CACHE.clear()
+        with patch.object(importer_url, "_throttle", lambda host: None), \
+                patch.object(importer_url.urllib.request, "build_opener",
+                             lambda *a, **k: Opener()):
+            first = importer_url.fetch_images(["https://cdn.example.com/a.png"])
+            second = importer_url.fetch_images(["https://cdn.example.com/a.png"])
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first, second)
+        self.assertEqual(len(calls), 1)     # 第二次命中缓存，没有再打扰图床
 
 
 class FetchUrlTextTest(unittest.TestCase):
