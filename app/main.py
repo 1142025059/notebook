@@ -1071,7 +1071,7 @@ def summary_create(category_id: int = Form(...), title: str = Form(""),
             return page(request, "summary_form.html", categories=categories, summary=None,
                         selected_category=category_id, error=str(exc),
                         title=title, content=content, back=back)
-    return redirect(f"/summaries/{summary_id}")
+    return redirect(f"/summaries/{summary_id}?created=1")
 
 
 @app.get("/summaries/{summary_id}")

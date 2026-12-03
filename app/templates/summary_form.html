@@ -14,7 +14,8 @@
 
 {% if categories %}
 {% if summary %}{% set form_action = '/summaries/' ~ summary.id ~ '/update' %}{% else %}{% set form_action = '/summaries' %}{% endif %}
-<form class="stack summary-form" method="post" action="{{ form_action }}">
+<form class="stack summary-form" method="post" action="{{ form_action }}"
+      data-draft="summary-{{ summary.id if summary else 'new' }}">
   <input type="hidden" name="back" value="{{ back }}">
   <label>分类
     <select name="category_id" required>

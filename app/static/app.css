@@ -175,6 +175,27 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .btn-group { display: flex; align-items: center; gap: 10px; }
 
+/* ---------- 未保存草稿：本地自动暂存提示 ---------- */
+.draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--mid);
+  background: var(--mid-soft);
+  border: 1px solid #f1ddb7;
+  border-radius: 8px;
+}
+.draft-bar[hidden] { display: none; }
+.draft-bar .draft-text { min-width: 0; }
+.draft-bar .btn { flex: none; color: var(--mid); }
+.draft-bar .btn:hover { border-color: var(--mid); color: var(--mid); }
+.draft-hint { font-size: 12.5px; color: var(--mid); white-space: nowrap; }
+.draft-hint[hidden] { display: none; }
+
 /* ---------- Markdown 分屏编辑器（参考 notebox：左原生 textarea，右服务端同款渲染） ---------- */
 .md-split {
   display: flex;

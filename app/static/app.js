@@ -137,6 +137,253 @@
   });
 })();
 
+// ---------- 未保存草稿：本地自动暂存，回来可恢复 ----------
+// 表单加 data-draft="<稳定键>" 即启用（同一道题的答案/评审各用一个键）：
+//   · 输入停顿 500ms 写 localStorage，刷新、误关标签页、点返回都不丢；
+//   · 再进编辑页时草稿与已保存内容不一致就自动恢复，顶部提示可一键撤销；
+//   · 保存成功后页面以新内容重开，草稿与基线一致，自动清掉，不会反复提示；
+//   · AI 填入会整页覆盖，成功时主动丢弃旧草稿（模板里调 nbDraftDrop）。
+// 只在本地浏览器暂存，不上传、不跨设备；隐私模式下存储不可用时静默降级。
+(function () {
+  var PREFIX = 'nb:draft:';
+  var DELAY = 500;
+
+  var store = null;
+  try {
+    localStorage.setItem('nb:probe', '1');
+    localStorage.removeItem('nb:probe');
+    store = localStorage;
+  } catch (_) { return; }
+
+  // 与服务端 clean_empty_headings + strip 对齐：只用于判断「草稿是否已经保存过」，
+  // 不改变用户实际编辑的内容，避免空标题/多余空行让保存后仍提示有草稿。
+  function norm(text) {
+    return String(text == null ? '' : text)
+      .replace(/\r\n?/g, '\n')
+      .replace(/^[ \t]*#{1,6}[ \t]*$/gm, '')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function fields(form) {
+    return Array.prototype.slice.call(form.querySelectorAll('input, textarea, select'));
+  }
+
+  function skipped(type) {
+    return type === 'hidden' || type === 'submit' || type === 'button' ||
+           type === 'reset' || type === 'file';
+  }
+
+  function snapshot(form) {
+    var data = {};
+    fields(form).forEach(function (el) {
+      if (!el.name || el.disabled) return;
+      var type = (el.type || '').toLowerCase();
+      if (skipped(type)) return;
+      if (type === 'checkbox' || type === 'radio') {
+        if (el.checked) data[el.name] = el.value;
+        return;
+      }
+      data[el.name] = el.value;
+    });
+    return data;
+  }
+
+  function same(a, b) {
+    var keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (var i = 0; i < keys.length; i++) {
+      if (norm(a[keys[i]]) !== norm(b[keys[i]])) return false;
+    }
+    return true;
+  }
+
+  function read(key) {
+    try {
+      var raw = store.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  }
+
+  function write(key, data) {
+    try {
+      store.setItem(key, JSON.stringify({ at: Date.now(), data: data }));
+      return true;
+    } catch (_) { return false; }
+  }
+
+  // 当天只显示时分，隔天的草稿带上月日，避免「02:38」看不出是哪天的
+  function hhmm(ts) {
+    var d = new Date(ts || Date.now());
+    var now = new Date();
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    var prefix = d.toDateString() === now.toDateString()
+      ? '' : (d.getMonth() + 1) + '-' + d.getDate() + ' ';
+    return prefix + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+
+  function makeBar(form) {
+    var bar = document.createElement('div');
+    bar.className = 'draft-bar';
+    bar.hidden = true;
+    form.insertBefore(bar, form.firstChild);
+    return bar;
+  }
+
+  function paintBar(bar, text, actionText, onAction) {
+    // 文本没变就不重建 DOM（自动保存每 500ms 调一次，避免无谓的闪烁）
+    if (bar.dataset.text === text && bar.dataset.action === (actionText || '')) {
+      bar.hidden = false;
+      return;
+    }
+    bar.dataset.text = text;
+    bar.dataset.action = actionText || '';
+    bar.innerHTML = '';
+    var span = document.createElement('span');
+    span.className = 'draft-text';
+    span.textContent = text;
+    bar.appendChild(span);
+    if (actionText) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn small ghost';
+      btn.textContent = actionText;
+      btn.addEventListener('click', onAction);
+      bar.appendChild(btn);
+    }
+    bar.hidden = false;
+  }
+
+  document.querySelectorAll('form[data-draft]').forEach(function (form) {
+    var key = PREFIX + form.getAttribute('data-draft');
+    var bar = makeBar(form);
+    var base = snapshot(form);
+    var timer = null;
+    var pending = false;      // 有改动还没写进本地存储（正常情况 500ms 内就落盘）
+    var submittedAt = 0;      // 刚提交完正在跳转，别再用 beforeunload 拦一道
+    var restoring = false;
+
+    function apply(data) {
+      restoring = true;
+      fields(form).forEach(function (el) {
+        if (!el.name || !(el.name in data)) return;
+        var type = (el.type || '').toLowerCase();
+        if (type === 'checkbox' || type === 'radio') {
+          el.checked = el.value === data[el.name];
+        } else if (!skipped(type)) {
+          el.value = data[el.name];
+        }
+        // 通知分屏预览等监听者重新渲染
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      restoring = false;
+    }
+
+    function isDirty() {
+      return !same(snapshot(form), base);
+    }
+
+    function flush() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (restoring) return;
+      if (!isDirty()) {
+        try { store.removeItem(key); } catch (_) {}
+        pending = false;
+        return;
+      }
+      if (write(key, snapshot(form))) {
+        pending = false;
+        paintBar(bar, '草稿已自动保存 ' + hhmm() + '（关闭页面后可恢复）');
+      }
+    }
+
+    function schedule() {
+      if (restoring) return;
+      pending = true;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, DELAY);
+    }
+
+    var draft = read(key);
+    if (draft && draft.data) {
+      if (!same(draft.data, base)) {
+        apply(draft.data);
+        paintBar(bar, '已恢复 ' + hhmm(draft.at) + ' 的未保存草稿', '撤销恢复', function () {
+          apply(base);
+          try { store.removeItem(key); } catch (_) {}
+          bar.hidden = true;
+        });
+      } else {
+        // 草稿和已保存内容一致：说明上次保存成功了，直接清掉
+        try { store.removeItem(key); } catch (_) {}
+      }
+    }
+
+    form.addEventListener('input', schedule);
+    form.addEventListener('change', schedule);
+
+    // 提交前落一次草稿：保存成功重开时能对上并自动清理；服务端报错也不丢内容
+    form.addEventListener('submit', function (e) {
+      // 删除/作废类操作：内容不会入库，草稿也没必要留着
+      if (e.submitter && e.submitter.hasAttribute('data-draft-discard')) {
+        if (timer) { clearTimeout(timer); timer = null; }
+        try { store.removeItem(key); } catch (_) {}
+        return;
+      }
+      flush();
+      submittedAt = Date.now();
+    }, true);
+
+    window.addEventListener('pagehide', flush);
+
+    // 只在「改动还没落进本地草稿」时拦一下（如刚打完字就关页面、存储写不进去），
+    // 已经自动保存过的就不再打扰；本地存了草稿的离开，回来能恢复。
+    window.addEventListener('beforeunload', function (e) {
+      if (Date.now() - submittedAt < 3000 || !pending) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
+
+    // AI 填入成功：整页会被新内容覆盖，旧草稿必须让位，否则下次进来会「恢复」回旧文本
+    form.nbDraftDrop = function () {
+      if (timer) { clearTimeout(timer); timer = null; }
+      try { store.removeItem(key); } catch (_) {}
+      base = snapshot(form);
+      bar.hidden = true;
+    };
+  });
+
+  window.nbDraftDrop = function (form) {
+    if (form && form.nbDraftDrop) form.nbDraftDrop();
+  };
+
+  // 只读态（如题目详情页）提示还有草稿，点「编辑回答」即可恢复。
+  // 草稿比已保存内容还旧说明那次保存成功了，直接清掉，别误报「有草稿」。
+  document.querySelectorAll('[data-draft-hint]').forEach(function (el) {
+    var key = PREFIX + el.getAttribute('data-draft-hint');
+    var rec = read(key);
+    if (!rec || !rec.data) return;
+    var saved = el.getAttribute('data-draft-saved') || '';
+    var savedAt = saved ? Date.parse(saved.replace(' ', 'T')) : 0;
+    // updated_at 只精确到秒，草稿时间是毫秒，留 2 秒余量再判定「已保存」
+    if (savedAt && rec.at <= savedAt + 2000) {
+      try { store.removeItem(key); } catch (_) {}
+      return;
+    }
+    el.textContent = '有未保存的草稿（' + hhmm(rec.at) + '）';
+    el.hidden = false;
+  });
+
+  // 新建成功后（如 ?created=1）：清掉「新建」表单的草稿，别把上一篇内容带进下一篇
+  document.querySelectorAll('[data-draft-clear]').forEach(function (el) {
+    (el.getAttribute('data-draft-clear') || '').split(',').forEach(function (name) {
+      if (!name) return;
+      try { store.removeItem(PREFIX + name); } catch (_) {}
+    });
+  });
+})();
+
 // ---------- 聊天上下文用量指示 ----------
 // 聊天页底部的圆环 + 「已用 / 窗口容量 · 百分比」。用量来自上游模型返回的
 // usage（prompt + completion），窗口容量在 AI 配置页按能力填写；未填写时

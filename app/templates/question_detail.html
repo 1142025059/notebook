@@ -54,6 +54,7 @@
   <h2 class="section-title">我的回答</h2>
   {% if edit_answer %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
+        data-draft="question-{{ question.id }}-answer"
         {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
     <input type="hidden" name="detail" value="{{ detail_url }}">
     <textarea name="content" rows="10" data-md required
@@ -72,7 +73,13 @@
   </div>
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
-    <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
+    <div class="btn-group">
+      {# 本地还有没保存的草稿时，这里由 app.js 显示提示；点编辑进去会自动恢复 #}
+      <a class="draft-hint" data-draft-hint="question-{{ question.id }}-answer"
+         data-draft-saved="{{ answer.updated_at if answer else '' }}"
+         href="{{ edit_answer_url }}" hidden></a>
+      <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
+    </div>
   </div>
   {% endif %}
 </section>
@@ -86,7 +93,8 @@
   {% endif %}
 
   {% if edit_review %}
-  <form class="stack" method="post" action="/questions/{{ question.id }}/review/save" data-ai-form>
+  <form class="stack" method="post" action="/questions/{{ question.id }}/review/save" data-ai-form
+        data-draft="question-{{ question.id }}-review">
     <input type="hidden" name="detail" value="{{ detail_url }}">
     <label>评分（0-5）
       <select name="score" required>
@@ -164,6 +172,9 @@
                 title="当前方案：{{ active_scheme_name }}">AI 填入</button>
       </form>
       {% endif %}
+      <a class="draft-hint" data-draft-hint="question-{{ question.id }}-review"
+         data-draft-saved="{{ review.created_at if review else '' }}"
+         href="{{ edit_review_url }}" hidden></a>
       <a class="btn small" href="{{ edit_review_url }}">{{ '编辑评审' if review else '填写评审' }}</a>
     </div>
   </div>
@@ -348,6 +359,8 @@
             panel.update(raw);
           } else if (ev === 'done') {
             panel.done(data);
+            // AI 结果会整页覆盖评审，旧草稿必须丢弃，否则下次进来会「恢复」回旧内容
+            if (window.nbDraftDrop) window.nbDraftDrop(form);
             setTimeout(function () { location.href = data.redirect; }, 600);
           } else if (ev === 'error') {
             throw new Error(data.error || '调用失败，请重试');

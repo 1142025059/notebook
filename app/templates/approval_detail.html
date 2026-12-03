@@ -79,7 +79,8 @@
   </div>
 
   {% if item.status == 'pending' %}
-  <form method="post" action="/approvals/items/{{ item.id }}/action">
+  <form method="post" action="/approvals/items/{{ item.id }}/action"
+        data-draft="approval-{{ item.id }}">
     <input type="hidden" name="back" value="{{ back }}">
     <div class="approval-item-fields">
       <label>分类
@@ -102,7 +103,7 @@
       <button class="btn small primary" type="submit" name="action" value="approve"
               onclick="return confirm('确认把这一条入库？')">入库</button>
       <button class="btn small danger" type="submit" name="action" value="delete"
-              formnovalidate
+              formnovalidate data-draft-discard
               onclick="return confirm('从审批列表删除这一条？不会写入题库。')">删除</button>
     </div>
   </form>

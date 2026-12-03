@@ -8,6 +8,7 @@
 </div>
 
 <form class="stack narrow" method="post" action="{{ action }}"
+      data-draft="question-{{ question.id if question else 'new' }}"
       {% if question %}onsubmit="return confirm('保存对这道题的修改？')"{% endif %}>
   {% if question %}
   {# 保存后回到原来的详情页（带着进入来源），面包屑与返回不丢上下文 #}

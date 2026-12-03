@@ -2,6 +2,8 @@
 
 {% block title %}{{ summary.title }} · 知识总结 · Notebook{% endblock %}
 {% block content %}
+{# 刚新建成功：把「新建总结」表单的本地草稿清掉，否则下次点新建会被旧内容自动填回来 #}
+{% if request.query_params.get('created') %}<span data-draft-clear="summary-new" hidden></span>{% endif %}
 <div class="breadcrumb">
   <a href="/summaries">知识总结</a>
   <span>/</span>
