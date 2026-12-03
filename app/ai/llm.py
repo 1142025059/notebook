@@ -483,7 +483,7 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
 def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                          timeout: int = 120, temperature: float = 0.2,
                          usage_out: dict | None = None, used_out: dict | None = None,
-                         schema: dict | None = None):
+                         schema: dict | None = None, max_tokens: int = 0):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
     按 cfgs 顺序尝试：建连失败、或连上后还没吐出任何增量就断开时自动换下一条；
@@ -494,6 +494,9 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
     写入实际连上的配置（base_url / model），供调用方记录。
     schema 传入 JSON Schema 时要求服务端做结构化输出；不支持该参数的服务端会
     自动摘掉它重试，行为退回纯提示词约束。
+    max_tokens 是输出的 token 预算（0 = 不下发，用服务端默认）。长输出场景
+    （如一次拆上百道题）必须显式给足，否则会被默认上限截断；部分模型上限比
+    预算小会回 400，此时自动去掉该参数重连，不让整个请求失败。
     """
     if not cfgs:
         raise AIError("未提供 AI 调用配置，请先在「AI 配置」页完成该能力的配置")
@@ -510,14 +513,20 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
             "Accept": "text/event-stream",
         }
 
+        # max_tokens 被服务端拒绝（超过模型上限）时置 0，改由服务端默认值兜底
+        out_limit = {"value": max_tokens}
+
         def payload_data(extra: dict) -> bytes:
-            return json.dumps({
+            data = {
                 "model": model,
                 "messages": messages,
                 "temperature": temperature,
                 "stream": True,
-                **extra,
-            }).encode("utf-8")
+            }
+            if out_limit["value"]:
+                data["max_tokens"] = out_limit["value"]
+            data.update(extra)
+            return json.dumps(data).encode("utf-8")
 
         resp = None
         candidates = _with_schema(
@@ -528,26 +537,32 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
         for extra in candidates:
             if bad_params.intersection(extra):
                 continue
-            try:
-                resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
+            next_candidate = False     # 参数被拒：换下一个候选组合，而不是换配置
+            while True:
+                try:
+                    resp = _connect_stream(base, key, headers, payload_data(extra), timeout)
+                    break
+                except AIError as exc:
+                    msg = str(exc)
+                    # 输出预算超过该模型上限：去掉重连，别让整次调用失败
+                    if out_limit["value"] and _param_rejected(msg, "max_tokens"):
+                        out_limit["value"] = 0
+                        last_err = exc
+                        continue
+                    if _param_rejected(msg, "response_format") or _param_rejected(msg, "json_schema"):
+                        bad_params.add("response_format")
+                        _mark_structured_unsupported(base, model)
+                        next_candidate = True
+                    elif "enable_thinking" in msg:
+                        bad_params.add("enable_thinking")
+                        next_candidate = True
+                    elif "stream_options" in msg or "include_usage" in msg:
+                        bad_params.add("stream_options")
+                        next_candidate = True
+                    last_err = exc
+                    break
+            if resp is not None or not next_candidate:
                 break
-            except AIError as exc:
-                msg = str(exc)
-                if _param_rejected(msg, "response_format") or _param_rejected(msg, "json_schema"):
-                    bad_params.add("response_format")
-                    _mark_structured_unsupported(base, model)
-                    last_err = exc
-                    continue
-                if "enable_thinking" in msg:
-                    bad_params.add("enable_thinking")
-                    last_err = exc
-                    continue
-                if "stream_options" in msg or "include_usage" in msg:
-                    bad_params.add("stream_options")
-                    last_err = exc
-                    continue
-                last_err = exc
-                break   # 该配置建连失败，换下一条
         if resp is None:
             continue
 

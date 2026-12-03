@@ -14,6 +14,7 @@
 </div>
 
 {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{% if ai_warning %}<div class="flash err">{{ ai_warning }}</div>{% endif %}
 
 {% if ai_count %}
 <div class="ai-note">AI 已解析出 {{ ai_count }} 道题目（已按现有分类归属），请人工检查分类与题干、删掉不想要的行，再批量创建。</div>

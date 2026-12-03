@@ -1339,7 +1339,7 @@ async def question_ai_import(request: Request):
                 for raw, ext in shots
             ]))
         cfgs = resolve_configs("importer")
-        rows = await run_in_threadpool(
+        rows, ai_warning = await run_in_threadpool(
             parse_questions, "\n\n".join(parts),
             [(c["id"], c["name"]) for c in categories], cfgs)
     except AIError as exc:
@@ -1349,7 +1349,7 @@ async def question_ai_import(request: Request):
     # 清单标题带进批量创建页预填，用户还可以在那里改
     return page(request, "question_batch.html", categories=categories,
                 rows=rows, error="", fixed_category=None, ai_count=len(rows),
-                set_title=set_title)
+                ai_warning=ai_warning, set_title=set_title)
 
 
 @app.get("/questions/random")

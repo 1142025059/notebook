@@ -59,7 +59,7 @@ class AiImportLinkImageTest(unittest.TestCase):
 
         def fake_parse(text, categories, cfgs=None):
             seen["text"] = text
-            return [{"category_id": 1, "title": "题目一"}]
+            return [{"category_id": 1, "title": "题目一"}], ""
 
         resp = self.post(parse_questions=fake_parse)
         self.assertEqual(resp.status_code, 200)
@@ -78,13 +78,13 @@ class AiImportLinkImageTest(unittest.TestCase):
 
         resp = self.post(transcribe_image=fake_transcribe,
                          fetch_images=lambda urls, referer="": [(b"x", ".png")] * 8,
-                         parse_questions=lambda text, cats, cfgs=None: [])
+                         parse_questions=lambda text, cats, cfgs=None: ([], ""))
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(calls), main.MAX_IMAGES)
 
     def test_failed_image_download_explains_what_to_do(self):
         resp = self.post(fetch_images=lambda urls, referer="": [],
-                         parse_questions=lambda text, cats, cfgs=None: [])
+                         parse_questions=lambda text, cats, cfgs=None: ([], ""))
         self.assertEqual(resp.status_code, 200)
         self.assertIn("图片没能下载下来", resp.text)
         self.assertIn("Ctrl+V", resp.text)
