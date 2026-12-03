@@ -54,16 +54,17 @@
   <h2 class="section-title">我的回答</h2>
   {% if edit_answer %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/answer"
-        data-draft="question-{{ question.id }}-answer"
-        {% if answer %}onsubmit="return confirm('保存会覆盖当前回答，继续？')"{% endif %}>
+        data-autosave="/questions/{{ question.id }}/answer/autosave">
     <input type="hidden" name="detail" value="{{ detail_url }}">
-    <textarea name="content" rows="10" data-md required
+    {# 旧版本留下的本地草稿不再使用（现在直接存正式回答），进编辑页顺手清掉 #}
+    <span data-draft-clear="question-{{ question.id }}-answer" hidden></span>
+    <textarea name="content" rows="10" data-md
               placeholder="用自己的话回答，支持 Markdown 和代码块">{{ answer.content if answer else '' }}</textarea>
     <div class="form-actions">
-      <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }} · {% endif %}保存不会调用 AI</span>
+      <span class="muted save-state" data-save-status>{% if answer %}已保存 · 最新修改 {{ answer.updated_at[:16] }}{% else %}输入即自动保存，不调用 AI{% endif %}</span>
       <div class="btn-group">
-        <a class="btn small ghost" href="{{ detail_url }}">取消</a>
-        <button class="btn primary" type="submit">保存回答</button>
+        <a class="btn small ghost" href="{{ detail_url }}">返回</a>
+        <button class="btn primary" type="submit">完成</button>
       </div>
     </div>
   </form>
@@ -73,13 +74,7 @@
   </div>
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
-    <div class="btn-group">
-      {# 本地还有没保存的草稿时，这里由 app.js 显示提示；点编辑进去会自动恢复 #}
-      <a class="draft-hint" data-draft-hint="question-{{ question.id }}-answer"
-         data-draft-saved="{{ answer.updated_at if answer else '' }}"
-         href="{{ edit_answer_url }}" hidden></a>
-      <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
-    </div>
+    <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
   </div>
   {% endif %}
 </section>

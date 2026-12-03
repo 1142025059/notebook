@@ -384,6 +384,123 @@
   });
 })();
 
+// ---------- 回答自动保存：输入即入库，没有草稿中间态 ----------
+// 编辑回答时停顿 800ms 就把内容写进正式的回答（不是本地草稿）：
+//   · 状态行显示「保存中… / 已保存 05:34 / 保存失败」；
+//   · 点「返回」「完成」会先等最后一段落库再跳转，详情页不会读到旧内容；
+//   · 关页面、切后台用 sendBeacon 兜底；
+//   · 清空内容等于删掉这份回答，详情页回到「尚未填写回答」。
+(function () {
+  var DELAY = 800;
+
+  function timeOf(savedAt) {
+    var m = /(\d{2}:\d{2})/.exec(String(savedAt || '').slice(11));
+    return m ? m[1] : '';
+  }
+
+  document.querySelectorAll('form[data-autosave]').forEach(function (form) {
+    var url = form.getAttribute('data-autosave');
+    var field = form.querySelector('textarea[name="content"], input[name="content"]');
+    var status = form.querySelector('[data-save-status]');
+    if (!url || !field || !status) return;
+
+    var timer = null;
+    var saving = false;
+    var lastSaved = field.value;     // 服务端当前保存的内容
+    var retry = 0;
+
+    function paint(text, isError) {
+      status.textContent = text;
+      status.classList.toggle('err', !!isError);
+    }
+
+    function persist() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (saving) return;
+      var content = field.value;
+      if (content === lastSaved) return;
+      saving = true;
+      paint('保存中…');
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: content })
+      }).then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then(function (data) {
+        saving = false;
+        retry = 0;
+        lastSaved = content;
+        var at = timeOf(data.saved_at);
+        paint(content.trim()
+          ? '已保存' + (at ? ' ' + at : '')
+          : '已清空，这份回答已删除');
+        if (field.value !== lastSaved) persist();   // 请求在飞时又改了，接着存
+      }).catch(function () {
+        saving = false;
+        retry += 1;
+        paint('保存失败，内容还在，正在重试…', true);
+        timer = setTimeout(persist, Math.min(2000 * retry, 10000));
+      });
+    }
+
+    field.addEventListener('input', function () {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(persist, DELAY);
+    });
+
+    // 存完再走：轮询等最后一次写入落库，最多等 3 秒（服务挂了也别把页面卡死）
+    function flushThen(done) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      var started = Date.now();
+      (function wait() {
+        if (!saving && field.value === lastSaved) { done(); return; }
+        if (Date.now() - started > 3000) { done(); return; }
+        persist();
+        setTimeout(wait, 100);
+      })();
+    }
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      flushThen(function () { form.submit(); });
+    }, true);
+
+    form.addEventListener('click', function (e) {
+      var link = e.target.closest ? e.target.closest('a[href]') : null;
+      if (!link) return;
+      if (!saving && field.value === lastSaved) return;   // 已落盘，正常跳
+      e.preventDefault();
+      var href = link.href;
+      flushThen(function () { location.href = href; });
+    });
+
+    // 关页面 / 切到后台：把最后一段还没发出去的内容兜底发走
+    function beacon() {
+      if (saving || field.value === lastSaved) return;
+      var payload = JSON.stringify({ content: field.value });
+      if (navigator.sendBeacon) {
+        var blob = new Blob([payload], { type: 'application/json' });
+        if (navigator.sendBeacon(url, blob)) return;
+      }
+      try {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true
+        });
+      } catch (_) {}
+    }
+
+    window.addEventListener('pagehide', beacon);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') beacon();
+    });
+  });
+})();
+
 // ---------- 聊天上下文用量指示 ----------
 // 聊天页底部的圆环 + 「已用 / 窗口容量 · 百分比」。用量来自上游模型返回的
 // usage（prompt + completion），窗口容量在 AI 配置页按能力填写；未填写时

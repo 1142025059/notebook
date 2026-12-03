@@ -171,6 +171,13 @@ def create_questions(conn, items: list[dict], set_title: str = ""):
     return {"created": created, "set_id": set_id}
 
 
+def clear_answer(conn, question_id: int) -> None:
+    """删掉这份回答（编辑器里清空即视为没有回答），题目更新时间跟着刷新。"""
+    cur = conn.execute("DELETE FROM answers WHERE question_id = ?", (question_id,))
+    if cur.rowcount:
+        conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (now(), question_id))
+
+
 def save_answer(conn, question_id: int, content: str) -> str:
     """保存回答，返回 missing / empty / same / saved。
 

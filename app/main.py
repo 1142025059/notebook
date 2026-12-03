@@ -71,9 +71,9 @@ from .knowledge import (
     fetch_url,
     source_dir,
 )
-from .questions import (bulk_create_questions, clear_views, ensure_question_set,
-                        get_category, get_question, list_recent_views,
-                        load_categories, record_view, save_answer)
+from .questions import (bulk_create_questions, clear_answer, clear_views,
+                        ensure_question_set, get_category, get_question,
+                        list_recent_views, load_categories, record_view, save_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1556,9 +1556,31 @@ def answer_save(question_id: int, content: str = Form(""), detail: str = Form(""
         # 回答与评审相互独立：改回答不清掉评审，
         # 评审是否过时由 reviewed_answer_updated_at 与回答 updated_at 比对展示
         result = save_answer(conn, question_id, content)
+        # 清空后保存 = 删掉这份回答（编辑页是「所写即所得」，不留旧内容）
+        if result == "empty":
+            clear_answer(conn, question_id)
     if result == "missing":
         return redirect("/")
     return redirect(target)
+
+
+class AnswerAutosaveIn(BaseModel):
+    content: str = ""
+
+
+@app.post("/questions/{question_id}/answer/autosave")
+def answer_autosave(question_id: int, body: AnswerAutosaveIn):
+    """编辑回答时边写边存：没有草稿层，输入的内容就是正式回答。
+
+    清空编辑器等于删掉这份回答，详情页回到「尚未填写回答」。
+    """
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            raise HTTPException(status_code=404, detail="题目不存在")
+        result = save_answer(conn, question_id, body.content)
+        if result == "empty":
+            clear_answer(conn, question_id)
+    return {"ok": True, "saved_at": now()}
 
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
