@@ -10,6 +10,15 @@
       <a class="btn small" href="/export">导出</a>
       <a class="btn small" href="/lists">清单</a>
       <a class="btn small" href="/history">浏览历史</a>
+      {# 排序方式只切换「看」的顺序；默认顺序＝用户拖出来的顺序，切来切去不会丢 #}
+      <form class="sort-picker" method="get" action="/">
+        <label class="muted" for="cat-sort">排序</label>
+        <select name="sort" id="cat-sort" onchange="this.form.submit()"
+                title="默认顺序＝你拖动出来的顺序；待解决最多＝待解决题目多的分类排前面">
+          <option value="manual" {% if sort_mode == 'manual' %}selected{% endif %}>默认顺序</option>
+          <option value="pending" {% if sort_mode == 'pending' %}selected{% endif %}>待解决最多</option>
+        </select>
+      </form>
     </div>
     <p class="muted">{{ stats.total }} 道题 · 待解决 {{ stats.normal }} · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
   </div>
@@ -21,9 +30,9 @@
   </div>
 </div>
 
-<div class="cat-grid">
+<div class="cat-grid" data-sort="{{ sort_mode }}">
   {% for c in categories %}
-  <div class="cat-card" draggable="true" data-id="{{ c.id }}">
+  <div class="cat-card" draggable="{{ 'true' if sort_mode == 'manual' else 'false' }}" data-id="{{ c.id }}">
     <a class="cat-open" draggable="false" href="/categories/{{ c.id }}">
       <div class="cat-name">{{ c.name }}</div>
       <div class="cat-bottom">
@@ -66,6 +75,9 @@
     </form>
   </div>
 </div>
+{% if sort_mode == 'pending' %}
+<p class="muted sort-hint">当前按待解决题目数量排序，拖动调整已暂停；切回「默认顺序」即可继续按自己的顺序整理，原来的排列一直都在。</p>
+{% endif %}
 
 <script>
 (function () {
@@ -131,7 +143,10 @@
 
   grid.addEventListener('dragstart', function (e) {
     var card = e.target.closest('.cat-card');
-    if (!card || !card.dataset.id || card.classList.contains('editing')) {
+    // 按待解决数量排的视图里禁止拖动：那种顺序是算出来的，随手一拖就会把
+    // 用户手工排好的 sort_order 覆盖掉
+    if (grid.dataset.sort !== 'manual' ||
+        !card || !card.dataset.id || card.classList.contains('editing')) {
       e.preventDefault();
       return;
     }
@@ -169,6 +184,7 @@
 
   grid.addEventListener('drop', function (e) {
     e.preventDefault();
+    if (grid.dataset.sort !== 'manual') return;   // 计算出来的顺序不允许回写
     if (dragged && target && target !== dragged) {
       // 互换两张卡片的位置
       var aNext = dragged.nextSibling === target ? dragged : dragged.nextSibling;

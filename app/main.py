@@ -180,8 +180,19 @@ def page(request: Request, template: str, **ctx):
 
 # ---------- 题库：分类网格首页 ----------
 
+# 分类网格的排序方式。manual 是用户拖出来的顺序（持久化在 modules.sort_order），
+# pending 只是「这次看得见」的临时视图：只影响渲染顺序，不回写 sort_order，
+# 所以切回 manual 一定还是原来手工排的顺序。
+CATEGORY_SORT_MODES = ("manual", "pending")
+
+
 @app.get("/")
-def home(request: Request):
+def home(request: Request, sort: str = ""):
+    # 排序方式记在 cookie 里：从侧栏点回来还是上次选的那种，不用每次重选
+    sort_mode = sort if sort in CATEGORY_SORT_MODES else request.cookies.get("cat_sort", "")
+    if sort_mode not in CATEGORY_SORT_MODES:
+        sort_mode = "manual"
+
     with db() as conn:
         categories = load_categories(conn)
         stats = conn.execute(
@@ -192,8 +203,18 @@ def home(request: Request):
         ).fetchone()
         pending_batches = list_pending_batches(conn, limit=5)
         pending_count = count_pending_batches(conn)
-    return page(request, "home.html", categories=categories, stats=stats,
-                pending_batches=pending_batches, pending_count=pending_count)
+
+    if sort_mode == "pending":
+        # 待解决多的在前；数量相同保持手工顺序（sorted 稳定，load_categories 已按 sort_order 排好）
+        categories = sorted(categories, key=lambda c: -(c["normal"] or 0))
+
+    response = page(request, "home.html", categories=categories, stats=stats,
+                    pending_batches=pending_batches, pending_count=pending_count,
+                    sort_mode=sort_mode)
+    if sort in CATEGORY_SORT_MODES:
+        response.set_cookie("cat_sort", sort_mode, max_age=3600 * 24 * 365,
+                            path="/", samesite="lax")
+    return response
 
 
 # ---------- 审批：MCP 提交的题目/知识总结待审批批次 ----------
