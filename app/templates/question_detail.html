@@ -16,7 +16,15 @@
     <span>/</span>
     <span>题目 #{{ question.id }}</span>
   </div>
-  <a class="btn small" href="{{ back_url }}">返回</a>
+  <div class="crumb-actions">
+    {# 题目内部也能删：删完回原来的分类 / 清单（back 由进入路径决定） #}
+    <form method="post" action="/questions/{{ question.id }}/delete"
+          onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
+      <input type="hidden" name="back" value="{{ back_url }}">
+      <button class="btn small danger" type="submit">删除</button>
+    </form>
+    <a class="btn small" href="{{ back_url }}">返回</a>
+  </div>
 </div>
 
 <article class="card question-card">

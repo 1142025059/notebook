@@ -1,0 +1,80 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+import app.db as db
+from app.main import app
+
+
+class QuestionDeleteTest(unittest.TestCase):
+    """题目详情页也能直接删题：删完回原来的分类 / 清单，回答和评审级联删掉。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.category_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Agent', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            set_id = conn.execute(
+                "INSERT INTO question_sets (name, created_at, updated_at) VALUES ('一面', ?, ?)",
+                (db.now(), db.now()),
+            ).lastrowid
+            self.set_id = set_id
+            ts = db.now()
+            self.question_id = conn.execute(
+                "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
+                "VALUES (?, ?, '什么是 Agent？', ?, ?)",
+                (self.category_id, set_id, ts, ts),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO answers (question_id, content, created_at, updated_at) "
+                "VALUES (?, '我的回答', ?, ?)",
+                (self.question_id, ts, ts),
+            )
+            conn.execute(
+                "INSERT INTO reviews (question_id, score, comment, standard_answer, created_at) "
+                "VALUES (?, 3, '评语', '标准回答', ?)",
+                (self.question_id, ts),
+            )
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_detail_page_has_delete_form(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+        self.assertIn(f'action="/questions/{self.question_id}/delete"', html)
+        self.assertIn("确定删除这道题", html)
+
+    def test_delete_from_detail_returns_to_origin(self):
+        back = f"/lists/{self.set_id}"
+        res = self.client.post(f"/questions/{self.question_id}/delete",
+                               data={"back": back}, follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"], back)
+        with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM questions WHERE id = ?", (self.question_id,)).fetchone())
+            for table in ("answers", "reviews"):
+                self.assertIsNone(conn.execute(
+                    f"SELECT 1 FROM {table} WHERE question_id = ?",
+                    (self.question_id,)).fetchone())
+
+    def test_delete_falls_back_to_category(self):
+        res = self.client.post(f"/questions/{self.question_id}/delete",
+                               data={}, follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"], f"/categories/{self.category_id}")
+
+
+if __name__ == "__main__":
+    unittest.main()

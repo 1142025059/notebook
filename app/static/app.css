@@ -332,6 +332,8 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .crumb-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .crumb-row .breadcrumb { margin-bottom: 0; }
 .crumb-row .btn { flex: none; }
+.crumb-actions { display: flex; align-items: center; gap: 8px; }
+.crumb-actions form { display: contents; }
 
 .question-card .qhead-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 13px; }
 .question-card .question-title { font-size: 15px; }
