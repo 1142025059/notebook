@@ -162,11 +162,11 @@
     <p class="muted">暂无评审。可以先填写标准回答{% if answer %}，或写完回答后让 AI 填入{% endif %}。</p>
     {% endif %}
   </div>
-  {# 辩论记录：每轮一条，AI 那条带结论标记（只解释 / 质疑成立 / 质疑不成立） #}
-  {% if debates %}
-  <details class="debate-records" id="debate-records">
-    <summary>辩论记录（{{ debates|length }} 条）</summary>
-    <div class="debate-list">
+  {# 辩论记录：每轮一条，AI 那条带结论标记（只解释 / 质疑成立 / 质疑不成立）。
+     没有记录时整块隐藏；辩论完成后由脚本直接追加，不用刷新页面。 #}
+  <details class="debate-records" id="debate-records"{% if not debates %} hidden{% endif %}>
+    <summary>辩论记录（<span id="debate-count">{{ debates|length }}</span> 条）</summary>
+    <div class="debate-list" id="debate-list">
       {% for d in debates %}
       <div class="debate-item {{ d.role }}">
         <div class="debate-meta">
@@ -186,7 +186,6 @@
       <button class="btn small ghost" type="submit">清空辩论记录</button>
     </form>
   </details>
-  {% endif %}
   <div class="form-actions">
     {% if active_scheme == 'legacy' %}
     <span class="muted">评分 0-5 · 当前方案：先生成答案再打分（模型综合评分），可人工修改</span>
@@ -536,6 +535,45 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  // 页面上的「辩论记录」区块：辩论完成后直接追加，省得刷新页面
+  var recordsBox = document.getElementById('debate-records');
+  var recordsList = document.getElementById('debate-list');
+  var recordsCount = document.getElementById('debate-count');
+
+  function appendRecord(row) {
+    if (!recordsList || !row) return;
+    var item = document.createElement('div');
+    item.className = 'debate-item ' + row.role;
+    var meta = document.createElement('div');
+    meta.className = 'debate-meta';
+    var who = document.createElement('span');
+    who.className = 'debate-who';
+    who.textContent = row.role === 'user' ? '我' : 'AI';
+    meta.appendChild(who);
+    if (row.verdict) {
+      var badge = document.createElement('span');
+      badge.className = 'badge ' + (VERDICT_CLASS[row.verdict] || 'badge-mid');
+      badge.textContent = (VERDICT_LABEL[row.verdict] || row.verdict) +
+                          (row.changed ? ' · 已修改评审' : '');
+      meta.appendChild(badge);
+    }
+    var time = document.createElement('span');
+    time.className = 'muted';
+    time.textContent = (row.created_at || '').slice(0, 16) +
+                       (row.model ? ' · ' + row.model : '');
+    meta.appendChild(time);
+    item.appendChild(meta);
+    var body = document.createElement('div');
+    body.className = 'md';
+    mdInto(body, row.content || '');
+    item.appendChild(body);
+    recordsList.appendChild(item);
+    if (recordsBox) recordsBox.hidden = false;
+    if (recordsCount) {
+      recordsCount.textContent = recordsList.querySelectorAll('.debate-item').length;
+    }
+  }
+
   function open() {
     paintHistory();
     mask.hidden = false;
@@ -618,6 +656,12 @@
                               (data.changed ? ' · 已修改评审' : '');
           ai.meta.appendChild(badge);
           log.scrollTop = log.scrollHeight;
+          // 这一轮服务端已落库：页面上的「辩论记录」同步追加，不用等刷新
+          appendRecord({ role: 'user', content: text,
+                         created_at: data.user_created_at || '' });
+          appendRecord({ role: 'assistant', content: data.reply || '',
+                         verdict: data.verdict, changed: data.changed,
+                         model: data.model || '', created_at: data.created_at || '' });
           if (data.changed) {
             stat.textContent = '评审已按你的质疑修改，页面即将刷新…';
             try { sessionStorage.setItem(storeKey, '1'); } catch (_) {}

@@ -305,8 +305,27 @@ class DebateRouteTest(unittest.TestCase):
             )
         html = self.client.get(f"/questions/{self.question_id}").text
         self.assertIn('id="debate-open"', html)
-        self.assertIn("辩论记录（2 条）", html)
+        self.assertIn('id="debate-count">2</span> 条）', html)
+        self.assertIn('id="debate-list"', html)
         self.assertIn('id="debate-mask"', html)
+
+    def test_records_block_is_hidden_when_empty(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+        # 没有记录时整块存在但隐藏，前端辩论完可以直接往里追加
+        self.assertIn('id="debate-records" hidden', html)
+        self.assertIn('id="debate-count">0</span> 条）', html)
+
+    def test_done_event_carries_record_fields_for_live_append(self):
+        def fake_stream(messages, cfgs, review, answer_content):
+            yield "因为要点三"
+            return DebateResult(verdict="explain", reply="因为要点三没提到", model="m-x")
+
+        with patch("app.main.stream_debate_turn", fake_stream):
+            events = self._events(self._post("为什么说要点三缺失？"))
+        done = events[-1][1]
+        self.assertEqual(done["model"], "m-x")
+        self.assertTrue(done["created_at"])
+        self.assertTrue(done["user_created_at"])
 
     def test_clear_removes_history_only(self):
         with db.db() as conn:

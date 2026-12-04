@@ -1970,10 +1970,11 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
                 (question_id,),
             )
         ]
+        user_created = now()
         user_msg_id = conn.execute(
             "INSERT INTO review_debates (question_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",
-            (question_id, content, now()),
+            (question_id, content, user_created),
         ).lastrowid
 
     review = {
@@ -2026,11 +2027,12 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
                 changed = False
                 if result.changed:
                     changed = _apply_debate_review(conn, question_id, result)
+                ai_created = now()
                 conn.execute(
                     "INSERT INTO review_debates (question_id, role, content, verdict, "
                     "changed, model, created_at) VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
                     (question_id, result.reply, result.verdict, 1 if changed else 0,
-                     result.model, now()),
+                     result.model, ai_created),
                 )
             yield _sse_event("done", {
                 "reply": result.reply,
@@ -2038,6 +2040,10 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
                 "verdict_label": DEBATE_VERDICT_LABELS.get(result.verdict, result.verdict),
                 "changed": changed,
                 "score": result.score,
+                # 前端据此把这两条直接追加到页面上的「辩论记录」，不必刷新
+                "model": result.model or "",
+                "created_at": ai_created,
+                "user_created_at": user_created,
             })
         finally:
             pass
