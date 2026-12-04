@@ -83,6 +83,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content`、`updated_at` |
 | `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
 | `review_references` | 评审参考缓存：标准回答 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`fingerprint`、`model` |
+| `review_debates` | 评审辩论记录：用户对已有评审提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model` |
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
 | `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source` |
 | `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`fingerprint`、`status`(pending/completed/rejected) |
@@ -120,11 +121,13 @@ app/
   ai/importer_url.py AI 一键导入：网页链接抓取正文（已知站点容器 + 通用打分兜底）
   ai/tool_settings.py 智能体可用工具名单的读写（存 ai_capability_settings.tools）
   ai/reviewer.py     AI 评审工作流：两步逐点评分 / 先生成答案再打分
+  ai/review_debate.py AI 评审辩论：解释 / 质疑成立并改评审 / 质疑不成立
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
   prompts/reviewer_reference.md 两步方案-参考生成：标准回答 + 要点清单
   prompts/reviewer.md 两步方案-逐点评审：逐点判定 + 评语
   prompts/reviewer_legacy.md 旧方案：先生成答案再打分
+  prompts/review_debate.md 评审辩论：三种结论的判定与输出协议
   prompts/importer.md 面经拆题智能体的提示词
 mcp_server/          独立 HTTP MCP 服务
   client.py          后端 /api/v1 的 HTTP 客户端
@@ -168,6 +171,12 @@ data/files/gallery/  图库原图与缩略图（不入库）
   - **先生成答案再打分**（旧方案）：单次调用，先写标准回答，再拿标准回答对比用户回答给出 0-5 分和评语（提示词 `app/prompts/reviewer_legacy.md`）。
   - 两套方案的 API 配置和提示词完全独立，在「AI 配置 → AI 评审填入」页用「评审方案」切换；「当前使用」的方案才会在题目详情页的「AI 填入」里生效。
 
+- **AI 评审辩论**（LLM 调用，能力 `review_debate`）：题目详情页评审区「AI 填入」左边的「辩论」按钮。以题目、用户回答、当前评审、历史辩论和本轮发言为上下文，AI 给出三种结论之一（提示词 `app/prompts/review_debate.md`）：
+  - `explain`：用户只是没看懂 → 只解释，**不动评审**；
+  - `accept`：质疑成立 → 同意用户并改评审。修订内容要先过和评审同一套校验（逐点判定覆盖全部要点、引用必须是回答原文、分数 0-5），逐点方案下分数仍由规则重算；校验不过整轮作废、不落库；
+  - `reject`：质疑不成立 → **不动评审**，说明理由。
+  - 辩论记录存 `review_debates`，详情页可展开查看、可清空；改过评审的那一轮页面会自动刷新。API 配置首次启动时从 AI 评审当前方案复制一份，之后两者独立。
+
 ## 当前进度
 
 - [x] 分类：新建、重命名、删除
@@ -177,6 +186,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - [x] 评审：两套 AI 方案（两步逐点评分 / 先生成答案再打分），方案独立配置、可随时切换；评分 / 评价 / 标准回答可编辑，评分依据可展开查看
 - [x] AI 一键导入：链接 / 粘贴文本 / 截图三种输入 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [x] AI 评审接入模型（两步工作流）
+- [x] 评审辩论：对已有评审提问 / 质疑，只解释 / 质疑成立改评审 / 质疑不成立说明理由
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）
 - [x] 知识总结：标题 + Markdown 正文，按分类浏览/新建/编辑/删除/搜索
 - [x] MCP：独立 HTTP 服务，stage 题目/知识总结待审批批次；首页审批列表逐条修改/删除/入库

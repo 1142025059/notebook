@@ -63,6 +63,12 @@ CAPABILITIES = [
         ],
     },
     {
+        "key": "review_debate",
+        "name": "AI 评审辩论",
+        "kind": "LLM 调用",
+        "desc": "题目详情页「辩论」：用户对已有评审提问或质疑，AI 判定是只解释、质疑成立并修改评审，还是质疑不成立并说明理由。",
+    },
+    {
         "key": "resume_quiz",
         "name": "简历 AI 出题",
         "kind": "LLM 调用",

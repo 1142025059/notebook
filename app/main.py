@@ -54,6 +54,10 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
                           stream_review)
+from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
+                               VERDICT_LABELS as DEBATE_VERDICT_LABELS,
+                               build_messages as build_debate_messages,
+                               stream_turn as stream_debate_turn)
 from .api import router as api_router
 from . import gallery as gallery_service
 from .db import backup_to, db, init_db, now, ROOT
@@ -1536,6 +1540,11 @@ def question_detail(request: Request, question_id: int):
             ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+        debates = [dict(row) for row in conn.execute(
+            "SELECT id, role, content, verdict, changed, model, created_at "
+            "FROM review_debates WHERE question_id = ? ORDER BY id",
+            (question_id,),
+        )]
         # 打开详情就记一条浏览历史：一题只留一条，重复访问只刷新时间
         record_view(conn, question_id)
     # 面包屑只保留一条链：题库/分类/题目 或 题库/清单/题目；
@@ -1565,6 +1574,7 @@ def question_detail(request: Request, question_id: int):
                 review_status_badges=REVIEW_STATUS_BADGES,
                 review_scheme_name=review_scheme_info["name"] if review_scheme_info else "",
                 review_scheme=review_scheme,
+                debates=debates, debate_verdict_labels=DEBATE_VERDICT_LABELS,
                 active_scheme_name=active_scheme_info["name"] if active_scheme_info else "",
                 active_scheme=active_scheme,
                 edit_answer=edit == "answer", edit_review=edit == "review",
@@ -1776,6 +1786,182 @@ def answer_review_stream(answer_id: int, back: str = Form("")):
         sse(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---------- 评审辩论：对已有评审提问 / 质疑，只有「质疑成立」才改评审 ----------
+
+def _apply_debate_review(conn, question_id: int, result) -> bool:
+    """把「质疑成立」的修订评审写回 reviews，返回是否真的动了内容。
+
+    有逐点判定时连判定、算分依据一起覆盖（分数由规则重算）；没有判定时
+    与人工保存同一口径：分数没变保留原有证据，分数变了清掉，避免「分数和
+    依据不一致」。评审针对的回答版本、模型、方案都不动——改的是结论本身。
+    """
+    row = conn.execute("SELECT * FROM reviews WHERE question_id = ?",
+                       (question_id,)).fetchone()
+    if row is None:
+        return False
+    comment = clean_empty_headings(result.comment.strip())
+    standard_answer = clean_empty_headings(result.standard_answer.strip())
+    if result.judgments:
+        key_points = result.key_points_json()
+        judgments = result.judgments_json()
+        score_reason = result.score_reason
+        expression = result.expression
+    else:
+        keep = row["score"] == result.score
+        key_points = row["key_points"] if keep else ""
+        judgments = row["judgments"] if keep else ""
+        score_reason = row["score_reason"] if keep else ""
+        expression = row["expression"] if keep else ""
+    changed = (
+        row["score"] != result.score
+        or (row["comment"] or "") != comment
+        or (row["standard_answer"] or "") != standard_answer
+        or (row["judgments"] or "") != judgments
+    )
+    conn.execute(
+        """
+        UPDATE reviews SET score = ?, comment = ?, standard_answer = ?,
+                           key_points = ?, judgments = ?, score_reason = ?,
+                           expression = ?
+        WHERE question_id = ?
+        """,
+        (result.score, comment, standard_answer, key_points, judgments,
+         score_reason, expression, question_id),
+    )
+    return changed
+
+
+class DebateSendIn(BaseModel):
+    content: str = ""
+
+
+@app.post("/questions/{question_id}/review/debate/stream")
+def review_debate_stream(question_id: int, body: DebateSendIn):
+    """辩论一轮：SSE 流式回传 AI 的回应，done 事件带结论和是否改了评审。
+
+    结论只有三种：explain（只解释）、accept（质疑成立并改评审）、reject
+    （质疑不成立）。explain / reject 绝不碰 reviews；accept 的修订内容要先
+    过和评审同一套校验，不合法整轮作废、不落库，用户消息也回滚。
+    """
+    content = (body.content or "").strip()
+    if not content:
+        return {"ok": False, "error": "先写下你的疑问或质疑"}
+    if len(content) > MAX_DEBATE_CHARS:
+        return {"ok": False, "error": f"内容太长了（最多 {MAX_DEBATE_CHARS} 字）"}
+
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT q.id, q.title, m.name AS category_name, a.content AS answer_content,
+                   r.score, r.comment, r.standard_answer, r.key_points, r.judgments,
+                   r.score_reason, r.expression, r.scheme
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            LEFT JOIN answers a ON a.question_id = q.id
+            LEFT JOIN reviews r ON r.question_id = q.id
+            WHERE q.id = ?
+            """,
+            (question_id,),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "error": "题目不存在"}
+        if row["score"] is None:
+            return {"ok": False, "error": "这道题还没有评审，先让 AI 填入或手动填写评审"}
+        history = [
+            {"role": m["role"], "content": m["content"], "verdict": m["verdict"]}
+            for m in conn.execute(
+                "SELECT role, content, verdict FROM review_debates "
+                "WHERE question_id = ? ORDER BY id",
+                (question_id,),
+            )
+        ]
+        user_msg_id = conn.execute(
+            "INSERT INTO review_debates (question_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (question_id, content, now()),
+        ).lastrowid
+
+    review = {
+        "score": row["score"], "comment": row["comment"],
+        "standard_answer": row["standard_answer"], "key_points": row["key_points"],
+        "judgments": row["judgments"], "score_reason": row["score_reason"],
+        "expression": row["expression"],
+    }
+    answer_content = row["answer_content"] or ""
+
+    def rollback():
+        with db() as conn:
+            conn.execute("DELETE FROM review_debates WHERE id = ?", (user_msg_id,))
+
+    def sse():
+        try:
+            try:
+                cfgs = resolve_configs("review_debate")
+                messages = build_debate_messages(
+                    row["title"], row["category_name"], answer_content,
+                    review, history, content,
+                )
+            except AIError as exc:
+                rollback()
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            gen = None
+            try:
+                gen = stream_debate_turn(messages, cfgs, review, answer_content)
+                while True:
+                    try:
+                        text = next(gen)
+                    except StopIteration as stop:
+                        result = stop.value
+                        break
+                    yield _sse_event("delta", {"t": text})
+            except GeneratorExit:
+                # 客户端中途断开：本轮没有结论，回滚用户消息保持对话一致
+                if gen is not None:
+                    gen.close()
+                rollback()
+                raise
+            except AIError as exc:
+                rollback()
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            with db() as conn:
+                changed = False
+                if result.changed:
+                    changed = _apply_debate_review(conn, question_id, result)
+                conn.execute(
+                    "INSERT INTO review_debates (question_id, role, content, verdict, "
+                    "changed, model, created_at) VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                    (question_id, result.reply, result.verdict, 1 if changed else 0,
+                     result.model, now()),
+                )
+            yield _sse_event("done", {
+                "reply": result.reply,
+                "verdict": result.verdict,
+                "verdict_label": DEBATE_VERDICT_LABELS.get(result.verdict, result.verdict),
+                "changed": changed,
+                "score": result.score,
+            })
+        finally:
+            pass
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/questions/{question_id}/review/debate/clear")
+def review_debate_clear(question_id: int, back: str = Form("")):
+    """清空这道题的辩论记录；评审内容不动。"""
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            return redirect("/")
+        conn.execute("DELETE FROM review_debates WHERE question_id = ?", (question_id,))
+    return redirect(safe_back(back, f"/questions/{question_id}"))
 
 
 # ---------- 简历问答：导入简历 → AI 出题草稿 → 编辑后加入题库 ----------

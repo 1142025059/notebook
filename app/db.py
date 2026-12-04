@@ -145,6 +145,21 @@ CREATE TABLE IF NOT EXISTS reviews (
     created_at      TEXT NOT NULL
 );
 
+-- 评审辩论：用户对已有评审提问 / 质疑，AI 判定是「只解释」「质疑成立并改评审」
+-- 还是「质疑不成立」，只有后者会修改 reviews。role: user / assistant；
+-- verdict 只对 assistant 消息有意义：explain / accept / reject。
+CREATE TABLE IF NOT EXISTS review_debates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content     TEXT NOT NULL DEFAULT '',
+    verdict     TEXT NOT NULL DEFAULT '',
+    changed     INTEGER NOT NULL DEFAULT 0,
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_debates_question ON review_debates(question_id, id);
+
 -- 评审参考缓存：第一次评审某题时生成标准回答 + 要点清单，之后同一题复用，
 -- 让多次评审的基准一致。fingerprint 由题目、分类、参考提示词内容和小版本号
 -- 组成；题目或提示词改了会自动重新生成。model 记录实际生成参考的模型，
@@ -467,6 +482,39 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_agent_transcript(conn)
     _migrate_capability_tools(conn)
     _migrate_chat_reasoning(conn)
+    _migrate_seed_review_debate_config(conn)
+
+
+def _migrate_seed_review_debate_config(conn: sqlite3.Connection) -> None:
+    """「AI 评审辩论」首次出现时，从 AI 评审当前方案的 API 配置复制一份。
+
+    辩论和评审是同一个场景的两半，用户不该为了点「辩论」再去配置页配一遍模型。
+    只在 review_debate 还没有任何配置行时复制一次；此后两个能力的配置完全独立，
+    在「AI 配置」页改哪个都不影响另一个。
+    """
+    if conn.execute(
+        "SELECT 1 FROM ai_capability_configs WHERE capability = 'review_debate'"
+    ).fetchone():
+        return
+    row = conn.execute(
+        "SELECT active_scheme FROM ai_capability_settings WHERE capability = 'reviewer'"
+    ).fetchone()
+    scheme = (row["active_scheme"] if row is not None else "") or "point"
+    src = conn.execute(
+        "SELECT provider_id, model, context_window, sort_order "
+        "FROM ai_capability_configs WHERE capability = 'reviewer' AND scheme = ? "
+        "ORDER BY sort_order, id",
+        (scheme,),
+    ).fetchall()
+    ts = now()
+    for item in src:
+        conn.execute(
+            "INSERT INTO ai_capability_configs "
+            "(capability, scheme, provider_id, model, context_window, sort_order, "
+            " created_at, updated_at) VALUES ('review_debate', 'default', ?, ?, ?, ?, ?, ?)",
+            (item["provider_id"], item["model"], item["context_window"],
+             item["sort_order"], ts, ts),
+        )
 
 
 def _migrate_chat_reasoning(conn: sqlite3.Connection) -> None:

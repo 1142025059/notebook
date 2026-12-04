@@ -159,6 +159,31 @@
     <p class="muted">暂无评审。可以先填写标准回答{% if answer %}，或写完回答后让 AI 填入{% endif %}。</p>
     {% endif %}
   </div>
+  {# 辩论记录：每轮一条，AI 那条带结论标记（只解释 / 质疑成立 / 质疑不成立） #}
+  {% if debates %}
+  <details class="debate-records" id="debate-records">
+    <summary>辩论记录（{{ debates|length }} 条）</summary>
+    <div class="debate-list">
+      {% for d in debates %}
+      <div class="debate-item {{ d.role }}">
+        <div class="debate-meta">
+          <span class="debate-who">{{ '我' if d.role == 'user' else 'AI' }}</span>
+          {% if d.verdict %}
+          <span class="badge {{ 'badge-mastered' if d.verdict == 'accept' else ('badge-mid' if d.verdict == 'explain' else 'badge-wrong') }}">{{ debate_verdict_labels.get(d.verdict, d.verdict) }}{% if d.changed %} · 已修改评审{% endif %}</span>
+          {% endif %}
+          <span class="muted">{{ d.created_at[:16] }}{% if d.model %} · {{ d.model }}{% endif %}</span>
+        </div>
+        <div class="md">{{ d.content|md }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    <form method="post" action="/questions/{{ question.id }}/review/debate/clear"
+          onsubmit="return confirm('清空这道题的辩论记录？评审内容不受影响。')">
+      <input type="hidden" name="back" value="{{ detail_url }}">
+      <button class="btn small ghost" type="submit">清空辩论记录</button>
+    </form>
+  </details>
+  {% endif %}
   <div class="form-actions">
     {% if active_scheme == 'legacy' %}
     <span class="muted">评分 0-5 · 当前方案：先生成答案再打分（模型综合评分），可人工修改</span>
@@ -166,6 +191,13 @@
     <span class="muted">评分 0-5 · 当前方案：两步逐点评分（规则算分），可人工修改</span>
     {% endif %}
     <div class="btn-group">
+      {% if review %}
+      {# 辩论：只对已有评审有意义，放在「AI 填入」左边 #}
+      <button class="btn ai" type="button" id="debate-open"
+              data-debate-url="/questions/{{ question.id }}/review/debate/stream"
+              data-debate-qid="{{ question.id }}"
+              title="对这份评审提问或质疑：只是没看懂就给你解释；质疑成立会直接修改评审，质疑不成立会说明理由">辩论</button>
+      {% endif %}
       {% if answer %}
       <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
             onsubmit="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">
@@ -397,4 +429,244 @@
   });
 })();
 </script>
+
+{# 辩论弹层：历史记录 + 输入框，AI 回应流式展示；改过评审时提示并刷新页面 #}
+{% if review %}
+<div class="debate-mask" id="debate-mask" hidden>
+  <div class="debate-panel card">
+    <div class="stream-head">
+      <span class="stream-title">与 AI 辩论</span>
+      <span class="stream-stat" id="debate-stat">没看懂 → 只解释；质疑成立 → 直接改评审；质疑不成立 → 说明理由</span>
+    </div>
+    <div class="chat-log debate-log" id="debate-log"></div>
+    <form class="chat-input-row stacked" id="debate-form">
+      <textarea id="debate-input" rows="2" maxlength="4000" autocomplete="off"
+                title="Enter 发送，Shift+Enter 换行"
+                placeholder="说出你的疑问或质疑，例如「为什么说我漏了 XXX？」"></textarea>
+      <div class="chat-tools">
+        <button class="btn primary" type="submit" id="debate-send">发送</button>
+      </div>
+    </form>
+    <div class="stream-foot">
+      <button type="button" class="btn small ghost" id="debate-close">关闭</button>
+    </div>
+  </div>
+</div>
+<script type="application/json" id="debate-history">{{ debates|tojson }}</script>
+<script type="application/json" id="debate-verdicts">{{ debate_verdict_labels|tojson }}</script>
+<script>
+(function () {
+  var openBtn = document.getElementById('debate-open');
+  var mask = document.getElementById('debate-mask');
+  if (!openBtn || !mask) return;
+
+  var log = document.getElementById('debate-log');
+  var form = document.getElementById('debate-form');
+  var input = document.getElementById('debate-input');
+  var sendBtn = document.getElementById('debate-send');
+  var closeBtn = document.getElementById('debate-close');
+  var stat = document.getElementById('debate-stat');
+  var url = openBtn.getAttribute('data-debate-url');
+  var storeKey = 'nb:debate-open:' + openBtn.getAttribute('data-debate-qid');
+  var VERDICT_CLASS = { explain: 'badge-mid', accept: 'badge-mastered', reject: 'badge-wrong' };
+  var VERDICT_LABEL = {};
+  try {
+    VERDICT_LABEL = JSON.parse(document.getElementById('debate-verdicts').textContent || '{}');
+  } catch (_) {}
+  var abort = null;
+  var painted = false;
+  var chat = window.nbChatInput
+    ? window.nbChatInput(form, input, sendBtn, function () { if (abort) abort.abort(); })
+    : null;
+
+  function setBusy(on) {
+    if (chat) chat.setBusy(on);
+    else sendBtn.disabled = !!on;
+  }
+
+  function mdInto(el, text) {
+    if (window.marked && window.marked.parse) {
+      try { el.innerHTML = window.marked.parse(text); } catch (_) { el.textContent = text; }
+      if (window.nbMath) window.nbMath.render(el);
+    } else {
+      el.textContent = text;
+    }
+  }
+
+  function makeItem(role) {
+    var item = document.createElement('div');
+    item.className = 'debate-item ' + role;
+    var meta = document.createElement('div');
+    meta.className = 'debate-meta';
+    var who = document.createElement('span');
+    who.className = 'debate-who';
+    who.textContent = role === 'user' ? '我' : 'AI';
+    meta.appendChild(who);
+    item.appendChild(meta);
+    var body = document.createElement('div');
+    body.className = role === 'user' ? 'debate-text' : 'debate-body';
+    item.appendChild(body);
+    log.appendChild(item);
+    log.scrollTop = log.scrollHeight;
+    return { item: item, meta: meta, body: body };
+  }
+
+  function paintHistory() {
+    if (painted) return;
+    painted = true;
+    var rows = [];
+    try {
+      rows = JSON.parse(document.getElementById('debate-history').textContent || '[]');
+    } catch (_) {}
+    rows.forEach(function (row) {
+      var made = makeItem(row.role);
+      if (row.verdict) {
+        var badge = document.createElement('span');
+        badge.className = 'badge ' + (VERDICT_CLASS[row.verdict] || 'badge-mid');
+        badge.textContent = (VERDICT_LABEL[row.verdict] || row.verdict) +
+                            (row.changed ? ' · 已修改评审' : '');
+        made.meta.appendChild(badge);
+      }
+      if (row.role === 'user') made.body.textContent = row.content;
+      else mdInto(made.body, row.content || '');
+    });
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function open() {
+    paintHistory();
+    mask.hidden = false;
+    input.focus();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function close() {
+    if (abort) { abort.abort(); abort = null; }
+    mask.hidden = true;
+  }
+
+  function fail(userItem, aiItem, message) {
+    abort = null;
+    setBusy(false);
+    // 服务端这轮没落库（AI 报错 / 修订内容没通过校验 / 被取消），界面也一起撤掉
+    if (userItem) userItem.remove();
+    if (aiItem) aiItem.remove();
+    var err = document.createElement('div');
+    err.className = 'debate-err';
+    err.textContent = message;
+    log.appendChild(err);
+    log.scrollTop = log.scrollHeight;
+    stat.textContent = '这一轮没有结论，评审没有被修改';
+  }
+
+  function send() {
+    var text = input.value.trim();
+    if (!text || abort) return;
+    input.value = '';
+    if (chat) chat.autosize();
+
+    var user = makeItem('user');
+    user.body.textContent = text;
+    var ai = makeItem('assistant');
+    var bubble = window.nbStreamBubble ? window.nbStreamBubble(ai.body) : null;
+
+    var ctrl = new AbortController();
+    abort = ctrl;
+    setBusy(true);
+    stat.textContent = 'AI 正在判断…';
+
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: text }),
+      signal: ctrl.signal
+    }).then(function (res) {
+      // 校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'delta') {
+          if (bubble) bubble.push(data.t);
+          else ai.body.textContent += data.t;
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'done') {
+          abort = null;
+          setBusy(false);
+          if (bubble) bubble.finish(data.reply || '');
+          else ai.body.textContent = data.reply || '';
+          var badge = document.createElement('span');
+          badge.className = 'badge ' + (VERDICT_CLASS[data.verdict] || 'badge-mid');
+          badge.textContent = (data.verdict_label || data.verdict) +
+                              (data.changed ? ' · 已修改评审' : '');
+          ai.meta.appendChild(badge);
+          log.scrollTop = log.scrollHeight;
+          if (data.changed) {
+            stat.textContent = '评审已按你的质疑修改，页面即将刷新…';
+            try { sessionStorage.setItem(storeKey, '1'); } catch (_) {}
+            setTimeout(function () { location.reload(); }, 1200);
+          } else {
+            stat.textContent = data.verdict === 'reject'
+              ? '质疑不成立，评审没有修改'
+              : '只是解释，评审没有修改';
+          }
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
+        }
+      }
+
+      function pump(chunk) {
+        if (chunk.done) return;
+        buf += decoder.decode(chunk.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      var message = err && err.name === 'AbortError'
+        ? '已取消，这一轮没有保存'
+        : (err && err.message || '网络异常，请重试');
+      fail(user.item, ai.item, message);
+    });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    send();
+  });
+  openBtn.addEventListener('click', open);
+  closeBtn.addEventListener('click', close);
+  mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !mask.hidden) close();
+  });
+
+  // 改过评审会整页刷新：刷新回来自动把弹层再打开，历史记录已在页面里
+  try {
+    if (sessionStorage.getItem(storeKey)) {
+      sessionStorage.removeItem(storeKey);
+      open();
+    }
+  } catch (_) {}
+})();
+</script>
+{% endif %}
 {% endblock %}
