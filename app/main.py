@@ -942,14 +942,20 @@ def similarity_page(request: Request, note: str = "", error: str = ""):
     return page(request, "similarity.html", note=note, error=error, **data)
 
 
+def _checked(value: str) -> str:
+    """复选框 → "1"/"0"。浏览器勾选才提交值，但显式传 "0"/"false" 也算关，
+    不能只判断「有没有值」——字符串 "0" 是真值，会把它当成勾上。"""
+    return "1" if (value or "").strip().lower() in ("1", "on", "true", "yes") else "0"
+
+
 @app.post("/similarity/settings")
 def similarity_settings_save(auto_keyword: str = Form(""), auto_vector: str = Form("")):
     """保存「新建题目时是否直接入索引」的两个开关。"""
     with db() as conn:
         similarity_service.set_setting(
-            conn, similarity_service.SETTING_AUTO_KEYWORD, "1" if auto_keyword else "0")
+            conn, similarity_service.SETTING_AUTO_KEYWORD, _checked(auto_keyword))
         similarity_service.set_setting(
-            conn, similarity_service.SETTING_AUTO_VECTOR, "1" if auto_vector else "0")
+            conn, similarity_service.SETTING_AUTO_VECTOR, _checked(auto_vector))
     return _similar_redirect(note="自动入库策略已保存")
 
 

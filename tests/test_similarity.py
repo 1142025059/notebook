@@ -216,6 +216,18 @@ class VectorIndexTest(_Fixture):
         self.assertEqual(stats["vector_missing"], 4)
 
 
+class SettingsFormTest(unittest.TestCase):
+    def test_checkbox_values(self):
+        """显式传 "0" 必须当成关闭：字符串 "0" 是真值，不能只判断有没有值。"""
+        from app.main import _checked
+
+        self.assertEqual(_checked("1"), "1")
+        self.assertEqual(_checked("on"), "1")
+        self.assertEqual(_checked("0"), "0")
+        self.assertEqual(_checked("false"), "0")
+        self.assertEqual(_checked(""), "0")
+
+
 class EmbedTextsTest(unittest.TestCase):
     def test_orders_by_index(self):
         from app.ai import llm
