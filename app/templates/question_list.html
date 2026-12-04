@@ -39,6 +39,8 @@
     <a class="qitem-title" href="/questions/{{ item.id }}{{ q_suffix }}">{{ item.title|first_line }}</a>
     <div class="qitem-meta">
       {% if not current %}<a class="muted" href="/categories/{{ item.module_id }}">{{ item.category_name }}</a>{% endif %}
+      {# 有来源清单才展示，点进去看同一批导入的题目 #}
+      {% if item.set_name %}<a class="muted" href="/lists/{{ item.set_id }}" title="查看来源清单">来源：{{ item.set_name }}</a>{% endif %}
       <span class="muted">创建 {{ item.created_at[:16] }}</span>
       <span class="muted">更新 {{ item.updated_at[:16] }}</span>
       <div class="qitem-actions">

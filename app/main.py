@@ -896,8 +896,9 @@ def render_question_list(request: Request, category_id: int = 0,
                 return redirect("/")
 
         sql = """
-            SELECT q.*, m.name AS category_name
+            SELECT q.*, m.name AS category_name, s.name AS set_name
             FROM questions q JOIN modules m ON m.id = q.module_id
+            LEFT JOIN question_sets s ON s.id = q.set_id
             WHERE 1 = 1
         """
         args: list = []
