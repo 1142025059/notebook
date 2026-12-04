@@ -17,6 +17,9 @@
     <span>题目 #{{ question.id }}</span>
   </div>
   <div class="crumb-actions">
+    {# 相似题：点了才去后端取 Top5，结果在右侧边栏展示；不点不发请求 #}
+    <button class="btn small" type="button" id="similar-btn"
+            data-url="/questions/{{ question.id }}/similar">相似题</button>
     {# 题目内部也能删：删完回原来的分类 / 清单（back 由进入路径决定） #}
     <form method="post" action="/questions/{{ question.id }}/delete"
           onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
@@ -669,4 +672,105 @@
 })();
 </script>
 {% endif %}
+{% endblock %}
+
+{# 右侧边栏：点「相似题」才展开，内容按需请求；不点就完全不存在（不占宽、不发请求） #}
+{% block rail %}
+<aside class="qrail" id="qrail" hidden>
+  <div class="qrail-head">
+    <strong>相似题目</strong>
+    <button class="icon-btn" type="button" id="qrail-close" title="收起">✕</button>
+  </div>
+  <p class="qrail-sub" id="qrail-sub">同分类 Top 5</p>
+  <div class="qrail-body" id="qrail-body"></div>
+  <div class="qrail-foot" id="qrail-foot"></div>
+</aside>
+<script>
+(function () {
+  var btn = document.getElementById('similar-btn');
+  var rail = document.getElementById('qrail');
+  if (!btn || !rail) return;
+  var body = document.getElementById('qrail-body');
+  var sub = document.getElementById('qrail-sub');
+  var foot = document.getElementById('qrail-foot');
+  var loaded = false;
+  var loading = false;
+
+  function esc(text) {
+    return String(text).replace(/[&<>"]/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+    });
+  }
+
+  function note(text) {
+    body.innerHTML = '<p class="qrail-empty">' + esc(text) + '</p>';
+  }
+
+  function render(data) {
+    if (!data.ok) { note(data.error || '检索失败'); return; }
+    if (!data.items || !data.items.length) {
+      sub.textContent = '同分类 ' + data.candidates + ' 道题';
+      note(data.empty_reason || '没有其他题目可比较');
+      foot.innerHTML = '';
+      return;
+    }
+    sub.textContent = '同分类 ' + data.candidates + ' 道题里的 Top ' + data.items.length;
+    var html = data.items.map(function (item) {
+      var cls = item.label === 'duplicate' ? 'is-dup'
+              : (item.label === 'related' ? 'is-rel' : 'is-weak');
+      var detail = '字面 ' + item.keyword.toFixed(2) +
+        (item.vector === null ? ' · 语义 —' : ' · 语义 ' + item.vector.toFixed(2));
+      return '<a class="qrail-item ' + cls + '" href="/questions/' + item.id + '">' +
+        '<span class="qrail-item-head">' +
+          '<span class="qrail-tag">' + esc(item.label_text) + '</span>' +
+          '<span class="qrail-score">' + item.score.toFixed(2) + '</span>' +
+        '</span>' +
+        '<span class="qrail-title">' + esc(item.title) + '</span>' +
+        '<span class="qrail-detail">' + detail + '</span>' +
+        '</a>';
+    }).join('');
+    if (data.items[0].score < 0.35) {
+      html = '<p class="qrail-hint">没有特别接近的题，下面只是相对最近的几道。</p>' + html;
+    }
+    body.innerHTML = html;
+    var cover = '关键词 ' + data.keyword_covered + '/' + data.candidates +
+      (data.vector_model ? ' · 语义 ' + data.vector_covered + '/' + data.candidates
+                         : ' · 语义未启用');
+    foot.innerHTML = '<span class="muted">' + esc(cover) + '</span>' +
+      '<a href="/similarity">索引维护</a>';
+  }
+
+  function load() {
+    if (loading) return;
+    loading = true;
+    loaded = true;
+    note('检索中…');
+    fetch(btn.getAttribute('data-url') + '?limit=5')
+      .then(function (res) { return res.json(); })
+      .then(render)
+      .catch(function () { note('请求失败，请重试'); })
+      .then(function () { loading = false; });
+  }
+
+  function close() {
+    rail.hidden = true;
+    btn.classList.remove('is-open');
+  }
+
+  btn.addEventListener('click', function () {
+    if (!rail.hidden) { close(); return; }
+    rail.hidden = false;
+    btn.classList.add('is-open');
+    if (!loaded) load();
+  });
+  document.getElementById('qrail-close').addEventListener('click', close);
+
+  // 带 ?similar=1 进来直接把边栏打开：链接分享 / 刷新后保持展开
+  if (/(^|[?&])similar=1(&|$)/.test(location.search)) {
+    rail.hidden = false;
+    btn.classList.add('is-open');
+    load();
+  }
+})();
+</script>
 {% endblock %}

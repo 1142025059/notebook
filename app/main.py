@@ -60,6 +60,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                stream_turn as stream_debate_turn)
 from .api import router as api_router
 from . import gallery as gallery_service
+from . import similarity as similarity_service
 from .db import backup_to, db, init_db, now, ROOT
 from .imports import (BatchError, approve_batch, approve_item, clear_processed_batches,
                       count_pending_batches, delete_batch, delete_item,
@@ -273,6 +274,7 @@ def approval_item_action(item_id: int, action: str = Form(...),
 
     if action not in ("save", "approve", "delete"):
         return _approval_redirect(batch_id, back, error="未知操作")
+    created_ids: list = []
     try:
         with db() as conn:
             if action == "delete":
@@ -286,19 +288,33 @@ def approval_item_action(item_id: int, action: str = Form(...),
             else:
                 result = approve_item(conn, item_id, category_id, title, content)
                 note = "该条目已入库" if result.get("already") else "已入库"
+                if not result.get("already") and result.get("kind") == "question":
+                    created_ids = [result["target_id"]]
     except (BatchError, ValueError) as exc:
         return _approval_redirect(batch_id, back, error=str(exc))
+    if created_ids:
+        similarity_service.on_questions_saved(created_ids)
     return _approval_redirect(batch_id, back, note=note)
 
 
 @app.post("/approvals/{batch_id}/approve-all")
 def approval_approve_all(batch_id: int, back: str = Form("")):
     back = safe_back(back, "/")
+    created_ids: list = []
     try:
         with db() as conn:
             result = approve_batch(conn, batch_id)
+            created_ids = [
+                row["target_id"] for row in conn.execute(
+                    "SELECT target_id FROM import_items WHERE batch_id = ? "
+                    "AND status = 'approved' AND kind = 'question' AND target_id IS NOT NULL",
+                    (batch_id,),
+                )
+            ]
     except (BatchError, ValueError) as exc:
         return _approval_redirect(batch_id, back, error=str(exc))
+    if created_ids:
+        similarity_service.on_questions_saved(created_ids)
     return _approval_redirect(batch_id, back, note=f"已入库 {result['approved']} 条")
 
 
@@ -906,6 +922,60 @@ def ai_prompt_delete(capability: str, prompt_id: int, request: Request):
         request, capability, scheme, saved_note=f"已删除提示词「{row['name']}」")
 
 
+# ---------- 相似题索引：配置与维护 ----------
+
+def _similar_redirect(note: str = "", error: str = "") -> RedirectResponse:
+    params = {}
+    if note:
+        params["note"] = note
+    if error:
+        params["error"] = error
+    query = ("?" + urlencode(params)) if params else ""
+    return redirect("/similarity" + query)
+
+
+@app.get("/similarity")
+def similarity_page(request: Request, note: str = "", error: str = ""):
+    """相似题索引的配置页：覆盖情况 + 增量维护 + 新建题目时的自动入库策略。"""
+    with db() as conn:
+        data = similarity_service.stats(conn)
+    return page(request, "similarity.html", note=note, error=error, **data)
+
+
+@app.post("/similarity/settings")
+def similarity_settings_save(auto_keyword: str = Form(""), auto_vector: str = Form("")):
+    """保存「新建题目时是否直接入索引」的两个开关。"""
+    with db() as conn:
+        similarity_service.set_setting(
+            conn, similarity_service.SETTING_AUTO_KEYWORD, "1" if auto_keyword else "0")
+        similarity_service.set_setting(
+            conn, similarity_service.SETTING_AUTO_VECTOR, "1" if auto_vector else "0")
+    return _similar_redirect(note="自动入库策略已保存")
+
+
+@app.post("/similarity/keywords")
+def similarity_rebuild_keywords():
+    """增量补关键词索引：只处理没入库 / 题干改过的题，纯本地，不花钱。"""
+    with db() as conn:
+        result = similarity_service.rebuild_keywords(conn)
+    return _similar_redirect(
+        note=f"关键词索引已更新 {result['updated']} 题（共 {result['total']} 题）")
+
+
+@app.post("/similarity/vectors")
+def similarity_rebuild_vectors(limit: int = Form(400)):
+    """增量生成语义索引：会调用向量模型，按题计费，只在点按钮时发生。"""
+    with db() as conn:
+        result = similarity_service.index_vectors(conn, limit=max(1, min(limit, 2000)))
+    if result.get("error"):
+        return _similar_redirect(error=result["error"])
+    if not result.get("updated"):
+        return _similar_redirect(note=f"语义索引已经是最新的（模型 {result.get('model', '')}）")
+    tail = f"，还有 {result['pending'] - result['updated']} 题待处理" if result["pending"] > result["updated"] else ""
+    return _similar_redirect(
+        note=f"语义索引已更新 {result['updated']} 题，模型 {result.get('model', '')}{tail}")
+
+
 # ---------- 题目列表：总览 / 单个分类 ----------
 
 def render_question_list(request: Request, category_id: int = 0,
@@ -1305,6 +1375,9 @@ async def question_create(request: Request):
         # 填了清单标题：这一批题目都挂到该清单下，同名清单复用同一行
         created, _set_id = bulk_create_questions(conn, rows, set_title)
 
+    # 事务提交后再维护相似索引：按配置开关决定要不要入关键词库 / 语义库
+    similarity_service.on_questions_saved([qid for qid, _ in created])
+
     category_ids = {cid for _, cid in created}
     target = f"/categories/{category_ids.pop()}" if len(category_ids) == 1 else "/overview"
     return redirect(target)
@@ -1442,6 +1515,8 @@ def question_update(question_id: int, category_id: int = Form(...), title: str =
             "UPDATE questions SET module_id = ?, title = ?, status = ?, updated_at = ? WHERE id = ?",
             (category_id, title, status, now(), question_id),
         )
+    # 题干或分类改过，原来的索引就不能用了：按开关重算这一题
+    similarity_service.on_questions_saved([question_id])
     return redirect(safe_back(detail, f"/questions/{question_id}"))
 
 
@@ -1580,6 +1655,19 @@ def question_detail(request: Request, question_id: int):
                 edit_answer=edit == "answer", edit_review=edit == "review",
                 ai_error=request.query_params.get("ai_error", ""),
                 ai_done=request.query_params.get("ai_done", ""))
+
+
+@app.get("/questions/{question_id}/similar")
+def question_similar(question_id: int, limit: int = 5):
+    """同分类内最像的几道题。
+
+    只在点「相似题」按钮时请求：打开详情页不预热、不自动算，页面上也没有
+    任何会顺带触发它的路径。检索本身不调模型，语义那一路读的是已经存好的
+    向量；没建语义索引就只用关键词。
+    """
+    with db() as conn:
+        return similarity_service.search(
+            conn, question_id, limit=max(1, min(int(limit or 5), 10)))
 
 
 @app.post("/questions/{question_id}/answer")
@@ -2563,16 +2651,19 @@ def resume_add_bank(resume_id: int, category_id: int = Form(...), rq: int = Form
         # 填了清单标题：这批题目挂到该清单下，同名清单复用同一行
         set_id = ensure_question_set(conn, set_title)
         ts = now()
+        created_ids = []
         for row in rows:
             cur = conn.execute(
                 "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (category_id, set_id, row["title"], ts, ts),
             )
+            created_ids.append(cur.lastrowid)
             conn.execute(
                 "UPDATE resume_questions SET question_id = ?, updated_at = ? WHERE id = ?",
                 (cur.lastrowid, ts, row["id"]),
             )
+    similarity_service.on_questions_saved(created_ids)
     return redirect(f"/resumes/{resume_id}")
 
 
@@ -3029,16 +3120,19 @@ def qa_add_bank(session_id: int, category_id: int = Form(...), rq: int = Form(0)
         # 填了清单标题：这批题目挂到该清单下，同名清单复用同一行
         set_id = ensure_question_set(conn, set_title)
         ts = now()
+        created_ids = []
         for row in rows:
             cur = conn.execute(
                 "INSERT INTO questions (module_id, set_id, title, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?)",
                 (category_id, set_id, row["title"], ts, ts),
             )
+            created_ids.append(cur.lastrowid)
             conn.execute(
                 "UPDATE qa_questions SET question_id = ?, updated_at = ? WHERE id = ?",
                 (cur.lastrowid, ts, row["id"]),
             )
+    similarity_service.on_questions_saved(created_ids)
     return redirect(f"/qa/{session_id}")
 
 

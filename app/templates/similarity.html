@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+
+{% block title %}相似题检索 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/ai-config">AI 配置</a>
+  <span>/</span>
+  <span>相似题检索</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>相似题检索</h1>
+    <p class="muted">
+      题目详情页点「相似题」时，在这个分类里找最像的 5 道题。两套索引互相独立：
+      关键词索引纯本地计算、随时可重建；语义索引要调向量模型，按题计费。
+    </p>
+  </div>
+  <a class="btn" href="/ai-config">返回</a>
+</div>
+
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+
+<section class="card">
+  <h2 class="section-title">索引覆盖</h2>
+  {% set kw_pct = (keyword_done / total * 100) if total else 0 %}
+  {% set vec_pct = (vector_done / total * 100) if total else 0 %}
+
+  <div class="sim-stats">
+    <div class="sim-stat">
+      <div class="sim-num">{{ total }}</div>
+      <div class="sim-label">题库总题数</div>
+      <div class="sim-note">所有分类合计，检索只在同一分类内进行</div>
+    </div>
+
+    <div class="sim-stat">
+      <div class="sim-num">{{ keyword_done }}<span class="sim-slash">/ {{ total }}</span></div>
+      <div class="sim-label">已建关键词索引</div>
+      <div class="sim-bar"><i style="width: {{ '%.1f'|format(kw_pct) }}%"></i></div>
+      <div class="sim-note">
+        {% if keyword_missing %}还有 {{ keyword_missing }} 题没入库或题干已改动{% else %}全部已入库{% endif %}
+      </div>
+      <form method="post" action="/similarity/keywords">
+        <button class="btn small" type="submit">增量维护关键词索引</button>
+      </form>
+      <div class="sim-when">{% if keyword_run.at %}上次维护 {{ keyword_run.at }}，更新 {{ keyword_run.count }} 题{% else %}还没维护过{% endif %}</div>
+    </div>
+
+    <div class="sim-stat">
+      <div class="sim-num">{{ vector_done }}<span class="sim-slash">/ {{ total }}</span></div>
+      <div class="sim-label">已建语义索引</div>
+      <div class="sim-bar"><i style="width: {{ '%.1f'|format(vec_pct) }}%"></i></div>
+      <div class="sim-note">
+        {% if not model %}
+        未配置向量模型，语义召回不生效
+        {% elif vector_missing %}
+        还有 {{ vector_missing }} 题没有当前模型的向量
+        {% else %}
+        全部已入库（{{ model }}）
+        {% endif %}
+      </div>
+      <form method="post" action="/similarity/vectors">
+        <button class="btn small" type="submit" {% if not model %}disabled{% endif %}>增量生成语义索引</button>
+      </form>
+      <div class="sim-when">{% if vector_run.at %}上次维护 {{ vector_run.at }}，更新 {{ vector_run.count }} 题{% else %}还没维护过{% endif %}</div>
+    </div>
+  </div>
+
+  <p class="src-note">
+    关键词索引没覆盖到的题不会被漏掉——检索时会现场分词补算，只是慢一点点（毫秒级）。
+    语义索引没法现场补，因为它必须先调模型，所以没建向量的题在语义这一路直接缺席。
+    题干改动、或换了向量模型之后，对应的题会自动显示成待维护。
+  </p>
+</section>
+
+<section class="card">
+  <h2 class="section-title">语义召回使用的向量模型</h2>
+  <div class="sim-model">
+    {% if model %}
+    <span class="badge badge-mastered">已配置</span>
+    <span class="sim-model-name">{{ model }}</span>
+    <span class="muted">{{ provider }}</span>
+    {% else %}
+    <span class="badge badge-mid">未配置</span>
+    <span class="muted">不配置也能用，只是只有关键词召回，换个说法问的题就找不到了。</span>
+    {% endif %}
+  </div>
+  <div class="form-actions">
+    <span class="muted">向量维度由模型决定；换了模型，旧向量全部作废，需要重新生成。</span>
+    <div class="btn-group">
+      <a class="btn small" href="/ai-config/similarity_vector">{{ '更换模型' if model else '去配置向量模型' }}</a>
+    </div>
+  </div>
+</section>
+
+<section class="card">
+  <h2 class="section-title">新建题目时自动入库</h2>
+  <p class="muted">
+    开着的话，新建 / 审批入库 / 草稿加入题库时立刻把新题写进对应索引，不用回来点维护。
+    语义这一路每次都真的会调一次模型，按题计费，所以默认关闭。
+  </p>
+  <form class="sim-switches" method="post" action="/similarity/settings">
+    <label class="sim-switch">
+      <input type="checkbox" name="auto_keyword" value="1" {% if auto_keyword %}checked{% endif %}>
+      <span>
+        <strong>新建题目时直接写进关键词索引</strong>
+        <em>纯本地分词，不花钱，几毫秒</em>
+      </span>
+    </label>
+    <label class="sim-switch">
+      <input type="checkbox" name="auto_vector" value="1" {% if auto_vector %}checked{% endif %}>
+      <span>
+        <strong>新建题目时直接生成向量</strong>
+        <em>每道新题调一次向量模型；模型没配好时自动跳过</em>
+      </span>
+    </label>
+    <div class="form-actions">
+      <span class="muted">关掉之后也不影响已经建好的索引，只影响「新建题目」这一步。</span>
+      <button class="btn primary small" type="submit">保存策略</button>
+    </div>
+  </form>
+</section>
+{% endblock %}

@@ -215,6 +215,7 @@
 {% endif %}
 
 {# 提示词：按角色分组，每个角色一份激活；默认折叠，激活项高亮 #}
+{% if cap.get('prompts', True) %}
 <details class="card aicap">
   <summary>
     <span class="aicap-sum-name">提示词</span>
@@ -292,6 +293,7 @@
     {% endfor %}
   </div>
 </details>
+{% endif %}
 
 <template id="cfg-row-tpl">{{ cfg_row(none, providers) }}</template>
 

@@ -450,6 +450,51 @@ def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
     )
 
 
+def embed_texts(texts: list[str], cfgs: list[tuple[str, str, str]],
+                timeout: int = 120) -> list[list[float]]:
+    """调 /embeddings 生成向量，按配置顺序降级，返回与 texts 等长的向量列表。
+
+    与对话接口的差别：没有 messages，body 是 {"model", "input": [...]}；返回体
+    的 data 按 index 排（部分网关不给 index，就按返回顺序）。这里不发任何扩展
+    参数——embeddings 端点不认 enable_thinking，带上只会吃 400。
+    """
+    if not texts:
+        return []
+    if not cfgs:
+        raise AIError("未提供向量模型配置，请先在「AI 配置」页完成该能力的配置")
+    last_err: AIError | None = None
+    for base, key, model in cfgs:
+        body = {"model": model, "input": list(texts)}
+        try:
+            reply = _request_with_extras(base, key, "/embeddings", body, [{}], timeout)
+        except AIError as exc:
+            last_err = exc
+            continue
+        data = reply.get("data")
+        if not isinstance(data, list) or len(data) != len(texts):
+            last_err = AIError(
+                f"向量接口返回了 {len(data) if isinstance(data, list) else 0} 条结果，"
+                f"期望 {len(texts)} 条（该模型可能不是 embedding 模型）"
+            )
+            continue
+        ordered = sorted(
+            enumerate(data),
+            key=lambda pair: pair[1].get("index", pair[0]) if isinstance(pair[1], dict) else pair[0],
+        )
+        vectors: list[list[float]] = []
+        for _, item in ordered:
+            vec = item.get("embedding") if isinstance(item, dict) else None
+            if not isinstance(vec, list) or not vec:
+                vectors = []
+                break
+            vectors.append([float(x) for x in vec])
+        if len(vectors) != len(texts) or len({len(v) for v in vectors}) != 1:
+            last_err = AIError("向量接口返回的数据格式不符合预期")
+            continue
+        return vectors
+    raise _all_failed(len(cfgs), last_err)
+
+
 def chat_vision(system: str, user: str, image_urls: list[str],
                 cfgs: list[tuple[str, str, str]] | None, timeout: int = 180) -> str:
     """单轮视觉对话：按配置顺序尝试，user 消息为「文本 + 图片」的多模态数组。

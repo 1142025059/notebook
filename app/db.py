@@ -401,6 +401,36 @@ CREATE TABLE IF NOT EXISTS question_views (
     viewed_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_question_views_time ON question_views(viewed_at DESC);
+
+-- 相似题检索：关键词索引。一题一行，tokens 是分词结果（空格分隔，可重复）。
+-- 纯本地计算，随时可重建；只作缓存用——缺失或题干改动时检索会现场补算。
+CREATE TABLE IF NOT EXISTS question_keyword_index (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    module_id   INTEGER NOT NULL,
+    title_hash  TEXT NOT NULL,
+    tokens      TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qkw_module ON question_keyword_index(module_id);
+
+-- 相似题检索：语义索引。向量按 float32 存 BLOB（同一模型、同一维度才可比）。
+-- model 变了或题干改了就视为过期，需要重新生成。
+CREATE TABLE IF NOT EXISTS question_vector_index (
+    question_id INTEGER PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    module_id   INTEGER NOT NULL,
+    title_hash  TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    dim         INTEGER NOT NULL,
+    vec         BLOB NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_qvec_module ON question_vector_index(module_id, model);
+
+-- 通用键值设置：目前存相似题索引的自动维护开关和上次维护记录
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
 
 
