@@ -109,7 +109,10 @@
         body: JSON.stringify({ text: text })
       })
         .then(function (res) { return res.json(); })
-        .then(function (data) { body.innerHTML = data.html; })
+        .then(function (data) {
+          body.innerHTML = data.html;
+          if (window.nbMath) window.nbMath.render(body);   // 预览里的 $...$ 公式
+        })
         .catch(function () { /* 本地服务不可达时保留上一次预览 */ });
     }
 
@@ -632,16 +635,25 @@
   };
 })();
 
-// ---------- 流式回答气泡：增量文本 → 节流渲染 Markdown ----------
-// 上游 SSE 的增量又小又密（几十毫秒一段），两种极端都不行：逐段发预览请求会
-// 打爆接口，逐段纯文本上屏则是在刷 Markdown 源码（**、|、### 一路乱跳）。
-// 这里统一成一条绘制路径：
-//   · 渲染输入永远是「当前收到的全部文本」，天然追平、不会倒流；
-//   · 按 120ms 节流，且同一时刻只有一个预览请求在飞，杜绝并发响应乱序覆盖；
-//   · 流结束时用服务端给的权威全文再画一次收尾，中间态一律不写纯文本。
+// ---------- 流式回答气泡：增量文本 → 前端本地渲染 Markdown ----------
+// 上游 SSE 的增量又小又密（几十毫秒一段）。早期实现是每帧把全文 POST 到
+// /markdown/preview 换 HTML，渲染因此变成一次网络往返：只要某个请求慢下来，
+// 「同一时刻只允许一个」的闸门就会把后面所有帧堵死，屏幕上停在旧内容，直到
+// 流结束才一次性补画——用户看到的就是「憋一会儿然后整段蹦出来」。
+//
+// 现在按业界做法在前端本地渲染：
+//   · marked 在浏览器里转 HTML，不再有每帧的网络往返，也不会被连接数卡住；
+//   · 按空行切块，已完成的块渲染一次就固定，只有尾块随增长重渲染，成本与
+//     回答长度基本无关（旧的全文重排是 O(n)，越长越慢）；
+//   · 代码围栏内的空行不参与切块，避免半截 ``` 把后面的结构吞掉；
+//   · 流结束时再用服务端 /markdown/preview 覆盖一次，保证与历史消息、题目
+//     详情页的渲染结果完全一致（过程用快的，收尾用准的）；
+//   · marked 没加载成功时退回服务端逐帧渲染，并给预览请求加超时兜底。
 window.nbStreamBubble = function (log) {
   var INTERVAL = 120;
-  var MIN_GROWTH = 6;        // 增量太小时先攒着，少发几次预览请求
+  var MIN_GROWTH = 6;        // 服务端路径：增量太小时先攒着，少发几次请求
+  var LOCAL_DELAY = 16;      // 本地路径：按帧节流，渲染成本可忽略
+  var PREVIEW_TIMEOUT = 3000;
 
   var div = document.createElement('div');
   div.className = 'chat-msg assistant md-bubble streaming';
@@ -654,6 +666,7 @@ window.nbStreamBubble = function (log) {
   var timer = null;
   var finished = false;
   var caret = null;
+  var canRenderLocally = !!(window.marked && window.marked.parse);
 
   // 只有用户本来就在底部时才跟随新内容；往上翻看历史时不打断他
   function atBottom(stick) {
@@ -676,7 +689,77 @@ window.nbStreamBubble = function (log) {
     }
   }
 
-  function paint() {
+  // ---- 本地渲染（marked）：按块增量，只重排尾块 ----
+  var committed = 0;         // 已定稿的块数
+  var tailEl = null;         // 尾块容器（内容还在增长）
+  var tailSrc = null;        // 尾块上次渲染的源文本
+
+  function mdHtml(src) {
+    try { return window.marked.parse(src); } catch (_) { return ''; }
+  }
+
+  // 按空行切块；代码围栏（``` / ~~~）内部的空行不算分界
+  function splitBlocks(src) {
+    var blocks = [];
+    var buf = [];
+    var inFence = false;
+    var lines = src.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+      if (!inFence && line.trim() === '' && buf.length) {
+        blocks.push(buf.join('\n'));
+        buf = [];
+        continue;
+      }
+      buf.push(line);
+    }
+    if (buf.length) blocks.push(buf.join('\n'));
+    return blocks;
+  }
+
+  function paintLocal() {
+    timer = null;
+    if (!text) return;
+    var stick = nearBottom();
+    var blocks = splitBlocks(text);
+    if (!blocks.length) return;
+
+    if (blocks.length - 1 < committed) {   // 结构回退（极少见）：整体重建
+      div.innerHTML = '';
+      committed = 0;
+      tailEl = null;
+      tailSrc = null;
+    }
+    // 除最后一块外全部定稿；上一轮的尾块直接转正，避免重复节点
+    while (committed < blocks.length - 1) {
+      var el = tailEl;
+      if (!el) {
+        el = document.createElement('div');
+        div.appendChild(el);
+      }
+      el.className = 'md-block';
+      el.innerHTML = mdHtml(blocks[committed]);
+      tailEl = null;
+      committed += 1;
+    }
+    if (!tailEl) {
+      tailEl = document.createElement('div');
+      tailEl.className = 'md-block md-tail';
+      div.appendChild(tailEl);
+    }
+    var src = blocks[blocks.length - 1];
+    if (src !== tailSrc) {
+      tailEl.innerHTML = mdHtml(src);
+      tailSrc = src;
+    }
+    rendered = text;
+    showCaret(!finished);
+    atBottom(stick);
+  }
+
+  // ---- 服务端渲染（marked 不可用时的退路）：每帧一次请求，带超时 ----
+  function paintServer() {
     timer = null;
     if (inflight || !text || text === rendered) return;
     // 未收尾时攒够一点再画，避免每个 token 都走一趟预览接口
@@ -687,22 +770,28 @@ window.nbStreamBubble = function (log) {
     inflight = true;
     var body = text;
     var stick = nearBottom();
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var killer = ctrl ? setTimeout(function () { ctrl.abort(); }, PREVIEW_TIMEOUT) : null;
     fetch('/markdown/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: body })
+      body: JSON.stringify({ text: body }),
+      signal: ctrl ? ctrl.signal : undefined
     }).then(function (res) { return res.json(); }).then(function (data) {
+      if (killer) clearTimeout(killer);
       inflight = false;
       if (typeof data.html === 'string') div.innerHTML = data.html;
       else div.textContent = body;
+      if (window.nbMath) window.nbMath.render(div);   // 服务端渲染的 $...$ 公式
       rendered = body;                   // 无论成功与否都推进，避免原地重试
       showCaret(!finished);
       atBottom(stick);
       if (text !== rendered) {
-        if (finished) paint(); else schedule();
+        if (finished) paintServer(); else schedule();
       }
     }).catch(function () {
-      inflight = false;
+      if (killer) clearTimeout(killer);
+      inflight = false;                  // 超时也放行下一帧，不再无限期堵着
       if (rendered === null) {           // 预览接口不可用：退化成纯文本，别留空气泡
         div.textContent = text;
         rendered = text;
@@ -713,9 +802,35 @@ window.nbStreamBubble = function (log) {
     });
   }
 
+  // 收尾：用服务端渲染覆盖一次，保证与历史消息、详情页完全一致
+  function paintFinal() {
+    if (inflight) return;
+    var body = text;
+    var stick = nearBottom();
+    inflight = true;
+    fetch('/markdown/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: body })
+    }).then(function (res) { return res.json(); }).then(function (data) {
+      inflight = false;
+      if (typeof data.html === 'string') {
+        div.innerHTML = data.html;       // 服务端权威渲染
+        committed = 0;
+        tailEl = null;
+        tailSrc = null;
+        // 流式过程中按块渲染的是 Markdown 原文，公式要等收尾这一趟才排版
+        if (window.nbMath) window.nbMath.render(div);
+      }
+      rendered = body;
+      atBottom(stick);
+    }).catch(function () { inflight = false; });
+  }
+
   function schedule() {
     if (timer) return;
-    timer = setTimeout(paint, INTERVAL);
+    timer = setTimeout(canRenderLocally ? paintLocal : paintServer,
+                       canRenderLocally ? LOCAL_DELAY : INTERVAL);
   }
 
   return {
@@ -724,8 +839,11 @@ window.nbStreamBubble = function (log) {
     push: function (delta) {
       if (finished || !delta) return;
       text += delta;
-      if (rendered === null) paint();    // 首段立刻出字，别让气泡空白
-      else schedule();
+      if (rendered === null) {           // 首段立刻出字，别让气泡空白
+        if (canRenderLocally) paintLocal(); else paintServer();
+      } else {
+        schedule();
+      }
     },
     finish: function (full) {
       finished = true;
@@ -733,7 +851,13 @@ window.nbStreamBubble = function (log) {
       if (timer) { clearTimeout(timer); timer = null; }
       div.classList.remove('streaming');
       showCaret(false);
-      paint();                           // 在飞请求会在回来时看到 finished 再补画一次
+      if (canRenderLocally) {
+        paintLocal();                    // 先把最后一帧补上
+        showCaret(false);
+        paintFinal();                    // 再用服务端渲染收尾，样式与历史消息对齐
+      } else {
+        paintServer();                   // 在飞请求会在回来时看到 finished 再补画一次
+      }
     }
   };
 };

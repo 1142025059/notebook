@@ -6,6 +6,7 @@
   <title>{% block title %}Notebook{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css?v={{ static_v('app.css') }}">
   <link rel="stylesheet" href="/static/pygments.css?v={{ static_v('pygments.css') }}">
+  <link rel="stylesheet" href="/static/katex/katex.min.css?v={{ static_v('katex/katex.min.css') }}">
 </head>
 <body>
 <div class="shell">
@@ -29,6 +30,10 @@
     {% block content %}{% endblock %}
   </main>
 </div>
+<script src="/static/marked.min.js?v={{ static_v('marked.min.js') }}" defer></script>
+<script src="/static/katex/katex.min.js?v={{ static_v('katex/katex.min.js') }}" defer></script>
+<script src="/static/katex/auto-render.min.js?v={{ static_v('katex/auto-render.min.js') }}" defer></script>
+<script src="/static/math.js?v={{ static_v('math.js') }}" defer></script>
 <script src="/static/app.js?v={{ static_v('app.js') }}" defer></script>
 <script src="/static/gallery.js?v={{ static_v('gallery.js') }}" defer></script>
 </body>
