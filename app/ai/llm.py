@@ -47,6 +47,25 @@ _STREAM_EXTRAS: list[dict] = [
     {},
 ]
 
+# 开了思考模式的能力（知识问答 / 知识问答 Agent）走这套候选：显式打开思考。
+# 服务端不认 enable_thinking 就退回不带该参数（思考与否由模型自身默认决定），
+# 而不是像上面那样反过来把它关掉。
+_STREAM_THINKING_EXTRAS: list[dict] = [
+    {"enable_thinking": True, "stream_options": {"include_usage": True}},
+    {"enable_thinking": True},
+    {"stream_options": {"include_usage": True}},
+    {},
+]
+
+
+class ReasoningDelta(str):
+    """思考过程的增量文本。
+
+    做成 str 子类是为了不破坏现有调用方：把流当纯文本拼接的代码（拆题、评审、
+    出题）拿到它也只是多了一段字符串——这些能力都没开思考，实际不会出现。
+    需要把思考单独展示的调用方（知识问答 / Agent）用 isinstance 判断后分流。
+    """
+
 
 # ---------- 结构化输出（JSON Schema）----------
 #
@@ -83,6 +102,16 @@ def response_format(schema: dict) -> dict:
             "schema": schema,
         },
     }
+
+
+def _reasoning_of(delta: dict) -> str:
+    """从流式 delta 里取思考段：DashScope / vLLM 用 reasoning_content，
+    部分网关（OpenRouter、SiliconFlow）用 reasoning。"""
+    for key in ("reasoning_content", "reasoning"):
+        text = delta.get(key)
+        if isinstance(text, str) and text:
+            return text
+    return ""
 
 
 def _with_schema(extras: list[dict], schema: dict | None) -> list[dict]:
@@ -483,8 +512,12 @@ def _connect_stream(base: str, key: str, headers: dict, payload: bytes, timeout:
 def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                          timeout: int = 120, temperature: float = 0.2,
                          usage_out: dict | None = None, used_out: dict | None = None,
-                         schema: dict | None = None, max_tokens: int = 0):
+                         schema: dict | None = None, max_tokens: int = 0,
+                         thinking: bool = False):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
+
+    thinking=True 时请求带 enable_thinking，模型的思考段（reasoning_content）
+    以 ReasoningDelta 的形式插在正文增量之间 yield，调用方可以单独展示。
 
     按 cfgs 顺序尝试：建连失败、或连上后还没吐出任何增量就断开时自动换下一条；
     一旦已经 yield 过增量就不再切换（否则界面会出现重复 / 半截内容）。调用方
@@ -530,7 +563,7 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
 
         resp = None
         candidates = _with_schema(
-            _STREAM_EXTRAS,
+            _STREAM_THINKING_EXTRAS if thinking else _STREAM_EXTRAS,
             schema if schema and _structured_supported(base, model) else None,
         )
         bad_params: set[str] = set()   # 该配置下服务端已明确拒绝的扩展参数
@@ -589,10 +622,17 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                     if usage_out is not None and isinstance(usage, dict) and usage:
                         usage_out.clear()
                         usage_out.update(usage)
-                    delta = (chunk.get("choices") or [{}])[0].get("delta", {}).get("content")
-                    if isinstance(delta, str) and delta:
+                    delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                    reasoning = _reasoning_of(delta)
+                    if reasoning:
+                        # 思考段也算「已经开始输出」：不再换下一条配置，避免
+                        # 界面上出现两段互不相干的思考
                         yielded = True
-                        yield delta
+                        yield ReasoningDelta(reasoning)
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        yielded = True
+                        yield text
         except AIError as exc:
             if yielded:
                 raise
@@ -610,14 +650,18 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
 
 def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                       tools: list[dict], timeout: int = 180, temperature: float = 0.2,
-                      usage_out: dict | None = None, used_out: dict | None = None):
+                      usage_out: dict | None = None, used_out: dict | None = None,
+                      thinking: bool = False):
     """带工具定义的流式对话（OpenAI function calling）：yield 文本增量。
 
     `tools` 允许为空：Agent 在工具轮数用尽后会带空工具再要一次回答，这时请求
     里不带 tools / tool_choice，行为等同普通流式对话。
 
+    thinking=True 时请求带 enable_thinking；思考段以 ReasoningDelta 的形式插在
+    正文增量之间 yield，返回值里也带一份完整的 reasoning。
+
     生成器结束时 return 一个 dict：
-    {"content": 本轮完整文本, "tool_calls": [{"id","name","arguments"}], "usage": {...}}
+    {"content", "tool_calls", "usage", "reasoning"}
 
     与 chat_messages_stream 的差别只有两处：请求体带 tools / tool_choice，
     以及要按 index 累加流式到达的 tool_calls 分片（arguments 是逐段拼出来的，
@@ -654,7 +698,7 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
 
         resp = None
         bad_params: set[str] = set()
-        for extra in _STREAM_EXTRAS:
+        for extra in (_STREAM_THINKING_EXTRAS if thinking else _STREAM_EXTRAS):
             if bad_params.intersection(extra):
                 continue
             try:
@@ -686,6 +730,7 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
             used_out.update({"base_url": base, "model": model})
 
         content: list[str] = []
+        reasoning_parts: list[str] = []
         calls: dict[int, dict] = {}
         yielded = False
         usage: dict = {}
@@ -707,6 +752,11 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
                     if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
                         usage.update(chunk["usage"])
                     delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+                    reasoning = _reasoning_of(delta)
+                    if reasoning:
+                        yielded = True
+                        reasoning_parts.append(reasoning)
+                        yield ReasoningDelta(reasoning)
                     text = delta.get("content")
                     if isinstance(text, str) and text:
                         yielded = True
@@ -739,7 +789,8 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
             usage_out.clear()
             usage_out.update(usage)
         ordered = [calls[i] for i in sorted(calls)]
-        return {"content": "".join(content), "tool_calls": ordered, "usage": usage}
+        return {"content": "".join(content), "tool_calls": ordered, "usage": usage,
+                "reasoning": "".join(reasoning_parts)}
     raise _all_failed(len(cfgs), last_err)
 
 

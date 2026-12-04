@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from urllib.parse import urlsplit
 
 from ..db import db, now
-from .llm import (AIError, chat, chat_messages, chat_messages_stream,
+from .llm import (AIError, ReasoningDelta, chat, chat_messages, chat_messages_stream,
                   extract_json_object, get_active_scheme, load_active_prompt,
                   resolve_configs)
 
@@ -451,12 +451,16 @@ def evaluate_answer(reference: Reference, question_title: str, answer_content: s
 def stream_evaluation(reference: Reference, question_title: str, answer_content: str,
                       module_name: str = "", cfgs=None, used_out: dict | None = None):
     """第二次调用（流式）：逐段外发模型输出的判定 JSON 文本。"""
-    yield from chat_messages_stream(
+    for delta in chat_messages_stream(
         _evaluation_messages(load_evaluate_prompt(), reference, question_title,
                              answer_content, module_name),
         cfgs=cfgs,
         used_out=used_out,
-    )
+    ):
+        # 评审不开思考；网关仍回思考段时不能混进判定 JSON
+        if isinstance(delta, ReasoningDelta):
+            continue
+        yield delta
 
 
 def build_result(reference: Reference, evaluation: Evaluation) -> ReviewResult:

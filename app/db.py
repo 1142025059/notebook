@@ -233,6 +233,8 @@ CREATE TABLE IF NOT EXISTS ai_capability_settings (
     active_scheme TEXT NOT NULL DEFAULT 'default',
     tools         TEXT NOT NULL DEFAULT '',
     max_steps     INTEGER NOT NULL DEFAULT 0,
+    -- 思考模式：1 = 请求里带 enable_thinking=true，并把 reasoning_content 记下来展示
+    thinking      INTEGER NOT NULL DEFAULT 0,
     updated_at    TEXT NOT NULL
 );
 
@@ -312,6 +314,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     session_id INTEGER NOT NULL REFERENCES qa_sessions(id) ON DELETE CASCADE,
     role       TEXT NOT NULL CHECK (role IN ('assistant', 'user')),
     content    TEXT NOT NULL,
+    -- 思考模式下模型返回的 reasoning_content（思考过程），只用于展示，不回放给模型
+    reasoning  TEXT NOT NULL DEFAULT '',
     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
@@ -351,6 +355,8 @@ CREATE TABLE IF NOT EXISTS agent_messages (
     session_id INTEGER NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
     role       TEXT NOT NULL CHECK (role IN ('assistant', 'user', 'tool')),
     content    TEXT NOT NULL DEFAULT '',
+    -- 本轮思考过程（reasoning_content 拼接），只用于展示，重放历史时不下发
+    reasoning  TEXT NOT NULL DEFAULT '',
     tool_calls TEXT NOT NULL DEFAULT '',
     tool_call_id TEXT NOT NULL DEFAULT '',
     step_count        INTEGER NOT NULL DEFAULT 0,
@@ -462,6 +468,26 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_agent_scope_to_kb(conn)
     _migrate_agent_transcript(conn)
     _migrate_capability_tools(conn)
+    _migrate_thinking(conn)
+
+
+def _migrate_thinking(conn: sqlite3.Connection) -> None:
+    """思考模式：能力设置加开关，两类聊天消息各加一列存思考过程。
+
+    老库补齐空列即可：thinking=0（关闭）保持原有行为，reasoning 为空
+    时页面不渲染思考块，历史消息不受影响。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_capability_settings)")}
+    if cols and "thinking" not in cols:
+        conn.execute(
+            "ALTER TABLE ai_capability_settings ADD COLUMN thinking INTEGER NOT NULL DEFAULT 0"
+        )
+    for table in ("qa_chat_messages", "agent_messages"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if cols and "reasoning" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"
+            )
 
 
 def _migrate_capability_tools(conn: sqlite3.Connection) -> None:

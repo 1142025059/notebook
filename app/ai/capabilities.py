@@ -73,6 +73,8 @@ CAPABILITIES = [
         "name": "知识问答",
         "kind": "LLM 调用",
         "desc": "用户提问、AI 解答的多轮聊天；问出的问题自动整理为草稿，可加入题库。",
+        # 支持在「AI 配置」页开关思考模式（请求带 enable_thinking，思考过程记下来展示）
+        "thinking": True,
     },
     {
         "key": "knowledge_agent",
@@ -83,6 +85,7 @@ CAPABILITIES = [
                 "每次工具调用都能回看。",
         # 支持在「AI 配置」页勾选这个智能体可用的工具（读 / 写分组）
         "tools": True,
+        "thinking": True,
     },
     {
         "key": "resume_ask",
@@ -114,6 +117,12 @@ def supports_tools(key: str) -> bool:
     """该能力是否支持在配置页勾选可用工具（智能体类）。"""
     cap = get_capability(key)
     return bool(cap and cap.get("tools"))
+
+
+def supports_thinking(key: str) -> bool:
+    """该能力是否支持在配置页开关思考模式。"""
+    cap = get_capability(key)
+    return bool(cap and cap.get("thinking"))
 
 
 def get_schemes(key: str) -> list[dict]:

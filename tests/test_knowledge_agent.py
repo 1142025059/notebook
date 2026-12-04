@@ -10,7 +10,8 @@ from app.ai.knowledge_agent import AgentError
 
 def fake_turns(turns, captured):
     """按预设轮次伪造 chat_tools_stream：每轮返回 (文本增量, tool_calls)。"""
-    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
         captured.append({
             "messages": [dict(m) for m in messages],
             "tools": list(tools),
@@ -214,7 +215,8 @@ class KnowledgeAgentTest(unittest.TestCase):
         self.assertIn("找不到来源", result["steps"][0]["result"])
 
     def test_force_final_answer_after_max_steps(self):
-        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
             captured.append({"messages": [dict(m) for m in messages], "tools": list(tools)})
             n = len(captured)
             call_now = {"id": f"c{n}", "name": "grep",
@@ -250,7 +252,8 @@ class KnowledgeAgentTest(unittest.TestCase):
         """轮数上限来自配置：给 2 就只跑 2 轮，然后强制收尾作答。"""
         captured = []
 
-        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
             captured.append({"tools": list(tools),
                              "last": messages[-1].get("content", "")})
             n = len(captured)
@@ -286,7 +289,8 @@ class KnowledgeAgentTest(unittest.TestCase):
         """配置超出上限时按上限跑，不能被一条配置喂进无限循环。"""
         calls = {"n": 0}
 
-        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+        def endless(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
             calls["n"] += 1
             n = calls["n"]
 

@@ -248,19 +248,21 @@ def brief_args_json(tool: str, raw: str) -> str:
 
 def run(sources: list, history: list[dict], question: str, cfgs,
         budget_tokens: int = 0, tool_names: list[str] | None = None,
-        max_steps: int | None = None):
+        max_steps: int | None = None, thinking: bool = False):
     """跑一轮 Agent。
 
     tool_names 是本次启用的工具（None = 全部）；只把启用的工具发给模型，
     没勾选的工具既不出现在请求里，也不会出现在系统提示词的检索方法里。
     max_steps 是工具轮数上限（None / 0 = 用默认 MAX_STEPS，硬上限 20）。
+    thinking=True 时请求带 enable_thinking，思考段实时外发并随结果返回。
 
     生成器 yield 事件（供 SSE 转发）：
       ("text", 文本增量)                      回答正文，流式
+      ("reasoning", 文本增量)                 思考过程，流式（只有开了思考模式才有）
       ("step", {"seq","tool","args"})          开始一次工具调用
       ("tool", {"seq","ok","summary"})         该次调用结束
     生成器结束时 return：
-      {"answer","steps","usage","model","truncated"}
+      {"answer","steps","usage","model","truncated","reasoning"}
     """
     sources = list(sources or [])
     tools = select_tools(tool_names)
@@ -269,6 +271,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
 
     steps: list[dict] = []
     answer_parts: list[str] = []
+    reasoning_parts: list[str] = []
     persisted: list[dict] = []      # 本轮的 transcript：assistant / tool 消息
     seen_calls: dict[str, str] = {}
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
@@ -287,13 +290,18 @@ def run(sources: list, history: list[dict], question: str, cfgs,
         turn_tools = [] if final_only else tools
 
         gen = llm.chat_tools_stream(messages, cfgs, turn_tools,
-                                    timeout=180, used_out=used)
+                                    timeout=180, used_out=used, thinking=thinking)
         while True:
             try:
                 delta = next(gen)
             except StopIteration as stop:
                 result = stop.value
                 break
+            if isinstance(delta, llm.ReasoningDelta):
+                # 思考段：单独外发，不混进回答正文；多轮的思考拼在一起展示
+                reasoning_parts.append(delta)
+                yield ("reasoning", str(delta))
+                continue
             answer_parts.append(delta)
             yield ("text", delta)
 
@@ -400,4 +408,5 @@ def run(sources: list, history: list[dict], question: str, cfgs,
         "model": used.get("model", ""),
         "truncated": round_index >= steps_limit,
         "messages": persisted,
+        "reasoning": "".join(reasoning_parts),
     }

@@ -467,6 +467,8 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .aicap-status { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .aicap form { display: flex; flex-direction: column; gap: 12px; }
 .aicap-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }
+.think-toggle { display: flex; align-items: center; gap: 8px; font-size: 13.5px; margin: 10px 0 4px; }
+.think-toggle input { margin: 0; }
 .ai-note {
   margin-bottom: 12px;
   padding: 8px 12px;
@@ -699,6 +701,12 @@ details.aicap { padding: 0; }
 .md h2 { font-size: 17px; }
 .md h3 { font-size: 15px; }
 
+/* KaTeX 公式（客户端渲染，见 static/math.js）：块级公式比正文宽时横向滚动，
+   别把中文长段落撑出横向滚动条；行内公式跟随正文基线即可 */
+.md .katex-display,
+.md-bubble .katex-display,
+.md-preview-body .katex-display { margin: 8px 0; overflow-x: auto; overflow-y: hidden; }
+
 /* ---------- 知识库 ---------- */
 .k-err { color: var(--bad); }
 .head-actions form { display: contents; }
@@ -869,6 +877,42 @@ details.aicap { padding: 0; }
   border-bottom-right-radius: 4px;
 }
 .chat-hint { align-self: center; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* 思考过程：缩进 + 折叠。和回答气泡左右对齐，但更淡更小，展开才看正文 */
+.think {
+  align-self: flex-start;
+  max-width: 78%;
+  margin-left: 14px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  font-size: 13px;
+  color: var(--muted);
+}
+.think > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.think > summary::-webkit-details-marker { display: none; }
+.think > summary::before { content: '▸'; font-size: 10px; }
+.think[open] > summary::before { content: '▾'; }
+.think:hover > summary { color: var(--text); }
+.think-label { color: var(--ai); }
+.think-meta { font-size: 12px; }
+.think-body {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+}
 .chat-err {
   align-self: center;
   padding: 6px 12px;

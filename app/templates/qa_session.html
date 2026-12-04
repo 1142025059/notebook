@@ -36,6 +36,16 @@
     <div class="chat-log" id="chat-log">
       {% for m in messages %}
       {% if m.role == 'assistant' %}
+      {% if m.reasoning %}
+      {# 思考过程：默认折叠，缩进挂在回答上方，点开才看正文 #}
+      <details class="think">
+        <summary>
+          <span class="think-label">思考过程</span>
+          <span class="think-meta">{{ m.reasoning|length }} 字 · 点击展开</span>
+        </summary>
+        <div class="think-body">{{ m.reasoning }}</div>
+      </details>
+      {% endif %}
       <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
       {% else %}
       <div class="chat-msg user">{{ m.content }}</div>
@@ -219,6 +229,38 @@
     var userDiv = bubble('user', content);   // 乐观上屏，失败 / 停止时移除
     var stream = null;                       // 流式回答气泡（收到首段增量时创建）
     var typing = hint('正在思考…');
+    // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
+    var think = null, thinkBody = null, thinkMeta = null;
+
+    function ensureThink() {
+      if (think) return;
+      think = document.createElement('details');
+      think.className = 'think live';
+      think.open = true;
+      var sum = document.createElement('summary');
+      var label = document.createElement('span');
+      label.className = 'think-label';
+      label.textContent = '思考中';
+      thinkMeta = document.createElement('span');
+      thinkMeta.className = 'think-meta';
+      sum.appendChild(label);
+      sum.appendChild(thinkMeta);
+      think.appendChild(sum);
+      thinkBody = document.createElement('div');
+      thinkBody.className = 'think-body';
+      think.appendChild(thinkBody);
+      log.appendChild(think);
+    }
+
+    function finishThink() {
+      if (!think || !think.open) return;
+      think.open = false;
+      var label = think.querySelector('.think-label');
+      if (label) label.textContent = '思考过程';
+      if (thinkMeta) {
+        thinkMeta.textContent = (thinkBody ? thinkBody.textContent.length : 0) + ' 字 · 点击展开';
+      }
+    }
 
     fetch('/qa/{{ current.id }}/send', {
       method: 'POST',
@@ -245,13 +287,21 @@
         if (!dataStr) return;
         var data;
         try { data = JSON.parse(dataStr); } catch (_) { return; }
-        if (ev === 'delta') {
+        if (ev === 'reasoning') {
           if (typing) { typing.remove(); typing = null; }
+          ensureThink();
+          thinkBody.textContent += data.t;
+          if (thinkMeta) thinkMeta.textContent = thinkBody.textContent.length + ' 字';
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'delta') {
+          if (typing) { typing.remove(); typing = null; }
+          finishThink();      // 开始出正文就收起思考，避免一直占着屏幕
           if (!stream) stream = nbStreamBubble(log);
           stream.push(data.t);
         } else if (ev === 'done') {
           finished = true;
           if (typing) { typing.remove(); typing = null; }
+          finishThink();
           if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
           stream.finish(data.reply);
           if (data.question_saved) hint('本题已存入下方「问题草稿」，可编辑或加入题库');
@@ -279,6 +329,7 @@
       // 失败 / 停止时服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
       if (userDiv) userDiv.remove();
       if (stream) stream.el.remove();
+      if (think) think.remove();
       if (typing) typing.remove();
       var stopped = err && err.name === 'AbortError';
       var restored = false;

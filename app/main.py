@@ -21,11 +21,12 @@ from starlette.concurrency import run_in_threadpool
 from .ai import chat_turn
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
-                              get_scheme, get_schemes, supports_tools)
+                              get_scheme, get_schemes, supports_thinking,
+                              supports_tools)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
 from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
-                               get_enabled_tool_names, get_max_steps,
-                               save_agent_settings)
+                               get_enabled_tool_names, get_max_steps, get_thinking,
+                               save_agent_settings, save_thinking)
 from .ai.importer import parse_questions
 from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page,
                              page_as_text)
@@ -538,6 +539,12 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
         and (c["model"] or "").strip()
     ]
+    # 思考模式：只有知识问答 / 知识问答 Agent 支持（capabilities 里标了 thinking）
+    thinking_supported = supports_thinking(capability)
+    thinking_on = False
+    if thinking_supported:
+        with db() as conn:
+            thinking_on = get_thinking(conn, capability)
     return page(
         request, "ai_config_detail.html",
         cap=cap, providers=get_providers(), configs=configs,
@@ -550,6 +557,7 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         tool_groups=tool_groups, enabled_tools=enabled_tools,
         tool_total=sum(len(g["tools"]) for g in tool_groups),
         step_settings=step_settings,
+        thinking_supported=thinking_supported, thinking_on=thinking_on,
         saved_note=saved_note, error=error,
     )
 
@@ -609,6 +617,19 @@ async def ai_capability_tools_save(capability: str, request: Request):
     note = f"已保存：{len(saved['tools'])} 个工具 · 最多 {saved['max_steps']} 轮"
     if not saved["tools"]:
         note = f"已保存：全部工具关闭（不检索知识库）· 最多 {saved['max_steps']} 轮"
+    return _render_ai_config_detail(request, capability, saved_note=note)
+
+
+@app.post("/ai-config/{capability}/thinking")
+def ai_capability_thinking_save(request: Request, capability: str, on: str = Form("")):
+    """开关思考模式：开了之后请求带 enable_thinking，思考过程随回答一起存下来展示。"""
+    if get_capability(capability) is None:
+        return redirect("/ai-config")
+    if not supports_thinking(capability):
+        return _render_ai_config_detail(request, capability, error="该能力不支持思考模式")
+    with db() as conn:
+        enabled = save_thinking(conn, capability, on in ("1", "on", "true"))
+    note = "已开启思考模式：回答前会先思考，思考过程可展开查看" if enabled else "已关闭思考模式"
     return _render_ai_config_detail(request, capability, saved_note=note)
 
 
@@ -2034,12 +2055,14 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                 return
 
             try:
-                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）；
-                # 面试出题调高采样温度，让开场切入点和提问路线每次都不一样
+                # stream_turn：yield (kind, 文本)，kind 为 say / reasoning；
+                # 返回最终解析结果（漂移时自动重试/降级）；
+                # 面试出题调高采样温度，让开场切入点和提问路线每次都不一样。
+                # 出题不开思考模式，reasoning 事件理论上不会出现，忽略即可。
                 gen = stream_turn(messages, cfgs, temperature=0.8)
                 while True:
                     try:
-                        text = next(gen)
+                        kind, text = next(gen)
                     except StopIteration as st:
                         reply = st.value
                         break
@@ -2047,7 +2070,8 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                         gen.close()
                         yield _sse_event("stopped", {})
                         return
-                    yield _sse_event("delta", {"t": text})
+                    if kind == "say":
+                        yield _sse_event("delta", {"t": text})
             except GeneratorExit:
                 # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
                 with db() as conn:
@@ -2170,6 +2194,8 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
             return {"ok": False, "error": "消息内容为空"}
         if resume["status"] != "ready" or not resume["content"].strip():
             return {"ok": False, "error": "简历还没有解析出文本内容，无法询问"}
+        # 思考模式只有知识问答 / 知识问答 Agent 支持，简历问答固定关闭
+        thinking = False
         session_id = _get_or_create_resume_ask_session(conn, resume)
         history = [
             {"role": m["role"], "content": m["content"]}
@@ -2203,11 +2229,12 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
                 return
 
             try:
-                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
-                gen = stream_turn(messages, cfgs)
+                # stream_turn：yield (kind, 文本)，kind 为 say / reasoning；
+                # 返回最终解析结果（漂移时自动重试/降级）
+                gen = stream_turn(messages, cfgs, thinking=thinking)
                 while True:
                     try:
-                        text = next(gen)
+                        kind, text = next(gen)
                     except StopIteration as st:
                         reply = st.value
                         break
@@ -2215,7 +2242,8 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
                         gen.close()
                         yield _sse_event("stopped", {})
                         return
-                    yield _sse_event("delta", {"t": text})
+                    yield _sse_event("reasoning" if kind == "reasoning" else "delta",
+                                     {"t": text})
             except GeneratorExit:
                 # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
                 with db() as conn:
@@ -2228,6 +2256,7 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
                 return
 
             stored = reply["say"]
+            reasoning = (reply.get("reasoning") or "").strip()
             # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
             # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
             draft_title = reply["question"] or _fallback_draft_title(content, reply)
@@ -2237,9 +2266,10 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
                 with db() as conn:
                     conn.execute(
                         "INSERT INTO qa_chat_messages (session_id, role, content, "
-                        "prompt_tokens, completion_tokens, created_at) "
-                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                        (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                        "reasoning, prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                        (session_id, stored, reasoning,
+                         usage.get("prompt_tokens", 0) or 0,
                          usage.get("completion_tokens", 0) or 0, now()),
                     )
                     question_saved = False
@@ -2266,6 +2296,7 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
                 yield _sse_event("stopped", {})
                 return
             yield _sse_event("done", {"reply": stored,
+                                      "reasoning": reasoning,
                                       "question_saved": saved["question_saved"],
                                       "usage": reply.get("usage")})
         finally:
@@ -2467,6 +2498,7 @@ def qa_send(session_id: int, body: QuizSendIn):
             return {"ok": False, "error": "会话不存在"}
         if not content:
             return {"ok": False, "error": "消息内容为空"}
+        thinking = get_thinking(conn, "qa_chat")
         history = [
             {"role": m["role"], "content": m["content"]}
             for m in get_qa_chat(conn, session_id)
@@ -2498,11 +2530,12 @@ def qa_send(session_id: int, body: QuizSendIn):
                 return
 
             try:
-                # stream_turn：yield say 增量，返回最终解析结果（漂移时自动重试/降级）
-                gen = stream_turn(messages, cfgs)
+                # stream_turn：yield (kind, 文本)，kind 为 say / reasoning；
+                # 返回最终解析结果（漂移时自动重试/降级）
+                gen = stream_turn(messages, cfgs, thinking=thinking)
                 while True:
                     try:
-                        text = next(gen)
+                        kind, text = next(gen)
                     except StopIteration as st:
                         reply = st.value
                         break
@@ -2510,7 +2543,8 @@ def qa_send(session_id: int, body: QuizSendIn):
                         gen.close()
                         yield _sse_event("stopped", {})
                         return
-                    yield _sse_event("delta", {"t": text})
+                    yield _sse_event("reasoning" if kind == "reasoning" else "delta",
+                                     {"t": text})
             except GeneratorExit:
                 # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
                 with db() as conn:
@@ -2523,6 +2557,7 @@ def qa_send(session_id: int, body: QuizSendIn):
                 return
 
             stored = reply["say"]
+            reasoning = (reply.get("reasoning") or "").strip()
             # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
             # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
             draft_title = reply["question"] or _fallback_draft_title(content, reply)
@@ -2532,9 +2567,10 @@ def qa_send(session_id: int, body: QuizSendIn):
                 with db() as conn:
                     conn.execute(
                         "INSERT INTO qa_chat_messages (session_id, role, content, "
-                        "prompt_tokens, completion_tokens, created_at) "
-                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
-                        (session_id, stored, usage.get("prompt_tokens", 0) or 0,
+                        "reasoning, prompt_tokens, completion_tokens, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                        (session_id, stored, reasoning,
+                         usage.get("prompt_tokens", 0) or 0,
                          usage.get("completion_tokens", 0) or 0, now()),
                     )
                     question_saved = False
@@ -2561,6 +2597,7 @@ def qa_send(session_id: int, body: QuizSendIn):
                 yield _sse_event("stopped", {})
                 return
             yield _sse_event("done", {"reply": stored,
+                                      "reasoning": reasoning,
                                       "question_saved": saved["question_saved"],
                                       "usage": reply.get("usage")})
         finally:
@@ -2853,7 +2890,7 @@ def get_agent_history(conn, session_id: int) -> list:
     「查看上下文」页也靠它给工具结果标上工具名。
     """
     return conn.execute(
-        "SELECT id, role, content, tool_calls, tool_call_id, "
+        "SELECT id, role, content, reasoning, tool_calls, tool_call_id, "
         "step_count, prompt_tokens, completion_tokens, created_at "
         "FROM agent_messages WHERE session_id = ? ORDER BY id",
         (session_id,),
@@ -2999,6 +3036,7 @@ def agent_send(session_id: int, body: QuizSendIn):
         budget = get_context_window("knowledge_agent")
         history = prepare_history(get_agent_history(conn, session_id), budget)
         sources = load_agent_sources(conn)
+        thinking = get_thinking(conn, "knowledge_agent")
         cur = conn.execute(
             "INSERT INTO agent_messages (session_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",
@@ -3022,7 +3060,8 @@ def agent_send(session_id: int, body: QuizSendIn):
                 gen = run_knowledge_agent(sources, history, content, cfgs,
                                           budget_tokens=budget,
                                           tool_names=tool_names,
-                                          max_steps=agent_steps)
+                                          max_steps=agent_steps,
+                                          thinking=thinking)
             except (AIError, AgentError) as exc:
                 with db() as conn:
                     conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
@@ -3042,6 +3081,8 @@ def agent_send(session_id: int, body: QuizSendIn):
                         return
                     if kind == "text":
                         yield _sse_event("delta", {"t": payload})
+                    elif kind == "reasoning":
+                        yield _sse_event("reasoning", {"t": payload})
                     elif kind == "step":
                         yield _sse_event("step", payload)
                     else:
@@ -3088,9 +3129,10 @@ def agent_send(session_id: int, body: QuizSendIn):
                         msg_id = cur.lastrowid
                     conn.execute(
                         "UPDATE agent_messages SET step_count = ?, prompt_tokens = ?, "
-                        "completion_tokens = ? WHERE id = ?",
+                        "completion_tokens = ?, reasoning = ? WHERE id = ?",
                         (len(steps), usage.get("prompt_tokens", 0) or 0,
-                         usage.get("completion_tokens", 0) or 0, msg_id),
+                         usage.get("completion_tokens", 0) or 0,
+                         (result.get("reasoning") or "").strip(), msg_id),
                     )
                     if steps:
                         conn.executemany(
@@ -3112,6 +3154,7 @@ def agent_send(session_id: int, body: QuizSendIn):
                 return
             yield _sse_event("done", {
                 "reply": result["answer"],
+                "reasoning": (result.get("reasoning") or "").strip(),
                 "steps": [{"seq": s["seq"], "tool": s["tool"], "ok": s["ok"]} for s in steps],
                 "truncated": result.get("truncated", False),
                 "usage": usage or None,

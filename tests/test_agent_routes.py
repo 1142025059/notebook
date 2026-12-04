@@ -12,7 +12,8 @@ from app.main import app
 
 
 def fake_stream(turns, captured):
-    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
         captured.append([dict(m) for m in messages])
         turn = turns.pop(0)
 

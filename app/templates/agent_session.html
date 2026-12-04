@@ -56,6 +56,16 @@
     <div class="chat-log" id="chat-log">
       {% for m in messages %}
       {% if m.role == 'assistant' %}
+        {% if m.reasoning %}
+        {# 思考过程：默认折叠，缩进挂在轨迹 / 回答上方 #}
+        <details class="think">
+          <summary>
+            <span class="think-label">思考过程</span>
+            <span class="think-meta">{{ m.reasoning|length }} 字 · 点击展开</span>
+          </summary>
+          <div class="think-body">{{ m.reasoning }}</div>
+        </details>
+        {% endif %}
         {% if m.steps %}
         <details class="agent-trace">
           <summary>{{ m.steps|length }} 次工具调用{% if m.step_count >= max_steps %} · 到达上限{% endif %}</summary>
@@ -170,8 +180,47 @@
     var userDiv = bubble('user', content);
     var stream = null;
     var typing = hint('正在检索源码…');
+    // 思考块：开了思考模式才有 reasoning 事件，多轮的思考拼在同一块里
+    var think = null, thinkBody = null, thinkMeta = null;
 
     var traceEl = null, traceBody = null, traceSum = null, rows = {}, stepTotal = 0;
+
+    // 思考块 / 轨迹块都要排在回答气泡上方：谁先到谁在前
+    function insertBeforeAnswer(el) {
+      if (traceEl && traceEl.parentNode === log) log.insertBefore(el, traceEl);
+      else if (stream && stream.el.parentNode === log) log.insertBefore(el, stream.el);
+      else log.appendChild(el);
+    }
+
+    function ensureThink() {
+      if (think) return;
+      think = document.createElement('details');
+      think.className = 'think live';
+      think.open = true;
+      var sum = document.createElement('summary');
+      var label = document.createElement('span');
+      label.className = 'think-label';
+      label.textContent = '思考中';
+      thinkMeta = document.createElement('span');
+      thinkMeta.className = 'think-meta';
+      sum.appendChild(label);
+      sum.appendChild(thinkMeta);
+      think.appendChild(sum);
+      thinkBody = document.createElement('div');
+      thinkBody.className = 'think-body';
+      think.appendChild(thinkBody);
+      insertBeforeAnswer(think);
+    }
+
+    function finishThink() {
+      if (!think || !think.open) return;
+      think.open = false;
+      var label = think.querySelector('.think-label');
+      if (label) label.textContent = '思考过程';
+      if (thinkMeta) {
+        thinkMeta.textContent = (thinkBody ? thinkBody.textContent.length : 0) + ' 字 · 点击展开';
+      }
+    }
 
     function ensureTrace() {
       if (traceEl) return;
@@ -203,7 +252,13 @@
       var data;
       try { data = JSON.parse(dataStr); } catch (_) { return; }
 
-      if (ev === 'step') {
+      if (ev === 'reasoning') {
+        if (typing) { typing.remove(); typing = null; }
+        ensureThink();
+        thinkBody.textContent += data.t;
+        if (thinkMeta) thinkMeta.textContent = thinkBody.textContent.length + ' 字';
+        log.scrollTop = log.scrollHeight;
+      } else if (ev === 'step') {
         if (typing) { typing.remove(); typing = null; }
         ensureTrace();
         stepTotal += 1;
@@ -234,11 +289,13 @@
         }
       } else if (ev === 'delta') {
         if (typing) { typing.remove(); typing = null; }
+        finishThink();      // 开始出正文就收起思考
         if (!stream) stream = nbStreamBubble(log);
         stream.push(data.t);
       } else if (ev === 'done') {
         finished = true;
         if (typing) { typing.remove(); typing = null; }
+        finishThink();
         refreshSum(true);
         if (!stream) stream = nbStreamBubble(log);
         stream.finish(data.reply);
@@ -282,6 +339,7 @@
       if (userDiv) userDiv.remove();
       if (stream) stream.el.remove();
       if (traceEl) traceEl.remove();
+      if (think) think.remove();
       if (typing) typing.remove();
       var stopped = err && err.name === 'AbortError';
       var restored = false;

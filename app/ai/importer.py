@@ -17,7 +17,8 @@ import json
 import re
 
 from .context import estimate_tokens
-from .llm import AIError, chat_messages_stream, extract_json_array, load_active_prompt
+from .llm import (AIError, ReasoningDelta, chat_messages_stream, extract_json_array,
+                  load_active_prompt)
 
 MAX_INPUT_CHARS = 60000     # 单次解析的原文上限（与 importer_url 的正文上限对齐）
 MAX_QUESTIONS = 1000        # 纯防御：模型失控时不撑爆页面，超了报错而不是静默截断
@@ -148,6 +149,9 @@ def parse_questions(text: str, categories: list[tuple[int, str]],
         timeout=STREAM_TIMEOUT,
         max_tokens=_output_budget(text),
     ):
+        # 拆题不开思考；万一网关仍回思考段（ReasoningDelta），不能混进 JSON 正文
+        if isinstance(delta, ReasoningDelta):
+            continue
         parts.append(delta)
     raw = "".join(parts)
 

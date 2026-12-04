@@ -115,7 +115,8 @@ class StepClampTest(unittest.TestCase):
 
 
 def _fake_stream(captured, turns):
-    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None):
+    def fake(messages, cfgs, tools, timeout=180, usage_out=None, used_out=None,
+                thinking=False):
         captured.append({"tools": [t["function"]["name"] for t in tools],
                          "system": messages[0]["content"]})
 

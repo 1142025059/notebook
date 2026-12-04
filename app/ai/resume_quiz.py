@@ -21,7 +21,8 @@
 import re
 
 from .context import estimate_tokens, fit_history, truncate_to_tokens, usable_budget
-from .llm import AIError, chat_messages_stream, extract_json_object, load_active_prompt
+from .llm import (AIError, ReasoningDelta, chat_messages_stream, extract_json_object,
+                  load_active_prompt)
 
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
 MAX_USER_CHARS = 4000       # 单条候选人消息长度上限
@@ -207,8 +208,10 @@ class SayExtractor:
 
 
 def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts: int = 2,
-                temperature: float = 0.2):
-    """流式完成一轮对话（生成器）：yield say 增量文本，return 回复字典。
+                temperature: float = 0.2, thinking: bool = False):
+    """流式完成一轮对话（生成器）：yield (kind, 文本)，return 回复字典。
+
+    kind = "say"（回答正文）或 "reasoning"（思考过程，只有开了思考模式才有）。
 
     模型偶尔会漂移成纯文本回复——整段流里没有 JSON，say 一个字都解不出
     （界面停在「正在输入」，没有任何增量下发过），此时干净重试一次；仍
@@ -216,25 +219,34 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
     本轮回复，保证对话不中断、界面不再弹「没有返回预期 JSON」的错误。
 
     返回字典带 drifted 标记：True 表示本轮协议漂移走了降级路径（question
-    大概率丢失），调用方可据此用用户原话兜底提取题目草稿。
+    大概率丢失），调用方可据此用用户原话兜底提取题目草稿；reasoning 是本轮
+    思考过程全文，供调用方落库展示。
 
     temperature 由调用方按能力给：面试出题要提问路线多样化，调高采样
     温度；问答类保持低温求稳。
     """
     reply = None
     usage: dict = {}
+    reasoning_parts: list[str] = []
     for attempt in range(1, attempts + 1):
         extractor = SayExtractor()
         chunks: list[str] = []
         streamed = False
         usage = {}
         for delta in chat_messages_stream(messages, cfgs, temperature=temperature,
-                                          usage_out=usage, schema=TURN_SCHEMA):
+                                          usage_out=usage, schema=TURN_SCHEMA,
+                                          thinking=thinking):
+            if isinstance(delta, ReasoningDelta):
+                # 思考段先流出来：已展示给用户的内容不能再撤回，所以也算「已下发」
+                streamed = True
+                reasoning_parts.append(delta)
+                yield ("reasoning", str(delta))
+                continue
             chunks.append(delta)
             text = extractor.feed(delta)
             if text:
                 streamed = True
-                yield text
+                yield ("say", text)
         raw = "".join(chunks)
         try:
             reply = parse_reply(raw)
@@ -249,4 +261,5 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
     else:
         reply["drifted"] = False
     reply["usage"] = usage or None
+    reply["reasoning"] = "".join(reasoning_parts)
     return reply
