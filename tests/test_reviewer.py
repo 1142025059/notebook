@@ -193,6 +193,8 @@ class LegacyReviewTest(unittest.TestCase):
         self.assertEqual(result.scheme, "legacy")
         self.assertEqual(result.key_points, [])
         self.assertEqual(result.judgments, [])
+        # 旧方案没有逐点判定，不该再塞一句方案说明当“评分依据”展示
+        self.assertEqual(result.score_reason, "")
 
     def test_score_out_of_range_is_rejected(self):
         raw = json.dumps({"standard_answer": "答案", "score": 6, "comment": "评语"},

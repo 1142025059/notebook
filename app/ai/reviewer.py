@@ -496,7 +496,9 @@ def parse_legacy_review(raw: str, provider: str = "", model: str = "") -> Review
         standard_answer=standard_answer,
         key_points=[],
         judgments=[],
-        score_reason="旧方案：模型先写标准回答，再综合评分（未逐点核对）",
+        # 旧方案是整体打分，没有逐点判定可展示；不再塞一句方案说明当“评分依据”，
+        # 页面上的方案名已经标出来了，重复展示只是噪音。
+        score_reason="",
         expression="",
         provider=provider,
         model=model,

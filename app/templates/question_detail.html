@@ -145,8 +145,6 @@
         {% endfor %}
       </ul>
     </details>
-    {% elif review.score_reason %}
-    <p class="muted kp-reason">{{ review.score_reason }}</p>
     {% endif %}
     {% if review.standard_answer %}<h4>标准回答</h4><div class="md">{{ review.standard_answer|md }}</div>{% endif %}
     {% else %}
