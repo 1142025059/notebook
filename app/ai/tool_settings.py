@@ -1,12 +1,12 @@
-"""能力的可调项：可用工具名单 / 工具调用轮数 / 思考模式。
+"""能力的可调项：可用工具名单 + 单次提问的工具调用轮数上限。
 
 存在 ai_capability_settings：
 - tools     JSON 数组。'' = 还没配过（用注册表里该能力的全部工具）；
             '[]' = 显式全关，智能体退化成纯对话，不查资料。
 - max_steps 每次提问最多「要工具 → 拿结果」几轮。0 = 没配过（用代码默认值）；
             到上限后不再发工具，追加一条收尾要求，逼模型用已有证据作答。
-- thinking  1 = 请求带 enable_thinking=true，并把 reasoning_content 记下来展示；
-            0 = 关闭（默认）。只有 capabilities 里标了 thinking 的能力才有这一项。
+
+（深度思考不是配置项：它在聊天输入框旁边按轮开关，随每次提问下发。）
 """
 
 import json
@@ -35,7 +35,7 @@ def clamp_steps(value, default: int) -> int:
 
 def _load_row(conn, capability: str):
     return conn.execute(
-        "SELECT tools, max_steps, thinking FROM ai_capability_settings WHERE capability = ?",
+        "SELECT tools, max_steps FROM ai_capability_settings WHERE capability = ?",
         (capability,),
     ).fetchone()
 
@@ -88,23 +88,3 @@ def save_agent_settings(conn, capability: str, tool_names, max_steps,
         (capability, json.dumps(cleaned, ensure_ascii=False), steps, now()),
     )
     return {"tools": cleaned, "max_steps": steps}
-
-
-def get_thinking(conn, capability: str) -> bool:
-    """该能力是否开了思考模式；没配过 / 没这一列都按关闭处理。"""
-    row = _load_row(conn, capability)
-    return bool(row and int(row["thinking"] or 0))
-
-
-def save_thinking(conn, capability: str, on: bool) -> bool:
-    """保存思考模式开关（只写这一列，不动工具 / 轮数 / 方案）。"""
-    value = 1 if on else 0
-    conn.execute(
-        "INSERT INTO ai_capability_settings "
-        "(capability, active_scheme, thinking, updated_at) "
-        "VALUES (?, 'default', ?, ?) "
-        "ON CONFLICT(capability) DO UPDATE SET thinking = excluded.thinking, "
-        "updated_at = excluded.updated_at",
-        (capability, value, now()),
-    )
-    return bool(value)

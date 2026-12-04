@@ -73,7 +73,7 @@ CAPABILITIES = [
         "name": "知识问答",
         "kind": "LLM 调用",
         "desc": "用户提问、AI 解答的多轮聊天；问出的问题自动整理为草稿，可加入题库。",
-        # 支持在「AI 配置」页开关思考模式（请求带 enable_thinking，思考过程记下来展示）
+        # 聊天框旁提供「深度思考」按钮：按轮决定这一问要不要先思考
         "thinking": True,
     },
     {
@@ -120,7 +120,7 @@ def supports_tools(key: str) -> bool:
 
 
 def supports_thinking(key: str) -> bool:
-    """该能力是否支持在配置页开关思考模式。"""
+    """该能力的聊天框是否提供「深度思考」按钮（按轮开关，不进配置）。"""
     cap = get_capability(key)
     return bool(cap and cap.get("thinking"))
 

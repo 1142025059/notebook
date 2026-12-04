@@ -126,38 +126,6 @@
   </div>
 </details>
 
-{# 思考模式：只有知识问答 / 知识问答 Agent 有；开了之后请求带 enable_thinking，
-   思考过程随回答存下来，在聊天页缩进折叠展示 #}
-{% if thinking_supported %}
-<details class="card aicap" {% if thinking_on %}open{% endif %}>
-  <summary>
-    <span class="aicap-sum-name">思考模式</span>
-    {% if thinking_on %}
-    <span class="badge badge-mastered">已开启</span>
-    {% else %}
-    <span class="badge badge-mid">关闭 · 直接回答</span>
-    {% endif %}
-  </summary>
-  <div class="aicap-body">
-    <p class="muted">
-      开启后请求带 <code>enable_thinking</code>，模型先思考再回答；思考过程会缩进显示在回答上方，
-      默认折叠、点击展开，并随消息一起存下来（回看历史也在）。
-      只有认这个参数的服务端（如 DashScope 的 qwen3 系）真正生效；不认的网关会摘掉参数重试，
-      思考与否退回模型自身默认值。
-    </p>
-    <form method="post" action="/ai-config/{{ cap.key }}/thinking">
-      <label class="think-toggle">
-        <input type="checkbox" name="on" value="1" {% if thinking_on %}checked{% endif %}>
-        <span>开启深度思考（更慢、更费 token，但推理类问题更稳）</span>
-      </label>
-      <div class="aicap-actions">
-        <button class="btn primary small" type="submit">保存</button>
-      </div>
-    </form>
-  </div>
-</details>
-{% endif %}
-
 {# 可用工具 + 轮数：智能体能力才有；左侧按读 / 写分组勾选，右侧看已启用工具的说明 #}
 {% if tool_groups %}
 <details class="card aicap">

@@ -147,7 +147,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - **AI 导入拆题**（首页「AI 导入」按钮，LLM 调用）：三种输入可任意组合 —— 面经链接（服务端抓网页正文，`app/ai/importer_url.py`）、粘贴文本、上传截图（视觉模型转录）→ 拆成独立题目并挑分类（`app/ai/importer.py`，提示词 `app/prompts/importer.md`）→ 批量创建页人工微调后入库。链接抓取只做规则提取（不发 LLM、不需要额外配置）；正文本身就是截图的帖子（牛客常见）会从页面的 SSR 状态里取到正文图片、下载后交给「AI 导入图片识别」转录，与上传截图合计最多 5 张。需要登录或纯 JS 渲染的页面抓不到正文时会直接报错提示改为粘贴。
 - **知识问答 Agent**（侧栏「知识问答 Agent」，智能体）：检索整个知识库作答，`app/ai/knowledge_agent.py` 负责「先判断要不要查 → grep/read 循环 → 带出处作答」，`app/ai/kb_tools.py` 负责工具与路径白名单（文件夹来源现场扫盘、网页/PDF 搜已解析文本），提示词 `app/prompts/knowledge_agent.md`。工具调用走 OpenAI function calling 协议，流式解析 `tool_calls` 分片（`app/ai/llm.py` 的 `chat_tools_stream`），因此**必须选支持工具调用的模型**。仓库多大都不影响上下文长度，只影响单次检索耗时。可用工具在「AI 配置 → 知识问答 Agent → 可用工具」里按**只读 / 写**分组勾选，名单存 `ai_capability_settings.tools`（`app/ai/tool_settings.py`）：没勾的工具既不出现在请求里，也不会出现在系统提示词的检索方法里；全不勾就是纯对话、不查库。同一页面还能调「最多工具调用轮数」（默认 6，范围 1–20），存在 `ai_capability_settings.max_steps`，到上限后不再下发工具、强制用已有证据作答。
 
-- **思考模式**（知识问答 / 知识问答 Agent）：在各自「AI 配置」页开关，存在 `ai_capability_settings.thinking`。开启后请求带 `enable_thinking: true`，模型流里的 `reasoning_content` 以 `reasoning` 事件实时下发，聊天页把思考过程缩进挂在回答上方、默认折叠可点开（生成中展开，开始出正文自动收起）；思考过程随消息存进 `qa_chat_messages.reasoning` / `agent_messages.reasoning`，重新打开会话也在。关（默认）时仍按原样显式带 `enable_thinking: false`。只有认这个参数的服务端（DashScope 的 qwen3 系）真正生效，不认的网关会摘掉参数重试、退回模型自身默认。
+- **深度思考**（知识问答 / 知识问答 Agent）：聊天输入框旁一个「深度思考」开关，**按轮生效**（类似 DeepSeek），不写进 AI 配置，状态记在 localStorage。开启后本轮请求带 `enable_thinking: true`，模型流里的 `reasoning_content` 以 `reasoning` 事件实时下发，聊天页把思考过程缩进挂在回答上方、默认折叠可点开（生成中展开，开始出正文自动收起）；思考过程随消息存进 `qa_chat_messages.reasoning` / `agent_messages.reasoning`，重新打开会话也在。关（默认）时仍按原样显式带 `enable_thinking: false`。只有认这个参数的服务端（DashScope 的 qwen3 系）真正生效，不认的网关会摘掉参数重试、退回模型自身默认。
 
 ### AI 调用耗时
 

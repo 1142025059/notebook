@@ -25,8 +25,8 @@ from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               supports_tools)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
 from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
-                               get_enabled_tool_names, get_max_steps, get_thinking,
-                               save_agent_settings, save_thinking)
+                               get_enabled_tool_names, get_max_steps,
+                               save_agent_settings)
 from .ai.importer import parse_questions
 from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page,
                              page_as_text)
@@ -539,12 +539,6 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         if (c["base_url"] or "").strip() and (c["api_key"] or "").strip()
         and (c["model"] or "").strip()
     ]
-    # 思考模式：只有知识问答 / 知识问答 Agent 支持（capabilities 里标了 thinking）
-    thinking_supported = supports_thinking(capability)
-    thinking_on = False
-    if thinking_supported:
-        with db() as conn:
-            thinking_on = get_thinking(conn, capability)
     return page(
         request, "ai_config_detail.html",
         cap=cap, providers=get_providers(), configs=configs,
@@ -557,7 +551,6 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         tool_groups=tool_groups, enabled_tools=enabled_tools,
         tool_total=sum(len(g["tools"]) for g in tool_groups),
         step_settings=step_settings,
-        thinking_supported=thinking_supported, thinking_on=thinking_on,
         saved_note=saved_note, error=error,
     )
 
@@ -617,19 +610,6 @@ async def ai_capability_tools_save(capability: str, request: Request):
     note = f"已保存：{len(saved['tools'])} 个工具 · 最多 {saved['max_steps']} 轮"
     if not saved["tools"]:
         note = f"已保存：全部工具关闭（不检索知识库）· 最多 {saved['max_steps']} 轮"
-    return _render_ai_config_detail(request, capability, saved_note=note)
-
-
-@app.post("/ai-config/{capability}/thinking")
-def ai_capability_thinking_save(request: Request, capability: str, on: str = Form("")):
-    """开关思考模式：开了之后请求带 enable_thinking，思考过程随回答一起存下来展示。"""
-    if get_capability(capability) is None:
-        return redirect("/ai-config")
-    if not supports_thinking(capability):
-        return _render_ai_config_detail(request, capability, error="该能力不支持思考模式")
-    with db() as conn:
-        enabled = save_thinking(conn, capability, on in ("1", "on", "true"))
-    note = "已开启思考模式：回答前会先思考，思考过程可展开查看" if enabled else "已关闭思考模式"
     return _render_ai_config_detail(request, capability, saved_note=note)
 
 
@@ -1970,6 +1950,7 @@ def resume_quiz_page(request: Request, resume_id: int):
 class QuizSendIn(BaseModel):
     content: str = ""
     turn_id: str = ""     # 客户端生成本轮 id，停止接口按它找到并撤销这一轮
+    thinking: bool = False  # 本轮是否开深度思考（聊天框旁的按钮决定，逐轮下发）
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -2472,6 +2453,7 @@ def render_qa_session(request: Request, session_id: int):
         current=current, messages=messages, questions=questions, categories=categories,
         pending_count=pending_count, added_count=len(questions) - pending_count,
         usage=usage, context_window=get_context_window("qa_chat"),
+        thinking_available=supports_thinking("qa_chat"),
         back=f"/qa/{session_id}",
         edit_id=int(edit_id) if edit_id.isdigit() else 0,
         add_id=int(add_id) if add_id.isdigit() else 0,
@@ -2498,7 +2480,8 @@ def qa_send(session_id: int, body: QuizSendIn):
             return {"ok": False, "error": "会话不存在"}
         if not content:
             return {"ok": False, "error": "消息内容为空"}
-        thinking = get_thinking(conn, "qa_chat")
+        # 深度思考由聊天框旁的按钮按轮决定，不落配置
+        thinking = bool(body.thinking) and supports_thinking("qa_chat")
         history = [
             {"role": m["role"], "content": m["content"]}
             for m in get_qa_chat(conn, session_id)
@@ -2973,6 +2956,7 @@ def render_agent_session(request: Request, session_id: int):
         context_window=get_context_window("knowledge_agent"),
         max_steps=agent_steps,
         configured=is_configured("knowledge_agent"),
+        thinking_available=supports_thinking("knowledge_agent"),
         back=f"/agent/{session_id}",
     )
 
@@ -3036,7 +3020,8 @@ def agent_send(session_id: int, body: QuizSendIn):
         budget = get_context_window("knowledge_agent")
         history = prepare_history(get_agent_history(conn, session_id), budget)
         sources = load_agent_sources(conn)
-        thinking = get_thinking(conn, "knowledge_agent")
+        # 深度思考由聊天框旁的按钮按轮决定，不落配置
+        thinking = bool(body.thinking) and supports_thinking("knowledge_agent")
         cur = conn.execute(
             "INSERT INTO agent_messages (session_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",

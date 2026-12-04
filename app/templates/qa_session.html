@@ -52,11 +52,18 @@
       {% endif %}
       {% endfor %}
     </div>
-    <form class="chat-input-row" id="chat-form">
+    <form class="chat-input-row stacked" id="chat-form">
       <textarea id="chat-input" rows="1" maxlength="4000" autocomplete="off"
                 title="Enter 发送，Shift+Enter 换行"
                 placeholder="输入你的问题，如「Redis 主从复制的原理？」"></textarea>
-      <button class="btn primary" type="submit" id="chat-send">发送</button>
+      <div class="chat-tools">
+        {% if thinking_available %}
+        {# 深度思考按轮开关：状态记在本地，每轮随提问一起下发，不写进 AI 配置 #}
+        <button type="button" class="think-pill" id="think-toggle" aria-pressed="false"
+                title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
+        {% endif %}
+        <button class="btn primary" type="submit" id="chat-send">发送</button>
+      </div>
     </form>
     <div class="ctx-usage" id="ctx-usage"
          data-window="{{ context_window }}"
@@ -165,6 +172,27 @@
   var abortCtrl = null;
   var turnId = '';
   var composer = null;
+  // 深度思考：逐轮开关，状态记在本地，刷新后保持上次选择
+  var thinkBtn = document.getElementById('think-toggle');
+  var thinkOn = false;
+  try { thinkOn = localStorage.getItem('nb:think:qa_chat') === '1'; } catch (_) {}
+  function syncThink() {
+    if (!thinkBtn) return;
+    thinkBtn.classList.toggle('on', thinkOn);
+    thinkBtn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
+    thinkBtn.title = thinkOn
+      ? '这一轮会先深度思考再回答（点击关闭）'
+      : '开启后这一轮先深度思考再回答（更慢、更费 token）';
+  }
+  if (thinkBtn) {
+    thinkBtn.addEventListener('click', function () {
+      thinkOn = !thinkOn;
+      try { localStorage.setItem('nb:think:qa_chat', thinkOn ? '1' : '0'); } catch (_) {}
+      syncThink();
+      input.focus();
+    });
+  }
+  syncThink();
   log.scrollTop = log.scrollHeight;
 
   function stopTurn() {
@@ -265,7 +293,7 @@
     fetch('/qa/{{ current.id }}/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: content, turn_id: turnId }),
+      body: JSON.stringify({ content: content, turn_id: turnId, thinking: thinkOn }),
       signal: ctrl.signal
     }).then(function (res) {
       // 表单校验类错误直接回 JSON，不是流

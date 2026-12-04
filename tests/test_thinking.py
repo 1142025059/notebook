@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 import app.db as db
 from app.ai import llm
-from app.ai.tool_settings import get_thinking, save_thinking
 from app.main import app
 
 
@@ -46,28 +45,6 @@ def parse_sse(body: str):
     return events
 
 
-class ThinkingSettingTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
-        self.patch.start()
-        db.init_db()
-
-    def tearDown(self):
-        self.patch.stop()
-        self.tmp.cleanup()
-
-    def test_default_off_and_roundtrip(self):
-        with db.db() as conn:
-            self.assertFalse(get_thinking(conn, "qa_chat"))
-            self.assertTrue(save_thinking(conn, "qa_chat", True))
-            self.assertTrue(get_thinking(conn, "qa_chat"))
-            # 只动自己那一行，别的能力不受影响
-            self.assertFalse(get_thinking(conn, "knowledge_agent"))
-            save_thinking(conn, "qa_chat", False)
-            self.assertFalse(get_thinking(conn, "qa_chat"))
-
-
 class ThinkingStreamTest(unittest.TestCase):
     def test_thinking_stream_requests_and_separates_reasoning(self):
         captured = []
@@ -93,6 +70,21 @@ class ThinkingStreamTest(unittest.TestCase):
         text = "".join(p for p in pieces if not isinstance(p, llm.ReasoningDelta))
         self.assertEqual(reasoning, "先想一下，再作答")
         self.assertEqual(text, "答案")
+
+    def test_thinking_off_keeps_old_request(self):
+        captured = []
+
+        def fake_connect(base, key, headers, payload, timeout):
+            captured.append(json.loads(payload.decode("utf-8")))
+            return FakeResponse(sse({"choices": [{"delta": {"content": "答案"}}]}))
+
+        with patch.object(llm, "_connect_stream", fake_connect):
+            list(llm.chat_messages_stream(
+                [{"role": "user", "content": "问题"}],
+                [("http://fake", "key", "model-x")],
+            ))
+
+        self.assertIs(captured[0].get("enable_thinking"), False)
 
     def test_tools_stream_returns_reasoning(self):
         def fake_connect(base, key, headers, payload, timeout):
@@ -120,6 +112,7 @@ class ThinkingStreamTest(unittest.TestCase):
 def fake_turn(reasoning: str, say: str):
     """stream_turn 的替身：先吐思考，再吐正文，返回完整结果。"""
     def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+        fake.thinking = thinking
         if reasoning:
             yield ("reasoning", reasoning)
         yield ("say", say)
@@ -148,16 +141,23 @@ class QaThinkingRouteTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
-    def send(self, reasoning: str, say: str):
-        with patch("app.main.stream_turn", fake_turn(reasoning, say)), \
+    def send(self, reasoning: str, say: str, thinking: bool = False):
+        turn = fake_turn(reasoning, say)
+        with patch("app.main.stream_turn", turn), \
                 patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
-            return self.client.post(f"/qa/{self.session_id}/send",
-                                    json={"content": "什么是 rehash？", "turn_id": "t1"})
+            res = self.client.post(f"/qa/{self.session_id}/send",
+                                   json={"content": "什么是 rehash？", "turn_id": "t1",
+                                         "thinking": thinking})
+        return res, turn
+
+    def test_thinking_button_state_reaches_stream_turn(self):
+        _, turn = self.send("先看题目", "这是回答", thinking=True)
+        self.assertTrue(turn.thinking)
+        _, turn = self.send("", "这是回答", thinking=False)
+        self.assertFalse(turn.thinking)
 
     def test_reasoning_streams_and_is_stored(self):
-        with db.db() as conn:
-            save_thinking(conn, "qa_chat", True)
-        res = self.send("先看题目，再想要点", "这是回答")
+        res, _ = self.send("先看题目，再想要点", "这是回答", thinking=True)
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["reasoning", "delta", "done"])
         self.assertEqual(events[0][1]["t"], "先看题目，再想要点")
@@ -172,34 +172,22 @@ class QaThinkingRouteTest(unittest.TestCase):
         self.assertEqual(row["content"], "这是回答")
         self.assertEqual(row["reasoning"], "先看题目，再想要点")
 
-        # 重新打开页面：思考块默认折叠、回答正文照常
+        # 重新打开页面：思考块折叠在回答上方
         page = self.client.get(f"/qa/{self.session_id}").text
-        self.assertIn('class="think"', page)
+        self.assertIn('<details class="think">', page)
         self.assertIn("先看题目，再想要点", page)
-        self.assertIn("点击展开", page)
 
     def test_no_reasoning_block_when_thinking_off(self):
         self.send("", "只有回答")
         page = self.client.get(f"/qa/{self.session_id}").text
-        # 只有内联脚本里会出现“思考过程”字样，渲染出的思考块不该有
         self.assertNotIn('<details class="think">', page)
 
-    def test_config_page_toggles_thinking(self):
-        page = self.client.get("/ai-config/qa_chat").text
-        self.assertIn("思考模式", page)
-
-        self.client.post("/ai-config/qa_chat/thinking", data={"on": "1"})
-        with db.db() as conn:
-            self.assertTrue(get_thinking(conn, "qa_chat"))
-        self.assertIn("已开启", self.client.get("/ai-config/qa_chat").text)
-
-        self.client.post("/ai-config/qa_chat/thinking", data={})
-        with db.db() as conn:
-            self.assertFalse(get_thinking(conn, "qa_chat"))
-
-    def test_capability_without_thinking_has_no_toggle(self):
-        page = self.client.get("/ai-config/reviewer").text
-        self.assertNotIn("开启深度思考", page)
+    def test_chat_page_has_thinking_button(self):
+        page = self.client.get(f"/qa/{self.session_id}").text
+        self.assertIn('id="think-toggle"', page)
+        self.assertIn("深度思考", page)
+        # 配置页不再有思考开关
+        self.assertNotIn("开启深度思考", self.client.get("/ai-config/qa_chat").text)
 
 
 if __name__ == "__main__":
