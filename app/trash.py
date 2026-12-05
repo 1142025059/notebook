@@ -97,8 +97,8 @@ def move_note(result: dict) -> str:
     if result.get("trashed"):
         return (f"已把「{title}」放进垃圾箱（{result['count']}/{result['capacity']}），"
                 "可在垃圾箱恢复。")
-    return (f"垃圾箱已满（{result['capacity']} 项），「{title}」已直接彻底删除，"
-            "无法恢复。")
+    return (f"垃圾箱已满（{result['capacity']} 项），「{title}」没有进入垃圾箱，"
+            "已直接彻底删除，无法恢复。")
 
 
 def short_title(title: str, limit: int = 30) -> str:
