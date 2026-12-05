@@ -21,9 +21,10 @@
     {# 相似题：点了才去后端取 Top5，结果在右侧边栏展示；不点不发请求 #}
     <button class="btn small" type="button" id="similar-btn"
             data-url="/questions/{{ question.id }}/similar">相似题</button>
-    {# 题目内部也能删：删完回原来的分类 / 清单（back 由进入路径决定） #}
+    {# 题目内部也能删：删完回原来的分类 / 清单（back 由进入路径决定）；
+       先进垃圾箱，垃圾箱满了才会在确认里提示「直接彻底删除」 #}
     <form method="post" action="/questions/{{ question.id }}/delete"
-          onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
+          {{ ui.delete_confirm('这道题', trash) }}>
       <input type="hidden" name="back" value="{{ back_url }}">
       <button class="btn small danger" type="submit">删除</button>
     </form>

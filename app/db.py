@@ -478,6 +478,22 @@ CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+
+-- 垃圾箱：删除的题目 / 知识总结先整份快照到这里，可以恢复；在垃圾箱里再删一次
+-- 才是彻底删除。payload 是 JSON 快照（题目含回答、评审、版本、辩论、浏览记录；
+-- 总结含它的「AI 问答」会话），target_id 是删除前的主键，原 id 还空着就复用，
+-- 这样简历 / 知识问答里指向这道题的草稿会自动接回来。容量存 app_settings
+-- 的 trash_capacity（默认 50），满了以后删除直接彻底删除，不再进这里。
+CREATE TABLE IF NOT EXISTS trash_items (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT NOT NULL CHECK (kind IN ('question', 'summary')),
+    target_id  INTEGER NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    category   TEXT NOT NULL DEFAULT '',
+    payload    TEXT NOT NULL DEFAULT '',
+    deleted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_trash_deleted ON trash_items(deleted_at DESC, id DESC);
 """
 
 

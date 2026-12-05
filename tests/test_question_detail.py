@@ -60,7 +60,9 @@ class QuestionDeleteTest(unittest.TestCase):
         res = self.client.post(f"/questions/{self.question_id}/delete",
                                data={"back": back}, follow_redirects=False)
         self.assertEqual(res.status_code, 303)
-        self.assertEqual(res.headers["location"], back)
+        # 回到原列表，并带回「已放进垃圾箱」的回执
+        self.assertTrue(res.headers["location"].startswith(back))
+        self.assertIn("note=", res.headers["location"])
         with db.db() as conn:
             self.assertIsNone(conn.execute(
                 "SELECT 1 FROM questions WHERE id = ?", (self.question_id,)).fetchone())
@@ -73,7 +75,9 @@ class QuestionDeleteTest(unittest.TestCase):
         res = self.client.post(f"/questions/{self.question_id}/delete",
                                data={}, follow_redirects=False)
         self.assertEqual(res.status_code, 303)
-        self.assertEqual(res.headers["location"], f"/categories/{self.category_id}")
+        self.assertTrue(
+            res.headers["location"].startswith(f"/categories/{self.category_id}"))
+        self.assertIn("note=", res.headers["location"])
 
 
 class ReviewCoreIdeaTest(unittest.TestCase):

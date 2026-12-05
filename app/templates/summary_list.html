@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ current.name }} · 知识总结 · Notebook{% endblock %}
 {% block content %}
@@ -37,7 +38,7 @@
       <div class="qitem-actions">
         <a class="btn small" href="/summaries/{{ s.id }}/edit">编辑</a>
         <form method="post" action="/summaries/{{ s.id }}/delete"
-              onsubmit="return confirm('确定删除这篇知识总结？')">
+              {{ ui.delete_confirm('这篇知识总结', trash) }}>
           <input type="hidden" name="back" value="/summaries/categories/{{ current.id }}">
           <button class="btn small danger" type="submit">删除</button>
         </form>

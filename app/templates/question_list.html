@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ current.name if current else '总览' }} · Notebook{% endblock %}
 {% block content %}
@@ -46,7 +47,7 @@
       <div class="qitem-actions">
         <a class="btn small" href="/questions/{{ item.id }}/edit{{ q_suffix }}">编辑</a>
         <form method="post" action="/questions/{{ item.id }}/delete"
-              onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
+              {{ ui.delete_confirm('这道题', trash) }}>
           <input type="hidden" name="back" value="{{ back }}">
           <button class="btn small danger" type="submit">删除</button>
         </form>

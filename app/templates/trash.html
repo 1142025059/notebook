@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}垃圾箱 · Notebook{% endblock %}
+{% block content %}
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+<div class="page-head">
+  <div>
+    <h1>垃圾箱</h1>
+    <p class="muted">删除的题目和知识总结先放到这里，可以恢复；在垃圾箱里再删一次才是彻底删除。</p>
+  </div>
+  <div class="head-actions">
+    {% if items %}
+    <form method="post" action="/trash/clear"
+          data-confirm="清空垃圾箱？这 {{ items|length }} 项会被彻底删除，无法恢复。">
+      <button class="btn danger" type="submit">清空垃圾箱</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{# 容量条：满了以后删除不再进垃圾箱，这一点要在删除前就看得见 #}
+<div class="trash-bar {% if trash.full %}trash-bar-full{% endif %}">
+  <div class="trash-meter">
+    <div class="trash-meter-line">
+      <span>已用 <b>{{ trash.count }}</b> / {{ trash.capacity }} 项</span>
+      {% if trash.full %}
+      <span class="trash-hint bad">已满：之后的删除会直接彻底删除，不再进入垃圾箱</span>
+      {% elif trash.over %}
+      <span class="trash-hint bad">已超出容量：再删除会直接彻底删除，建议先清理</span>
+      {% else %}
+      <span class="trash-hint muted">还能放 {{ trash.remaining }} 项，满了以后删除会直接彻底删除</span>
+      {% endif %}
+    </div>
+    <div class="trash-track"><span style="width: {{ trash.percent }}%"></span></div>
+  </div>
+  <form class="trash-capacity" method="post" action="/trash/capacity">
+    <label>容量
+      <input type="number" name="value" value="{{ trash.capacity }}"
+             min="1" max="500" step="1" required>
+    </label>
+    <button class="btn small" type="submit">保存</button>
+  </form>
+</div>
+
+<ul class="qlist">
+  {% for item in items %}
+  <li class="qitem">
+    <div class="trash-item-title">
+      <span class="badge badge-{{ item.kind }}">{{ kind_labels.get(item.kind, item.kind) }}</span>
+      <span class="qitem-title">{{ item.title|first_line }}</span>
+    </div>
+    <div class="qitem-meta">
+      <span class="muted">{{ item.category or '未分类' }}</span>
+      <span class="muted">删除于 {{ item.deleted_at[:16] }}</span>
+      <div class="qitem-actions">
+        <form method="post" action="/trash/{{ item.id }}/restore"
+              data-confirm="恢复{{ kind_labels.get(item.kind, '这一项') }}「{{ item.title|first_line }}」？会放回原来的分类，内容一起还原。">
+          <button class="btn small" type="submit">恢复</button>
+        </form>
+        <form method="post" action="/trash/{{ item.id }}/delete"
+              data-confirm="彻底删除{{ kind_labels.get(item.kind, '这一项') }}「{{ item.title|first_line }}」？此操作不可恢复。">
+          <button class="btn small danger" type="submit">彻底删除</button>
+        </form>
+      </div>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>垃圾箱是空的。删除的题目和知识总结会先放到这里，随时可以恢复。</p>
+  </li>
+  {% endfor %}
+</ul>
+
+{% if items %}
+<p class="trash-foot muted">
+  恢复题目时，回答、评审、版本、辩论和浏览记录一起还原；恢复知识总结时，它的「AI 问答」会话也一起回来。
+</p>
+{% endif %}
+{% endblock %}

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ current.name }} · Notebook{% endblock %}
 {% block content %}
@@ -16,7 +17,7 @@
   <div class="head-actions">
     <form class="set-del" method="post" action="/lists/{{ current.id }}/delete"
           onsubmit="return confirm(this.cascade.checked
-            ? '删除清单「{{ current.name }}」及其下的 {{ total }} 道题？题目连同回答和评审一并删除，不可恢复。'
+            ? '删除清单「{{ current.name }}」及其下的 {{ total }} 道题？{% if trash.full %}垃圾箱已满，这些题会直接彻底删除，不可恢复。{% else %}题目会先放进垃圾箱（还能放 {{ trash.remaining }} 项），可以恢复；超出容量的部分会直接彻底删除。{% endif %}'
             : '删除清单「{{ current.name }}」？只解除关联，清单下的 {{ total }} 道题会保留。')">
       <label><input type="checkbox" name="cascade" value="1"> 连同删除题目</label>
       <button class="btn danger" type="submit">删除清单</button>
@@ -45,7 +46,7 @@
       <div class="qitem-actions">
         <a class="btn small" href="/questions/{{ item.id }}/edit{{ q_suffix }}">编辑</a>
         <form method="post" action="/questions/{{ item.id }}/delete"
-              onsubmit="return confirm('确定删除这道题？它的回答和评审也会一并删除。')">
+              {{ ui.delete_confirm('这道题', trash) }}>
           <input type="hidden" name="back" value="{{ back }}">
           <button class="btn small danger" type="submit">删除</button>
         </form>

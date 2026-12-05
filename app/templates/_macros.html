@@ -18,6 +18,13 @@
 <span class="badge badge-{{ status }}">{{ labels[status] }}</span>
 {%- endmacro %}
 
+{# 删除确认：措辞跟着垃圾箱的空位走——还有空位就说「可以恢复」，满了必须明确
+   说「直接彻底删除」。输出成 data-confirm 属性，由 app.js 统一接管：标题里带
+   引号也不会把内联 onsubmit 拼坏。 #}
+{% macro delete_confirm(what, trash) -%}
+data-confirm="{% if trash and trash.full %}垃圾箱已满（{{ trash.count }}/{{ trash.capacity }}），继续删除会直接彻底删除{{ what }}，无法恢复。确定删除？{% else %}确定删除{{ what }}？会放进垃圾箱，可以恢复。{% endif %}"
+{%- endmacro %}
+
 {% macro score(value) -%}
 {%- set cls = 'good' if value >= 4 else ('mid' if value >= 3 else 'bad') -%}
 <span class="score score-{{ cls }}">{{ value }}<small>/5</small></span>

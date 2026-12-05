@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ summary.title }} · 知识总结 · Notebook{% endblock %}
 {% block content %}
@@ -28,7 +29,7 @@
     <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
     <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
     <form method="post" action="/summaries/{{ summary.id }}/delete"
-          onsubmit="return confirm('确定删除这篇知识总结？')">
+          {{ ui.delete_confirm('这篇知识总结', trash) }}>
       <input type="hidden" name="back" value="/summaries/categories/{{ summary.module_id }}">
       <button class="btn danger" type="submit">删除</button>
     </form>

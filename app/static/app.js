@@ -1266,3 +1266,17 @@ window.nbFolderPicker = function (openBtn, inputEl) {
     start();
   });
 })();
+
+// ---------- 删除确认：文案由服务端写在 data-confirm 上 ----------
+// 删除题目 / 知识总结的确认措辞跟垃圾箱是否还有空位有关（满了就直接彻底删除），
+// 服务端渲染成 data-confirm；标题里可能带引号，拼进内联 onsubmit 会把脚本拼坏，
+// 所以统一在这里读属性、弹一次 confirm，取消就拦住提交。
+(function () {
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute('data-confirm')) return;
+    if (window.confirm(form.getAttribute('data-confirm'))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+})();

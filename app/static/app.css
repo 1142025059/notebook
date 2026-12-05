@@ -2120,3 +2120,33 @@ body.lightbox-open { overflow: hidden; }
   .sim-stats { grid-template-columns: 1fr; }
   .sim-model-form { grid-template-columns: 1fr; }
 }
+
+/* ---------- 垃圾箱 ---------- */
+/* 容量条：已用 / 上限 + 进度条；满了整块转红，提醒「之后的删除不会进这里」 */
+.trash-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.trash-bar-full { border-color: #efc9c9; background: #fffafa; }
+.trash-meter { flex: 1 1 320px; display: flex; flex-direction: column; gap: 8px; }
+.trash-meter-line { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.trash-meter-line b { font-size: 15px; }
+.trash-hint { font-size: 12.5px; }
+.trash-hint.bad { color: var(--bad); }
+.trash-track { height: 6px; border-radius: 999px; background: #eef0f3; overflow: hidden; }
+.trash-track > span { display: block; height: 100%; background: var(--primary); }
+.trash-bar-full .trash-track > span { background: var(--bad); }
+.trash-capacity { display: flex; align-items: center; gap: 8px; }
+.trash-capacity label { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.trash-capacity input { width: 84px; padding: 5px 8px; margin-top: 0; }
+.trash-item-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.trash-foot { margin: 12px 2px 0; font-size: 12.5px; }
+

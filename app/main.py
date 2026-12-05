@@ -63,12 +63,13 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
 from .api import router as api_router
 from . import gallery as gallery_service
 from . import similarity as similarity_service
+from . import trash as trash_service
 from .db import backup_to, db, init_db, now, ROOT
 from .imports import (BatchError, approve_batch, approve_item, clear_processed_batches,
                       count_pending_batches, delete_batch, delete_item,
                       get_batch_detail, list_batches, list_pending_batches,
                       reject_batch, save_item)
-from .summaries import (SummaryError, create_summary, delete_summary, get_summary,
+from .summaries import (SummaryError, create_summary, get_summary,
                         list_summaries, load_summary_categories, update_summary)
 from .knowledge import (
     KnowledgeError,
@@ -169,6 +170,14 @@ def safe_back(raw: str, fallback: str) -> str:
     if raw.startswith("/") and not raw.startswith("//"):
         return raw
     return fallback
+
+
+def with_params(url: str, **params) -> str:
+    """在跳转地址上补查询参数（空值跳过），保留原有参数。"""
+    params = {key: value for key, value in params.items() if value}
+    if not params:
+        return url
+    return url + ("&" if "?" in url else "?") + urlencode(params)
 
 
 def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> str:
@@ -1062,6 +1071,7 @@ def render_question_list(request: Request, category_id: int = 0,
             ((current["id"],) if current is not None else ()),
         )}
         questions = conn.execute(sql, args).fetchall()
+        trash = trash_service.state(conn)
 
     base = f"/categories/{current['id']}" if current is not None else "/overview"
     tab_urls = {key: build_url(base, key, q) for key in STATUS_LABELS}
@@ -1076,6 +1086,7 @@ def render_question_list(request: Request, category_id: int = 0,
         questions=questions, current=current, counts=counts,
         total=sum(counts.values()), status=status, q=q,
         tab_urls=tab_urls, base=base, back=back, q_suffix=q_suffix,
+        trash=trash,
     )
 
 
@@ -1159,6 +1170,7 @@ def set_detail_page(request: Request, set_id: int, status: str = ""):
             "SELECT status, COUNT(*) FROM questions WHERE set_id = ? GROUP BY status",
             (set_id,),
         )}
+        trash = trash_service.state(conn)
     back = build_url(f"/lists/{set_id}", status)
     base = f"/lists/{set_id}"
     tab_urls = {key: build_url(base, key) for key in STATUS_LABELS}
@@ -1166,7 +1178,7 @@ def set_detail_page(request: Request, set_id: int, status: str = ""):
     q_suffix = "?" + urlencode({"from": "list", "back": back})
     return page(request, "set_detail.html", current=current, questions=questions,
                 counts=counts, total=sum(counts.values()), status=status,
-                tab_urls=tab_urls, back=back, q_suffix=q_suffix)
+                tab_urls=tab_urls, back=back, q_suffix=q_suffix, trash=trash)
 
 
 @app.post("/lists/{set_id}/delete")
@@ -1176,10 +1188,23 @@ def set_delete(set_id: int, cascade: str = Form("")):
     with db() as conn:
         if conn.execute("SELECT id FROM question_sets WHERE id = ?", (set_id,)).fetchone() is None:
             return redirect("/lists")
+        trashed = permanent = 0
         if cascade:
-            conn.execute("DELETE FROM questions WHERE set_id = ?", (set_id,))
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM questions WHERE set_id = ? ORDER BY id", (set_id,))]
+            for question_id in ids:
+                result = trash_service.move_question(conn, question_id)
+                if result.get("trashed"):
+                    trashed += 1
+                elif result.get("ok"):
+                    permanent += 1
         conn.execute("DELETE FROM question_sets WHERE id = ?", (set_id,))
-    return redirect("/lists")
+    if not cascade:
+        return redirect("/lists")
+    note = f"已删除清单，{trashed} 道题放进垃圾箱"
+    if permanent:
+        note += f"，{permanent} 道题因垃圾箱已满直接彻底删除"
+    return redirect(with_params("/lists", note=note))
 
 
 # ---------- 知识总结：标题 + Markdown 正文，复用题库分类 ----------
@@ -1204,8 +1229,9 @@ def summary_category_page(request: Request, category_id: int, q: str = ""):
         if current is None:
             return redirect("/summaries")
         summaries = list_summaries(conn, category_id, q)
+        trash = trash_service.state(conn)
     return page(request, "summary_list.html", current=current,
-                summaries=summaries, q=q.strip())
+                summaries=summaries, q=q.strip(), trash=trash)
 
 
 @app.get("/summaries/new")
@@ -1245,9 +1271,10 @@ def summary_detail_page(request: Request, summary_id: int):
         messages = get_qa_chat(conn, session["id"]) if session else []
         usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
                  if session else None)
+        trash = trash_service.state(conn)
     return page(request, "summary_detail.html", summary=summary, messages=messages,
                 usage=usage, context_window=get_context_window("summary_ask"),
-                thinking_available=supports_thinking("summary_ask"))
+                thinking_available=supports_thinking("summary_ask"), trash=trash)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -1288,8 +1315,66 @@ def summary_update(summary_id: int, category_id: int = Form(...),
 def summary_delete(summary_id: int, back: str = Form("")):
     back = safe_back(back, "/summaries")
     with db() as conn:
-        delete_summary(conn, summary_id)
-    return redirect(back)
+        result = trash_service.move_summary(conn, summary_id)
+    note = trash_service.move_note(result)
+    return redirect(with_params(back, note=note))
+
+
+# ---------- 垃圾箱：删掉的内容先放这里，可恢复；再删一次才彻底删除 ----------
+
+@app.get("/trash")
+def trash_page(request: Request, note: str = "", error: str = ""):
+    with db() as conn:
+        items = trash_service.list_items(conn)
+        state = trash_service.state(conn)
+    return page(request, "trash.html", items=items, trash=state,
+                kind_labels=trash_service.KIND_LABELS, note=note, error=error)
+
+
+@app.post("/trash/{item_id}/restore")
+def trash_restore(item_id: int):
+    with db() as conn:
+        try:
+            result = trash_service.restore(conn, item_id)
+        except trash_service.TrashError as exc:
+            return redirect(with_params("/trash", error=str(exc)))
+    # 恢复的题目等于重新入库：按相似题索引的开关补一下（失败只记日志，不影响恢复）
+    if result["kind"] == "question":
+        similarity_service.on_questions_saved([result["target_id"]])
+    label = trash_service.KIND_LABELS.get(result["kind"], "内容")
+    note = f"已恢复{label}「{trash_service.short_title(result['title'])}」"
+    if result["category_fallback"]:
+        note += f"，原分类已删除，已放进「{trash_service.FALLBACK_CATEGORY}」"
+    return redirect(with_params("/trash", note=note + "。"))
+
+
+@app.post("/trash/{item_id}/delete")
+def trash_delete(item_id: int):
+    """在垃圾箱里再删一次 = 彻底删除，不可恢复。"""
+    with db() as conn:
+        ok = trash_service.purge(conn, item_id)
+    if not ok:
+        return redirect(with_params("/trash", error="这条记录已经不在垃圾箱里了"))
+    return redirect(with_params("/trash", note="已彻底删除，无法恢复。"))
+
+
+@app.post("/trash/clear")
+def trash_clear():
+    with db() as conn:
+        count = trash_service.clear(conn)
+    if not count:
+        return redirect(with_params("/trash", note="垃圾箱本来就是空的。"))
+    return redirect(with_params("/trash", note=f"已清空垃圾箱，彻底删除 {count} 项。"))
+
+
+@app.post("/trash/capacity")
+def trash_capacity(value: str = Form("")):
+    with db() as conn:
+        try:
+            capacity = trash_service.set_capacity(conn, value)
+        except trash_service.TrashError as exc:
+            return redirect(with_params("/trash", error=str(exc)))
+    return redirect(with_params("/trash", note=f"垃圾箱容量已设为 {capacity} 项。"))
 
 
 # ---------- 分类 ----------
@@ -1590,8 +1675,9 @@ def question_delete(question_id: int, back: str = Form("")):
         if question is None:
             return redirect("/")
         category_id = question["module_id"]
-        conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
-    return redirect(safe_back(back, f"/categories/{category_id}"))
+        result = trash_service.move_question(conn, question_id)
+    note = trash_service.move_note(result)
+    return redirect(with_params(safe_back(back, f"/categories/{category_id}"), note=note))
 
 
 # ---------- 题目详情 / 回答 ----------
@@ -1679,6 +1765,7 @@ def question_detail(request: Request, question_id: int):
         )]
         # 打开详情就记一条浏览历史：一题只留一条，重复访问只刷新时间
         record_view(conn, question_id)
+        trash = trash_service.state(conn)
     # 面包屑只保留一条链：题库/分类/题目 或 题库/清单/题目；
     # 清单不在了就退回分类那条链，避免点进去落到空页面
     if origin == "list" and question_set is not None:
@@ -1721,6 +1808,7 @@ def question_detail(request: Request, question_id: int):
                 thinking_available=supports_thinking("reviewer"),
                 debate_thinking_available=supports_thinking("review_debate"),
                 edit_answer=edit == "answer", edit_review=edit == "review",
+                trash=trash,
                 ai_error=request.query_params.get("ai_error", ""),
                 ai_done=request.query_params.get("ai_done", ""))
 
