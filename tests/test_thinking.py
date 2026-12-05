@@ -290,12 +290,13 @@ class ReviewThinkingTest(unittest.TestCase):
     def test_long_blocks_fold_by_default(self):
         self.post(1)
         page = self.client.get(f"/questions/{self.question_id}").text
-        # 我的回答 / 思考过程 / 评价 / 标准回答都是折叠块，且默认收起
-        self.assertIn('<details class="fold answer-fold">', page)
+        # 评审里的思考过程 / 评价 / 标准回答都是折叠块，且默认收起
         for label in ("思考过程", "评价", "标准回答"):
             self.assertIn(f'<span class="fold-label">{label}</span>', page)
-        self.assertNotIn("fold\" open", page)
-        self.assertNotIn("answer-fold\" open", page)
+        self.assertNotIn('class="fold" open', page)
+        # 「我的回答」不折叠：正文直接摊开，方便和评审对照
+        self.assertNotIn("answer-fold", page)
+        self.assertIn('<div class="md answer-view">', page)
 
     def test_legacy_stream_keeps_reasoning(self):
         """单次调用方案（先生成答案再打分）同样不能把思考段丢掉。"""

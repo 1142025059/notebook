@@ -416,7 +416,7 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .core-idea .md > :last-child { margin-bottom: 0; }
 .core-idea .md ol, .core-idea .md ul { margin: 0; padding-left: 20px; }
 
-/* 可折叠的长文本块（我的回答 / 思考过程 / 评价 / 标准回答）：默认收起，
+/* 可折叠的长文本块（思考过程 / 评价 / 标准回答）：默认收起，
    摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感 */
 .fold { margin-top: 12px; }
 .fold > summary {
@@ -434,23 +434,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .fold > summary:hover { color: var(--text); }
 .fold-label { color: var(--ai); }
 .fold-meta { font-size: 12px; }
-/* 摘要里带首行预览（我的回答）：预览占满剩余宽度，字数贴右 */
-.fold-peek {
-  flex: 1;
-  min-width: 0;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.fold-peek + .fold-meta { flex: none; }
 .fold > .md, .fold > .think-body { margin-top: 8px; }
 /* 评审面板底色偏紫，摘要文字加深一档才看得出来 */
 .review .fold > summary { color: var(--text); }
-.answer-fold { margin-top: 0; }
-.answer-fold[open] > summary { margin-bottom: 4px; }
-/* 折叠后紧接的操作行（持久化 / 编辑回答）：留一点呼吸 */
-.answer-fold + .form-actions { margin-top: 10px; }
 .kp-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .kp-item { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .kp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }

@@ -87,18 +87,10 @@
     </div>
   </form>
   {% else %}
-  {% if answer %}
-  {# 回答正文默认折叠：摘要里带首行预览和字数，点开才看全文，页面不占长 #}
-  <details class="fold answer-fold">
-    <summary>
-      <span class="fold-peek">{{ answer.content|first_line }}</span>
-      <span class="fold-meta">{{ answer.content|length }} 字 · 点击展开</span>
-    </summary>
-    <div class="md answer-view">{{ answer.content|md }}</div>
-  </details>
-  {% else %}
-  <div class="md answer-view"><p class="muted">尚未填写回答。</p></div>
-  {% endif %}
+  {# 我的回答直接展开：这是要对照着看的主内容，不进折叠块（评审里的长文本才折叠） #}
+  <div class="md answer-view">
+    {% if answer %}{{ answer.content|md }}{% else %}<p class="muted">尚未填写回答。</p>{% endif %}
+  </div>
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
     <div class="btn-group">
