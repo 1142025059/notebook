@@ -109,6 +109,9 @@ CAPABILITIES = [
         "prompts": False,
         # 走 /embeddings 而不是 /chat/completions：配置页的「测试」要测向量接口
         "embeddings": True,
+        # 这个能力归相似题模块自己维护：入口在 /similarity，不在「AI 配置」首页列卡片
+        "hidden": True,
+        "owner_url": "/similarity",
     },
 ]
 
@@ -146,6 +149,15 @@ def uses_embeddings(key: str) -> bool:
     """该能力调的是 /embeddings（向量模型），不是对话接口。"""
     cap = get_capability(key)
     return bool(cap and cap.get("embeddings"))
+
+
+def visible_capabilities() -> list[dict]:
+    """「AI 配置」首页要列出来的能力。
+
+    hidden 的能力由它所属的模块自己维护配置（相似题向量模型归相似题页），
+    挂在 AI 配置首页只会让人以为它属于全局配置。
+    """
+    return [cap for cap in CAPABILITIES if not cap.get("hidden")]
 
 
 def get_schemes(key: str) -> list[dict]:

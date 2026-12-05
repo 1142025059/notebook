@@ -424,5 +424,76 @@ class ModelTestRouteTest(unittest.TestCase):
         self.assertEqual(emb.call_count, 0)
 
 
+class VectorModelHomeTest(unittest.TestCase):
+    """向量模型的配置入口归相似题模块：不再挂在「AI 配置」首页，也不挨着全局配置。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.provider_id = conn.execute(
+                "INSERT INTO ai_providers (name, base_url, api_key, created_at, updated_at) "
+                "VALUES ('本地', 'https://x/v1', 'k', ?, ?)",
+                (db.now(), db.now()),
+            ).lastrowid
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_ai_config_hides_vector_model(self):
+        html = self.client.get("/ai-config").text
+        self.assertNotIn("相似题向量模型", html)
+        self.assertNotIn('href="/similarity"', html)
+
+    def test_old_detail_url_redirects_to_similarity(self):
+        resp = self.client.get("/ai-config/similarity_vector", follow_redirects=False)
+        self.assertEqual(resp.status_code, 303)
+        self.assertEqual(resp.headers["location"], "/similarity")
+
+    def test_save_and_show_on_similarity_page(self):
+        resp = self.client.post("/similarity/model", data={
+            "provider_id": str(self.provider_id),
+            "model": "qwen3.7-text-embedding",
+        }, follow_redirects=False)
+        self.assertEqual(resp.status_code, 303)
+        self.assertIn("/similarity", resp.headers["location"])
+        self.assertIn("qwen3.7-text-embedding", self.client.get("/similarity").text)
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT provider_id, model FROM ai_capability_configs "
+                "WHERE capability = 'similarity_vector'").fetchall()
+        self.assertEqual([(r["provider_id"], r["model"]) for r in rows],
+                         [(self.provider_id, "qwen3.7-text-embedding")])
+
+    def test_save_replaces_previous_rows(self):
+        for model in ("old-model", "new-model"):
+            self.client.post("/similarity/model", data={
+                "provider_id": str(self.provider_id), "model": model,
+            }, follow_redirects=False)
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT model FROM ai_capability_configs WHERE capability = 'similarity_vector'"
+            ).fetchall()
+        self.assertEqual([r["model"] for r in rows], ["new-model"])
+
+    def test_rejects_incomplete_form(self):
+        resp = self.client.post("/similarity/model", data={"provider_id": "", "model": "x"},
+                                follow_redirects=False)
+        self.assertIn("error=", resp.headers["location"])
+        resp = self.client.post("/similarity/model",
+                                data={"provider_id": "9999", "model": "x"},
+                                follow_redirects=False)
+        self.assertIn("error=", resp.headers["location"])
+
+
 if __name__ == "__main__":
     unittest.main()

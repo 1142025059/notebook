@@ -19,10 +19,10 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .ai import chat_turn
-from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
+from .ai.capabilities import (DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes, supports_thinking,
-                              supports_tools, uses_embeddings)
+                              supports_tools, uses_embeddings, visible_capabilities)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
 from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
                                get_enabled_tool_names, get_max_steps,
@@ -377,7 +377,7 @@ def markdown_preview(body: PreviewIn):
 def ai_config_page(request: Request):
     """能力列表：每个能力一张小卡片（标题 + 简短介绍 + 配置概况），点进去做实际配置。"""
     cards = []
-    for cap in CAPABILITIES:
+    for cap in visible_capabilities():
         active_scheme = get_active_scheme(cap["key"])
         configs = get_capability_configs(cap["key"], active_scheme)
         complete = [
@@ -639,8 +639,12 @@ def ai_config_models(provider_id: int = 0):
 
 @app.get("/ai-config/{capability}")
 def ai_config_detail_page(request: Request, capability: str):
-    if get_capability(capability) is None:
+    cap = get_capability(capability)
+    if cap is None:
         return redirect("/ai-config")
+    if cap.get("hidden"):
+        # 由所属模块自己维护的能力（相似题向量模型）：配置入口在那边
+        return redirect(cap.get("owner_url") or "/ai-config")
     return _render_ai_config_detail(
         request, capability, scheme=request.query_params.get("scheme", ""))
 
@@ -945,10 +949,34 @@ def _similar_redirect(note: str = "", error: str = "") -> RedirectResponse:
 
 @app.get("/similarity")
 def similarity_page(request: Request, note: str = "", error: str = ""):
-    """相似题索引的配置页：覆盖情况 + 增量维护 + 新建题目时的自动入库策略。"""
+    """相似题索引的配置页：覆盖情况 + 向量模型 + 增量维护 + 新建题目时的自动入库策略。"""
     with db() as conn:
         data = similarity_service.stats(conn)
-    return page(request, "similarity.html", note=note, error=error, **data)
+    return page(request, "similarity.html", note=note, error=error,
+                providers=get_providers(), model_config=similarity_service.embedding_config(),
+                **data)
+
+
+@app.post("/similarity/model")
+def similarity_model_save(provider_id: str = Form(""), model: str = Form("")):
+    """保存语义召回用的向量模型：只引用「AI 配置」里已有的全局配置。
+
+    全局配置（接口地址 / API Key）归「AI 配置」维护，这里只选一条并填模型名——
+    相似题模块不该出现第二处填 Key 的地方。
+    """
+    raw_id = (provider_id or "").strip()
+    model = (model or "").strip()
+    if not raw_id or not model:
+        return _similar_redirect(error="向量模型要同时选择全局配置并填写模型名")
+    try:
+        pid = int(raw_id)
+    except ValueError:
+        return _similar_redirect(error="全局配置参数不合法")
+    if get_provider(pid) is None:
+        return _similar_redirect(error="所选的全局配置不存在，请先到「AI 配置 · 全局配置」新建")
+    similarity_service.save_embedding_config(pid, model)
+    return _similar_redirect(
+        note=f"向量模型已保存为「{model}」，点「增量生成语义索引」开始建向量")
 
 
 def _checked(value: str) -> str:

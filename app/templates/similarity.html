@@ -3,7 +3,7 @@
 {% block title %}相似题检索 · Notebook{% endblock %}
 {% block content %}
 <div class="breadcrumb">
-  <a href="/ai-config">AI 配置</a>
+  <a href="/">题库</a>
   <span>/</span>
   <span>相似题检索</span>
 </div>
@@ -22,7 +22,7 @@
       而「MCP 与 Function Calling 的区别」是并列实体的对比，不会被一起算进来。
     </p>
   </div>
-  <a class="btn" href="/ai-config">返回</a>
+  <a class="btn" href="/">返回</a>
 </div>
 
 {% if note %}<div class="flash">{{ note }}</div>{% endif %}
@@ -82,22 +82,39 @@
 
 <section class="card">
   <h2 class="section-title">语义召回使用的向量模型</h2>
-  <div class="sim-model">
+  <p class="muted">
+    语义这一路要调 <code>/embeddings</code> 给题干生成向量。向量模型只在这里用得上，
+    所以由相似题自己维护：全局配置（接口地址 / API Key）在「AI 配置」里建，这里选一条 + 填模型名。
+  </p>
+
+  <form class="sim-model-form" method="post" action="/similarity/model">
+    <label>全局配置
+      <select name="provider_id">
+        <option value="">选择全局配置</option>
+        {% for p in providers %}
+        <option value="{{ p.id }}" {% if model_config.provider_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>模型
+      <div class="kinput-row">
+        <input type="text" name="model" id="sim-model-input" value="{{ model_config.model or '' }}"
+               list="sim-model-options" placeholder="如 qwen3.7-text-embedding" autocomplete="off">
+        <button type="button" class="btn small" id="sim-model-test">测试</button>
+      </div>
+    </label>
+    <button class="btn primary small" type="submit">保存配置</button>
+    <div class="sim-model-note" id="sim-model-note"></div>
+  </form>
+  <datalist id="sim-model-options"></datalist>
+
+  <p class="src-note">
     {% if model %}
-    <span class="badge badge-mastered">已配置</span>
-    <span class="sim-model-name">{{ model }}</span>
-    <span class="muted">{{ provider }}</span>
+    当前生效：<b>{{ model }}</b>（{{ provider }}）。换了模型，旧向量全部作废，需要重新生成。
     {% else %}
-    <span class="badge badge-mid">未配置</span>
-    <span class="muted">不配置也能用，只是只有关键词召回，换个说法问的题就找不到了。</span>
+    还没配置。不配置也能用，只是只有关键词召回，换个说法问的题就找不到了。
     {% endif %}
-  </div>
-  <div class="form-actions">
-    <span class="muted">向量维度由模型决定；换了模型，旧向量全部作废，需要重新生成。</span>
-    <div class="btn-group">
-      <a class="btn small" href="/ai-config/similarity_vector">{{ '更换模型' if model else '去配置向量模型' }}</a>
-    </div>
-  </div>
+  </p>
 </section>
 
 <section class="card">
@@ -127,4 +144,62 @@
     </div>
   </form>
 </section>
+
+<script>
+(function () {
+  var form = document.querySelector('.sim-model-form');
+  if (!form) return;
+  var sel = form.querySelector('select[name=provider_id]');
+  var input = document.getElementById('sim-model-input');
+  var testBtn = document.getElementById('sim-model-test');
+  var note = document.getElementById('sim-model-note');
+  var options = document.getElementById('sim-model-options');
+
+  // 模型名不用背：选中全局配置后拉一次 /models 当输入建议，仍然可以手输
+  var loadedFor = '';
+  function loadModels() {
+    if (!sel.value || loadedFor === sel.value) return;
+    loadedFor = sel.value;
+    fetch('/ai-config/models?provider_id=' + encodeURIComponent(sel.value))
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) { loadedFor = ''; return; }
+        options.innerHTML = '';
+        (data.models || []).forEach(function (m) {
+          var opt = document.createElement('option');
+          opt.value = m;
+          options.appendChild(opt);
+        });
+      })
+      .catch(function () { loadedFor = ''; });
+  }
+  sel.addEventListener('change', loadModels);
+  input.addEventListener('focus', loadModels);
+
+  testBtn.addEventListener('click', function () {
+    if (!sel.value) { sel.focus(); return; }
+    var model = input.value.trim();
+    if (!model) { input.focus(); return; }
+    note.classList.remove('ok', 'err');
+    note.textContent = '测试中…';
+    testBtn.disabled = true;
+    var data = new FormData();
+    data.append('provider_id', sel.value);
+    data.append('model', model);
+    data.append('capability', 'similarity_vector');
+    fetch('/ai-config/model-test', { method: 'POST', body: data })
+      .then(function (res) { return res.json(); })
+      .then(function (r) {
+        note.textContent = (r.ok ? '可用 · ' : '不可用 · ') +
+          (r.ms ? r.ms + 'ms · ' : '') + r.note;
+        note.classList.add(r.ok ? 'ok' : 'err');
+      })
+      .catch(function () {
+        note.textContent = '测试请求失败，请重试';
+        note.classList.add('err');
+      })
+      .finally(function () { testBtn.disabled = false; });
+  });
+})();
+</script>
 {% endblock %}

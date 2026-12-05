@@ -3,7 +3,7 @@
 两套索引，互相独立、各自维护：
 
 - 关键词索引：只依赖题干文本，纯本地计算，随时可重建，不花钱；
-- 语义索引：依赖「AI 配置」里配好的向量模型（/embeddings），
+- 语义索引：依赖本页配置的向量模型（/embeddings，全局配置复用「AI 配置」里已有的），
   一次调用生成一批向量，结果按题缓存在库里。
 
 检索范围按分类隔离：Redis 的题只在 Redis 里找相似的，不会跨到 MySQL。
@@ -480,17 +480,44 @@ def vector_key(model: str) -> str:
     return f"{model}#{EMBED_VERSION}"
 
 
-def embedding_model() -> tuple:
-    """当前配置的向量模型；没配好返回 ("", "")。"""
+def embedding_config() -> dict:
+    """当前向量模型的那一条配置（含所引用的全局配置），没配置时返回空 dict。
+
+    相似题只用得到一个向量模型，所以只取优先级最高的第一条。
+    """
     from .ai.llm import get_capability_configs
 
-    for item in get_capability_configs("similarity_vector"):
-        model = (item.get("model") or "").strip()
-        base = (item.get("base_url") or "").strip()
-        key = (item.get("api_key") or "").strip()
-        if model and base and key:
-            return model, item["provider_name"]
+    rows = get_capability_configs("similarity_vector")
+    return rows[0] if rows else {}
+
+
+def embedding_model() -> tuple:
+    """当前配置的向量模型；没配好返回 ("", "")。"""
+    cfg = embedding_config()
+    model = (cfg.get("model") or "").strip()
+    base = (cfg.get("base_url") or "").strip()
+    key = (cfg.get("api_key") or "").strip()
+    if model and base and key:
+        return model, cfg.get("provider_name") or ""
     return "", ""
+
+
+def save_embedding_config(provider_id: int, model: str) -> None:
+    """保存向量模型：模块只维护一个向量模型，旧的几条一并清掉。
+
+    全局配置（接口地址 / API Key）仍归「AI 配置 · 全局配置」管，这里只记引用，
+    所以相似题页不需要碰 Key，也就不会把密钥散到第二个地方。
+    """
+    with db() as conn:
+        conn.execute(
+            "DELETE FROM ai_capability_configs WHERE capability = ?", ("similarity_vector",))
+        conn.execute(
+            "INSERT INTO ai_capability_configs "
+            "(capability, scheme, provider_id, model, context_window, sort_order, "
+            " created_at, updated_at) "
+            "VALUES (?, 'default', ?, ?, 0, 0, ?, ?)",
+            ("similarity_vector", provider_id, model, now(), now()),
+        )
 
 
 def index_vectors(conn, limit: int = 400) -> dict:
@@ -503,7 +530,7 @@ def index_vectors(conn, limit: int = 400) -> dict:
 
     model, _ = embedding_model()
     if not model:
-        return {"error": "还没有配置向量模型，请先到「AI 配置」完成「相似题向量模型」"}
+        return {"error": "还没有配置向量模型，请先在本页选一条全局配置并填写模型名"}
 
     vkey = vector_key(model)
     stored = {
