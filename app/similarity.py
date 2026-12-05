@@ -526,23 +526,26 @@ def save_embedding_config(provider_id: int, model: str) -> None:
 _VECTOR_LOCK = threading.Lock()
 
 
-def index_vectors(conn, limit: int = 400) -> dict:
+def index_vectors(conn, limit: int = 400, question_ids: list | None = None) -> dict:
     """增量生成语义索引：只处理缺失、题干改动或换了模型的题。
 
     幂等靠「按题比对 title_hash + 模型」实现：算过的题不会重算，所以点完一轮
     再点，pending 是 0、一次模型都不调，不会出现「点 N 次就调 N 倍」。
     但两个请求同时进来时都会先读到同一批 pending，于是各调一遍——所以再加
     一把锁，撞上就返回 busy，让页面提示「正在生成中」，不重复花钱。
+
+    传了 question_ids 就只处理这几道题（新建 / 改题干后的即时入库走这条），
+    不受 limit 截断——否则积压的旧题会把这批新题挤出窗口，新题永远轮不上。
     """
     if not _VECTOR_LOCK.acquire(blocking=False):
         return {"busy": True, "updated": 0, "pending": 0, "model": embedding_model()[0]}
     try:
-        return _index_vectors_locked(conn, limit)
+        return _index_vectors_locked(conn, limit, question_ids)
     finally:
         _VECTOR_LOCK.release()
 
 
-def _index_vectors_locked(conn, limit: int) -> dict:
+def _index_vectors_locked(conn, limit: int, question_ids: list | None = None) -> dict:
     """真正的生成流程，调用方必须已经拿到 _VECTOR_LOCK。"""
     from .ai.llm import AIError, embed_texts, resolve_configs
 
@@ -555,11 +558,24 @@ def _index_vectors_locked(conn, limit: int) -> dict:
         row["question_id"]: (row["title_hash"], row["model"])
         for row in conn.execute("SELECT question_id, title_hash, model FROM question_vector_index")
     }
+    if question_ids is not None:
+        # 显式指定题号：只认这几道，不按 limit 截断（limit 是给「全库增量」用的）
+        ids = [int(qid) for qid in question_ids if qid]
+        if not ids:
+            return {"updated": 0, "pending": 0, "model": model}
+        marks = ",".join("?" * len(ids))
+        candidates = conn.execute(
+            f"SELECT id, module_id, title FROM questions WHERE id IN ({marks}) ORDER BY id",
+            ids,
+        ).fetchall()
+    else:
+        candidates = conn.execute(
+            "SELECT id, module_id, title FROM questions ORDER BY id").fetchall()
     pending = [
-        row for row in conn.execute("SELECT id, module_id, title FROM questions ORDER BY id")
+        row for row in candidates
         if stored.get(row["id"]) != (title_hash(row["title"]), vkey)
     ]
-    if limit:
+    if limit and question_ids is None:
         pending = pending[:limit]
     if not pending:
         return {"updated": 0, "pending": 0, "model": model}
@@ -781,10 +797,11 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
 # ---------- 新建题目时的自动入库 ----------
 
 def on_questions_saved(question_ids: list) -> None:
-    """新建题目后的自动维护：按配置开关决定要不要立刻写进两套索引。
+    """新建 / 改题干后的自动维护：按配置开关决定要不要立刻写进两套索引。
 
     用独立连接、在调用方事务提交之后执行——语义入库要调模型，不能把写锁
-    一直攥在手里。任何失败都只记日志，绝不影响题目本身已经建好这件事。
+    一直攥在手里。任何失败都只记日志，绝不影响题目本身已经建好这件事；
+    但日志要带上题号，否则「开关开着却没生成」这种问题只能靠翻库猜。
     """
     ids = [int(qid) for qid in question_ids if qid]
     if not ids:
@@ -803,9 +820,25 @@ def on_questions_saved(question_ids: list) -> None:
                     index_keyword(conn, row["id"], row["module_id"], row["title"])
                 set_setting(conn, SETTING_KW_LAST, f"{now()}|{len(rows)}")
             want_vector = auto_vector_enabled(conn)
-        if want_vector and embedding_model()[0]:
-            index_vectors(limit=len(ids))
+        if not want_vector:
+            return
+        model, _ = embedding_model()
+        if not model:
+            return
+        # 语义入库只针对这一批题：不能顺手把历史积压一起算（那是在替用户花钱）
+        with db() as conn:
+            result = index_vectors(conn, question_ids=ids)
+        if result.get("error"):
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "新建题目后生成向量失败（题号 %s）：%s", ids, result["error"])
+        elif result.get("busy"):
+            import logging
+
+            logging.getLogger(__name__).info(
+                "上一轮语义索引还在跑，题号 %s 留待下次增量生成", ids)
     except Exception:  # noqa: BLE001 - 索引失败不该让新建题目失败
         import logging
 
-        logging.getLogger(__name__).exception("新建题目后自动维护相似索引失败")
+        logging.getLogger(__name__).exception("新建题目后自动维护相似索引失败（题号 %s）", ids)

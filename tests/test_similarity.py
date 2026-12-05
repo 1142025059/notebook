@@ -385,6 +385,58 @@ class VectorIndexTest(_Fixture):
         self.assertEqual(called.call_count, 1)
         self.assertEqual(sorted(bool(r.get("busy")) for r in results), [False, True])
 
+    def test_auto_vector_on_save_indexes_only_that_question(self):
+        """新建题目时开关打开：只给这一题生成向量，不顺手把历史积压一起算。
+
+        这里守的是两个曾经的坑：漏传连接会让整段被 except 静默吞掉；
+        按 limit 取「前 N 道待办」则会被积压的旧题挤掉，新题永远轮不上。
+        """
+        from app.ai import llm
+
+        with db.db() as conn:
+            similarity.set_setting(conn, similarity.SETTING_AUTO_VECTOR, "1")
+            fresh = self._add(conn, self.redis, "Redis 的集群方案怎么选？")
+
+        fake = [[0.1, 0.2, 0.3]]
+        with patch.object(similarity, "embedding_model", return_value=("fake-embed", "测试")), \
+                patch.object(llm, "resolve_configs", return_value=[("https://x", "k", "emb")]), \
+                patch.object(llm, "embed_texts", return_value=fake) as called:
+            similarity.on_questions_saved([fresh])
+
+        self.assertEqual(called.call_count, 1)
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT title_hash, model FROM question_vector_index WHERE question_id = ?",
+                (fresh,)).fetchone()
+            title = conn.execute(
+                "SELECT title FROM questions WHERE id = ?", (fresh,)).fetchone()["title"]
+            others = conn.execute(
+                "SELECT COUNT(*) AS n FROM question_vector_index WHERE question_id != ?",
+                (fresh,)).fetchone()["n"]
+        self.assertIsNotNone(row)
+        self.assertEqual(row["model"], similarity.vector_key("fake-embed"))
+        self.assertEqual(row["title_hash"], similarity.title_hash(title))
+        self.assertEqual(others, 0)
+
+    def test_auto_vector_switch_off_skips_model(self):
+        """开关关掉时一次模型都不调，题目本身照常建好。"""
+        from app.ai import llm
+
+        with db.db() as conn:
+            similarity.set_setting(conn, similarity.SETTING_AUTO_VECTOR, "0")
+            fresh = self._add(conn, self.redis, "Redis 的内存淘汰策略有哪些？")
+
+        with patch.object(similarity, "embedding_model", return_value=("fake-embed", "测试")), \
+                patch.object(llm, "embed_texts", return_value=[]) as called:
+            similarity.on_questions_saved([fresh])
+
+        self.assertEqual(called.call_count, 0)
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM question_vector_index WHERE question_id = ?", (fresh,)
+            ).fetchone()
+        self.assertIsNone(row)
+
 
 class SettingsFormTest(unittest.TestCase):
     def test_checkbox_values(self):
