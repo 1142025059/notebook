@@ -352,10 +352,10 @@ class ReviewThinkingTest(unittest.TestCase):
         self.assertNotIn("answer-fold", page)
         self.assertIn('<div class="md answer-view">', page)
 
-    def test_stream_panel_folds_comment_and_answer(self):
-        """流式弹层里的评价 / 标准回答和思考过程一样默认折叠，摘要带字数。"""
+    def test_stream_panel_folds_long_sections(self):
+        """流式弹层里的评价 / 标准回答 / 核心思路和思考过程一样默认折叠，摘要带字数。"""
         page = self.client.get(f"/questions/{self.question_id}").text
-        for name in ("comment", "answer"):
+        for name in ("comment", "answer", "core"):
             self.assertIn(
                 f'<details class="fold stream-sec" data-sec="{name}" hidden>', page)
             # 折叠段不能默认展开

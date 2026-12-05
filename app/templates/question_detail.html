@@ -404,7 +404,10 @@
         '<summary><span class="fold-label">标准回答</span><span class="fold-meta"></span></summary>' +
         '<pre class="stream-text"></pre>' +
       '</details>' +
-      '<div class="stream-sec" data-sec="core" hidden><h4>核心思路</h4><pre class="stream-text"></pre></div>' +
+      '<details class="fold stream-sec" data-sec="core" hidden>' +
+        '<summary><span class="fold-label">核心思路</span><span class="fold-meta"></span></summary>' +
+        '<pre class="stream-text"></pre>' +
+      '</details>' +
       '<div class="stream-err" hidden></div>' +
       '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
       '</div>';
@@ -471,9 +474,7 @@
         }
         // 核心思路是速记骨架，比标准回答先给出来，生成完就能开始记
         if (data.core_idea) {
-          var core = sec('core');
-          core.hidden = false;
-          core.querySelector('.stream-text').textContent = data.core_idea;
+          fill('core', data.core_idea);
         }
         panel.scrollTop = panel.scrollHeight;
       },
@@ -491,9 +492,7 @@
         }
         // 旧方案是单次调用，标准回答和分数都在同一条流里；point 方案不会命中。
         if (hasField(raw, 'core_idea')) {
-          var core = sec('core');
-          core.hidden = false;
-          core.querySelector('.stream-text').textContent = fieldOf(raw, 'core_idea');
+          fill('core', fieldOf(raw, 'core_idea'));
         }
         if (hasField(raw, 'standard_answer')) {
           fill('answer', fieldOf(raw, 'standard_answer'));
