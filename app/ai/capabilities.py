@@ -36,12 +36,12 @@ CAPABILITIES = [
             {
                 "key": "point",
                 "name": "两步逐点评分",
-                "desc": "先生成标准回答和要点清单，再逐点判定用户回答，分数由规则计算。",
+                "desc": "先生成标准回答、核心思路和要点清单，再逐点判定用户回答，分数由规则计算。",
                 "prompt_roles": [
                     {
                         "key": "reference",
                         "name": "参考生成",
-                        "desc": "只看题目，生成标准回答和要点清单；结果按题目缓存，同一题重复评审时复用。",
+                        "desc": "只看题目，生成标准回答、速记用的核心思路和要点清单；结果按题目缓存，同一题重复评审时复用。",
                     },
                     {
                         "key": "evaluate",
@@ -58,7 +58,7 @@ CAPABILITIES = [
                     {
                         "key": "default",
                         "name": "评审提示词",
-                        "desc": "输出顺序固定为 standard_answer → score → comment，先写答案再打分。",
+                        "desc": "输出顺序固定为 standard_answer → core_idea → score → comment，先写答案再打分。",
                     },
                 ],
             },
@@ -69,6 +69,8 @@ CAPABILITIES = [
         "name": "AI 评审辩论",
         "kind": "LLM 调用",
         "desc": "题目详情页「辩论」：用户对已有评审提问或质疑，AI 判定是只解释、质疑成立并修改评审，还是质疑不成立并说明理由。",
+        # 辩论弹层里提供「思考模式」按钮：按轮决定这一轮要不要先想清楚再下结论
+        "thinking": True,
     },
     {
         "key": "resume_quiz",

@@ -91,9 +91,9 @@ class ComputeScoreTest(unittest.TestCase):
 
 
 class ParseReferenceTest(unittest.TestCase):
-    def test_valid_reference(self):
-        raw = json.dumps({
-            "standard_answer": "标准回答",
+    def _raw(self, core_idea=None, answer="标准回答"):
+        data = {
+            "standard_answer": answer,
             "key_points": [
                 {"id": "kp1", "point": "要点一", "weight": "core",
                  "criteria": "讲清一", "common_mistakes": ""},
@@ -102,11 +102,38 @@ class ParseReferenceTest(unittest.TestCase):
                 {"id": "kp3", "point": "要点三", "weight": "minor",
                  "criteria": "", "common_mistakes": ""},
             ],
-        }, ensure_ascii=False)
+        }
+        if core_idea is not None:
+            data["core_idea"] = core_idea
+        return json.dumps(data, ensure_ascii=False)
+
+    def test_valid_reference(self):
+        raw = self._raw("1. 先说结论\n2. 再说为什么\n3. 最后说边界")
         reference = parse_reference(raw)
         self.assertEqual(len(reference.key_points), 3)
         self.assertEqual(reference.key_points[2].weight, "minor")
         self.assertTrue(reference.key_points[2].criteria)
+        self.assertEqual(reference.core_idea, "1. 先说结论\n2. 再说为什么\n3. 最后说边界")
+
+    def test_missing_core_idea_is_allowed(self):
+        # 自定义提示词没要这个字段时只退化成一个没有速记的评审，不该让整次调用失败
+        self.assertEqual(parse_reference(self._raw()).core_idea, "")
+
+    def test_core_idea_lines_are_cleaned(self):
+        raw = self._raw("  1. 先说结论  \n\n  2.   再说为什么\n")
+        self.assertEqual(parse_reference(raw).core_idea, "1. 先说结论\n2. 再说为什么")
+
+    def test_too_long_core_idea_is_cut_by_line(self):
+        # 速记不该变成第二份标准回答：超长按行截断，不报错也不截半句
+        long_line = "1. " + "很长的骨架句" * 40
+        raw = self._raw(long_line + "\n2. 第二句")
+        self.assertEqual(parse_reference(raw).core_idea, long_line)
+
+    def test_core_idea_is_not_sent_to_evaluation(self):
+        # 判定只看要点：核心思路不进 assistant 参考消息，省 token 也不干扰判定
+        payload = parse_reference(self._raw("1. 骨架")).payload()
+        self.assertNotIn("core_idea", payload)
+
 
     def test_requires_two_core_points(self):
         raw = json.dumps({

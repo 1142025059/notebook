@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 import app.db as db
 from app.ai.llm import AIError
 from app.ai.review_debate import (DebateResult, ReplyExtractor, build_messages,
-                                  parse_reply)
+                                  parse_reply, stream_turn)
 from app.main import app
 
 KEY_POINTS = [
@@ -162,6 +163,56 @@ class ReplyExtractorTest(unittest.TestCase):
         self.assertEqual(extractor.snapshot(), "第一段，第二段")
 
 
+class StreamTurnTest(unittest.TestCase):
+    """思考段只外发、不参与 reply 解析；关思考时即使网关回了思考段也丢掉。"""
+
+    def _run(self, deltas, thinking: bool):
+        with patch("app.ai.review_debate.chat_messages_stream",
+                   return_value=iter(deltas)) as stream:
+            gen = stream_turn([], [("http://x", "k", "m")], make_review(), ANSWER,
+                              thinking=thinking)
+            events = []
+            while True:
+                try:
+                    events.append(next(gen))
+                except StopIteration as stop:
+                    return events, stop.value, stream
+
+    def test_reasoning_forwarded_when_thinking_on(self):
+        from app.ai.llm import ReasoningDelta
+        events, result, stream = self._run(
+            [ReasoningDelta("先看要点三"), '{"verdict": "explain", "reply": "要点三没提',
+             '到"}'],
+            thinking=True,
+        )
+        self.assertTrue(stream.call_args.kwargs["thinking"])
+        self.assertEqual(events[0], {"type": "reasoning", "text": "先看要点三"})
+        self.assertEqual({e["type"] for e in events[1:]}, {"delta"})
+        self.assertEqual("".join(e["text"] for e in events[1:]), "要点三没提到")
+        self.assertEqual(result.verdict, "explain")
+        self.assertEqual(result.reply, "要点三没提到")
+        self.assertEqual(result.reasoning, "先看要点三")
+
+    def test_reasoning_dropped_when_thinking_off(self):
+        from app.ai.llm import ReasoningDelta
+        events, result, stream = self._run(
+            [ReasoningDelta("网关硬塞的思考"), '{"verdict": "explain", "reply": "解释"}'],
+            thinking=False,
+        )
+        self.assertFalse(stream.call_args.kwargs["thinking"])
+        self.assertEqual([e["type"] for e in events], ["delta"])
+        self.assertEqual(result.reasoning, "")
+
+    def test_schema_enumerates_current_point_ids(self):
+        # 结构化输出把 point_id 枚举成当前评审的要点，模型编不出清单外的 id
+        _events, _result, stream = self._run(
+            ['{"verdict": "explain", "reply": "解释"}'], thinking=False)
+        schema = stream.call_args.kwargs["schema"]
+        item = (schema["properties"]["review"]["anyOf"][1]
+                ["properties"]["judgments"]["items"])
+        self.assertEqual(item["properties"]["point_id"]["enum"], ["kp1", "kp2", "kp3"])
+
+
 class DebateRouteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -202,11 +253,11 @@ class DebateRouteTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
-    def _post(self, content: str) -> str:
+    def _post(self, content: str, thinking: bool = False) -> str:
         with patch("app.main.resolve_configs", return_value=[("http://x", "k", "m")]):
             res = self.client.post(
                 f"/questions/{self.question_id}/review/debate/stream",
-                json={"content": content},
+                json={"content": content, "thinking": thinking},
             )
         return res.text
 
@@ -231,8 +282,8 @@ class DebateRouteTest(unittest.TestCase):
                                 (self.question_id,)).fetchone()
 
     def test_explain_does_not_touch_review(self):
-        def fake_stream(messages, cfgs, review, answer_content):
-            yield "因为要点三"
+        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+            yield {"type": "delta", "text": "因为要点三"}
             return DebateResult(verdict="explain", reply="因为要点三没提到", model="m")
 
         with patch("app.main.stream_debate_turn", fake_stream):
@@ -258,8 +309,8 @@ class DebateRouteTest(unittest.TestCase):
         result = parse_reply(json.dumps(accept_payload(judgments, score=1), ensure_ascii=False),
                              make_review(), ANSWER)
 
-        def fake_stream(messages, cfgs, review, answer_content):
-            yield "你说得对"
+        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+            yield {"type": "delta", "text": "你说得对"}
             return result
 
         with patch("app.main.stream_debate_turn", fake_stream):
@@ -273,7 +324,7 @@ class DebateRouteTest(unittest.TestCase):
         self.assertEqual(review["scheme"], "point")
 
     def test_failed_turn_rolls_back_user_message(self):
-        def fake_stream(messages, cfgs, review, answer_content):
+        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
             raise AIError("模型没有返回有效回复")
             yield  # pragma: no cover - 生成器占位
 
@@ -299,8 +350,9 @@ class DebateRouteTest(unittest.TestCase):
                 (self.question_id, db.now()),
             )
             conn.execute(
-                "INSERT INTO review_debates (question_id, role, content, verdict, changed, created_at) "
-                "VALUES (?, 'assistant', '因为……', 'explain', 0, ?)",
+                "INSERT INTO review_debates (question_id, role, content, verdict, changed, "
+                "reasoning, created_at) VALUES (?, 'assistant', '因为……', 'explain', 0, "
+                "'先想了一遍', ?)",
                 (self.question_id, db.now()),
             )
         html = self.client.get(f"/questions/{self.question_id}").text
@@ -308,6 +360,17 @@ class DebateRouteTest(unittest.TestCase):
         self.assertIn('id="debate-count">2</span> 条）', html)
         self.assertIn('id="debate-list"', html)
         self.assertIn('id="debate-mask"', html)
+        # 落库的思考过程在记录里折叠展示
+        self.assertIn('先想了一遍', html)
+
+    def test_debate_panel_puts_close_and_send_in_one_row(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+        # 「关闭」和「发送」必须在同一个 .chat-tools 行里，否则会换行到输入框下面
+        row = re.search(r'<div class="chat-tools">(.*?)</div>', html, re.S)
+        self.assertIsNotNone(row)
+        self.assertIn('id="debate-think"', row.group(1))
+        self.assertIn('id="debate-close"', row.group(1))
+        self.assertIn('id="debate-send"', row.group(1))
 
     def test_records_block_is_hidden_when_empty(self):
         html = self.client.get(f"/questions/{self.question_id}").text
@@ -316,8 +379,8 @@ class DebateRouteTest(unittest.TestCase):
         self.assertIn('id="debate-count">0</span> 条）', html)
 
     def test_done_event_carries_record_fields_for_live_append(self):
-        def fake_stream(messages, cfgs, review, answer_content):
-            yield "因为要点三"
+        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+            yield {"type": "delta", "text": "因为要点三"}
             return DebateResult(verdict="explain", reply="因为要点三没提到", model="m-x")
 
         with patch("app.main.stream_debate_turn", fake_stream):
@@ -326,6 +389,30 @@ class DebateRouteTest(unittest.TestCase):
         self.assertEqual(done["model"], "m-x")
         self.assertTrue(done["created_at"])
         self.assertTrue(done["user_created_at"])
+
+    def test_thinking_streams_reasoning_and_stores_it(self):
+        seen = {}
+
+        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+            seen["thinking"] = thinking
+            yield {"type": "reasoning", "text": "先看要点三的判定依据"}
+            yield {"type": "delta", "text": "因为要点三"}
+            return DebateResult(verdict="explain", reply="因为要点三没提到", model="m",
+                                reasoning="先看要点三的判定依据")
+
+        with patch("app.main.stream_debate_turn", fake_stream):
+            events = self._events(self._post("为什么说要点三缺失？", thinking=True))
+        self.assertTrue(seen["thinking"])          # 前端开关透传到生成器
+        self.assertEqual([name for name, _ in events], ["reasoning", "delta", "done"])
+        self.assertEqual(events[0][1]["t"], "先看要点三的判定依据")
+        self.assertEqual(events[-1][1]["reasoning"], "先看要点三的判定依据")
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT reasoning FROM review_debates "
+                "WHERE question_id = ? AND role = 'assistant'",
+                (self.question_id,),
+            ).fetchone()
+        self.assertEqual(row["reasoning"], "先看要点三的判定依据")
 
     def test_clear_removes_history_only(self):
         with db.db() as conn:

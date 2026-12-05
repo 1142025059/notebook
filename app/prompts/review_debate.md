@@ -34,6 +34,7 @@
 - `score`：0-5 的整数。逐点方案（有 `key_points`）下分数由代码按判定规则重算，你写的分数只作参考；请把判定改对，分数自然会跟着变。
 - `comment`：修改后的完整评价（Markdown），保持原有的写法风格，只改需要改的部分。
 - `standard_answer`：修改后的完整标准回答（Markdown）。质疑不涉及标准回答时，原样返回当前内容。
+- `core_idea`：修改后的核心思路（3-5 行短句，一行一句骨架，`1. 2. 3.` 开头，整段不超过 120 字）。只有质疑改到了标准回答的内容时才需要同步改；不涉及就原样返回当前内容，当前没有就留空字符串。
 - `judgments`：逐点方案下必须给出完整的逐点判定数组，每条含 `point_id` / `status` / `quote` / `reason`，覆盖 `key_points` 里的每一个 `point_id`，不能增删 point_id。`status` 取 `covered` / `partial` / `wrong` / `missing`；`quote` 必须是用户回答里的原文，逐字复制，`missing` 时留空字符串；改了状态就要同步改 `reason`。
 - `expression`：`good` 或 `poor`。
 
@@ -63,6 +64,7 @@
     "score": 3,
     "comment": "修改后的完整评价",
     "standard_answer": "修改后的完整标准回答",
+    "core_idea": "1. 第一句骨架\n2. 第二句骨架",
     "judgments": [
       {"point_id": "kp1", "status": "covered", "quote": "用户回答原文", "reason": "判定理由"}
     ],

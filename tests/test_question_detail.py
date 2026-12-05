@@ -76,5 +76,56 @@ class QuestionDeleteTest(unittest.TestCase):
         self.assertEqual(res.headers["location"], f"/categories/{self.category_id}")
 
 
+class ReviewCoreIdeaTest(unittest.TestCase):
+    """核心思路：详情页直接展示（不折叠），也能人工改。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            module_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('网络', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            ts = db.now()
+            self.question_id = conn.execute(
+                "INSERT INTO questions (module_id, title, created_at, updated_at) "
+                "VALUES (?, 'TCP 拥塞控制怎么走？', ?, ?)",
+                (module_id, ts, ts),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO reviews (question_id, score, comment, standard_answer, "
+                "core_idea, created_at) VALUES (?, 3, '评语', '标准回答', "
+                "'1. cwnd 指数增长\n2. 丢包减半', ?)",
+                (self.question_id, ts),
+            )
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_core_idea_is_shown_on_detail_page(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+        self.assertIn("核心思路", html)
+        self.assertIn("cwnd 指数增长", html)
+
+    def test_core_idea_can_be_edited_manually(self):
+        res = self.client.post(
+            f"/questions/{self.question_id}/review/save",
+            data={"score": 3, "comment": "评语", "standard_answer": "标准回答",
+                  "core_idea": "1. 只有一句"},
+            follow_redirects=False,
+        )
+        self.assertEqual(res.status_code, 303)
+        with db.db() as conn:
+            row = conn.execute("SELECT core_idea FROM reviews WHERE question_id = ?",
+                               (self.question_id,)).fetchone()
+        self.assertEqual(row["core_idea"], "1. 只有一句")
+
+
 if __name__ == "__main__":
     unittest.main()

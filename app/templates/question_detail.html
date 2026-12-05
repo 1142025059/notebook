@@ -177,6 +177,9 @@
     <label>评价（回答得怎么样，有哪些关键错误、表达不当或缺漏）
       <textarea name="comment" rows="6" data-md placeholder="支持 Markdown">{{ review.comment if review else '' }}</textarea>
     </label>
+    <label>核心思路（速记骨架：3-5 行短句，先记住这几条，再顺着往外扩成完整回答）
+      <textarea name="core_idea" rows="4" data-md placeholder="1. 先答什么&#10;2. 再答什么&#10;3. 关键结论 / 判断">{{ review.core_idea if review else '' }}</textarea>
+    </label>
     <label>标准回答（面试参考答案，答到要点即可，不过分扩展）
       <textarea name="standard_answer" rows="8" data-md placeholder="支持 Markdown">{{ review.standard_answer if review else '' }}</textarea>
     </label>
@@ -215,6 +218,16 @@
       </summary>
       <div class="think-body">{{ review.reasoning }}</div>
     </details>
+    {% endif %}
+    {% if review.core_idea %}
+    {# 核心思路是速记，不折叠：它很短，要的就是一眼看到、反复扫几遍就记住 #}
+    <div class="core-idea">
+      <div class="core-idea-head">
+        <span class="core-idea-label">核心思路</span>
+        <span class="core-idea-hint">先记住这几条，答题时顺着往外扩</span>
+      </div>
+      <div class="md">{{ review.core_idea|md }}</div>
+    </div>
     {% endif %}
     {% if review.comment %}
     {# 评价 / 标准回答同样默认折叠：页面先给结论和入口，正文点开再看 #}
@@ -272,6 +285,16 @@
           {% endif %}
           <span class="muted">{{ d.created_at[:16] }}{% if d.model %} · {{ d.model }}{% endif %}</span>
         </div>
+        {% if d.reasoning %}
+        {# 这一轮开了思考模式：思考过程折叠在回应上方，不占版面 #}
+        <details class="fold">
+          <summary>
+            <span class="fold-label">思考过程</span>
+            <span class="fold-meta">{{ d.reasoning|length }} 字 · 点击展开</span>
+          </summary>
+          <div class="think-body">{{ d.reasoning }}</div>
+        </details>
+        {% endif %}
         <div class="md">{{ d.content|md }}</div>
       </div>
       {% endfor %}
@@ -380,6 +403,7 @@
       '<div class="stream-sec" data-sec="judgments" hidden><h4>逐点判定</h4><div class="stream-judgments"></div></div>' +
       '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
       '<div class="stream-sec" data-sec="comment" hidden><h4>评价</h4><pre class="stream-text"></pre></div>' +
+      '<div class="stream-sec" data-sec="core" hidden><h4>核心思路</h4><pre class="stream-text"></pre></div>' +
       '<div class="stream-sec" data-sec="answer" hidden><h4>标准回答</h4><pre class="stream-text"></pre></div>' +
       '<div class="stream-err" hidden></div>' +
       '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
@@ -439,6 +463,12 @@
           answer.hidden = false;
           answer.querySelector('.stream-text').textContent = data.standard_answer;
         }
+        // 核心思路是速记骨架，比标准回答先给出来，生成完就能开始记
+        if (data.core_idea) {
+          var core = sec('core');
+          core.hidden = false;
+          core.querySelector('.stream-text').textContent = data.core_idea;
+        }
         panel.scrollTop = panel.scrollHeight;
       },
       update: function (text) {
@@ -454,6 +484,11 @@
             '已判定 ' + count + ' 个要点…';
         }
         // 旧方案是单次调用，标准回答和分数都在同一条流里；point 方案不会命中。
+        if (hasField(raw, 'core_idea')) {
+          var core = sec('core');
+          core.hidden = false;
+          core.querySelector('.stream-text').textContent = fieldOf(raw, 'core_idea');
+        }
         if (hasField(raw, 'standard_answer')) {
           var answer = sec('answer');
           answer.hidden = false;
@@ -597,13 +632,18 @@
       <textarea id="debate-input" rows="2" maxlength="4000" autocomplete="off"
                 title="Enter 发送，Shift+Enter 换行"
                 placeholder="说出你的疑问或质疑，例如「为什么说我漏了 XXX？」"></textarea>
+      {# 底部一行放完：左边思考开关，右边「关闭 / 发送」并排（靠右由
+         .debate-panel .chat-tools 的 justify-content 控制，见 app.css） #}
       <div class="chat-tools">
+        {% if debate_thinking_available %}
+        {# 思考模式：按轮开关（状态记在本地），只影响这一轮辩论；点击不提交表单 #}
+        <button class="btn toggle" type="button" id="debate-think" aria-pressed="false"
+                title="开启后这一轮先深度思考再下结论（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+        {% endif %}
+        <button type="button" class="btn small ghost" id="debate-close">关闭</button>
         <button class="btn primary" type="submit" id="debate-send">发送</button>
       </div>
     </form>
-    <div class="stream-foot">
-      <button type="button" class="btn small ghost" id="debate-close">关闭</button>
-    </div>
   </div>
 </div>
 <script type="application/json" id="debate-history">{{ debates|tojson }}</script>
@@ -620,6 +660,7 @@
   var sendBtn = document.getElementById('debate-send');
   var closeBtn = document.getElementById('debate-close');
   var stat = document.getElementById('debate-stat');
+  var thinkBtn = document.getElementById('debate-think');
   var url = openBtn.getAttribute('data-debate-url');
   var storeKey = 'nb:debate-open:' + openBtn.getAttribute('data-debate-qid');
   var VERDICT_CLASS = { explain: 'badge-mid', accept: 'badge-mastered', reject: 'badge-wrong' };
@@ -627,6 +668,29 @@
   try {
     VERDICT_LABEL = JSON.parse(document.getElementById('debate-verdicts').textContent || '{}');
   } catch (_) {}
+
+  // 思考模式：按轮开关，状态记在本地（和问答页「深度思考」同一套约定），
+  // 只影响这一轮辩论，不写进 AI 配置
+  var thinkOn = false;
+  try { thinkOn = localStorage.getItem('nb:think:review_debate') === '1'; } catch (_) {}
+  function syncThink() {
+    if (!thinkBtn) return;
+    thinkBtn.classList.toggle('on', thinkOn);
+    thinkBtn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
+    thinkBtn.title = thinkOn
+      ? '这一轮会先深度思考再下结论（点击关闭）；思考过程在回应上方折叠展示'
+      : '开启后这一轮先深度思考再下结论（更慢、更费 token）；思考过程默认折叠';
+  }
+  if (thinkBtn) {
+    thinkBtn.addEventListener('click', function () {
+      thinkOn = !thinkOn;
+      try { localStorage.setItem('nb:think:review_debate', thinkOn ? '1' : '0'); } catch (_) {}
+      syncThink();
+      input.focus();
+    });
+  }
+  syncThink();
+
   var abort = null;
   var painted = false;
   var chat = window.nbChatInput
@@ -665,6 +729,31 @@
     return { item: item, meta: meta, body: body };
   }
 
+  // 思考块：和评审结论上方同一个 .fold 折叠块，插在回应正文上方。
+  // 生成中展开、只更新摘要里的字数，开始出正文就收起。
+  function makeThink(host, before, text) {
+    var box = document.createElement('details');
+    box.className = 'fold';
+    box.open = !text;
+    var sum = document.createElement('summary');
+    var label = document.createElement('span');
+    label.className = 'fold-label';
+    label.textContent = text ? '思考过程' : '思考中';
+    var meta = document.createElement('span');
+    meta.className = 'fold-meta';
+    meta.textContent = text ? text.length + ' 字 · 点击展开' : '';
+    sum.appendChild(label);
+    sum.appendChild(meta);
+    box.appendChild(sum);
+    var body = document.createElement('div');
+    body.className = 'think-body';
+    body.textContent = text || '';
+    box.appendChild(body);
+    if (before && before.parentNode === host) host.insertBefore(box, before);
+    else host.appendChild(box);
+    return { box: box, body: body, meta: meta, label: label };
+  }
+
   function paintHistory() {
     if (painted) return;
     painted = true;
@@ -681,6 +770,7 @@
                             (row.changed ? ' · 已修改评审' : '');
         made.meta.appendChild(badge);
       }
+      if (row.reasoning) makeThink(made.item, made.body, row.reasoning);
       if (row.role === 'user') made.body.textContent = row.content;
       else mdInto(made.body, row.content || '');
     });
@@ -719,6 +809,7 @@
     body.className = 'md';
     mdInto(body, row.content || '');
     item.appendChild(body);
+    if (row.reasoning) makeThink(item, body, row.reasoning);
     recordsList.appendChild(item);
     if (recordsBox) recordsBox.hidden = false;
     if (recordsCount) {
@@ -761,17 +852,35 @@
     var user = makeItem('user');
     user.body.textContent = text;
     var ai = makeItem('assistant');
-    var bubble = window.nbStreamBubble ? window.nbStreamBubble(ai.body) : null;
+    // 正文气泡和思考块都按需创建：开了思考模式先出思考块，第一段正文到了再起气泡，
+    // 免得中间挂一个空白气泡
+    var bubble = null;
+    var think = null;
+
+    function ensureBubble() {
+      if (!bubble && window.nbStreamBubble) bubble = window.nbStreamBubble(ai.body);
+      return bubble;
+    }
+    function ensureThink() {
+      if (!think) think = makeThink(ai.item, ai.body);
+      return think;
+    }
+    function finishThink() {
+      if (!think || !think.box.open) return;
+      think.box.open = false;
+      think.label.textContent = '思考过程';
+      think.meta.textContent = think.body.textContent.length + ' 字 · 点击展开';
+    }
 
     var ctrl = new AbortController();
     abort = ctrl;
     setBusy(true);
-    stat.textContent = 'AI 正在判断…';
+    stat.textContent = thinkOn ? 'AI 正在思考…' : 'AI 正在判断…';
 
     fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: text }),
+      body: JSON.stringify({ content: text, thinking: thinkOn }),
       signal: ctrl.signal
     }).then(function (res) {
       // 校验类错误直接回 JSON，不是流
@@ -793,14 +902,24 @@
         if (!dataStr) return;
         var data;
         try { data = JSON.parse(dataStr); } catch (_) { return; }
-        if (ev === 'delta') {
-          if (bubble) bubble.push(data.t);
+        if (ev === 'reasoning') {
+          var made = ensureThink();
+          made.body.textContent += data.t;
+          made.meta.textContent = made.body.textContent.length + ' 字';
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'delta') {
+          finishThink();          // 开始出正文就收起思考，避免一直占着屏幕
+          var live = ensureBubble();
+          if (live) live.push(data.t);
           else ai.body.textContent += data.t;
           log.scrollTop = log.scrollHeight;
         } else if (ev === 'done') {
           abort = null;
           setBusy(false);
-          if (bubble) bubble.finish(data.reply || '');
+          if (data.reasoning) ensureThink().body.textContent = data.reasoning;
+          finishThink();
+          var out = ensureBubble();
+          if (out) out.finish(data.reply || '');
           else ai.body.textContent = data.reply || '';
           var badge = document.createElement('span');
           badge.className = 'badge ' + (VERDICT_CLASS[data.verdict] || 'badge-mid');
@@ -813,7 +932,8 @@
                          created_at: data.user_created_at || '' });
           appendRecord({ role: 'assistant', content: data.reply || '',
                          verdict: data.verdict, changed: data.changed,
-                         model: data.model || '', created_at: data.created_at || '' });
+                         model: data.model || '', created_at: data.created_at || '',
+                         reasoning: data.reasoning || '' });
           if (data.changed) {
             stat.textContent = '评审已按你的质疑修改，页面即将刷新…';
             try { sessionStorage.setItem(storeKey, '1'); } catch (_) {}

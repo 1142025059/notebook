@@ -2,10 +2,12 @@ import json
 import unittest
 from unittest.mock import patch
 
-from app.ai import llm
+from app.ai import llm, reviewer
 from app.ai.llm import (AIError, _NONSTREAM_EXTRAS, _STREAM_EXTRAS, _with_schema,
                         chat_messages, chat_messages_stream, response_format)
 from app.ai.resume_quiz import TURN_SCHEMA
+from app.ai.review_debate import debate_schema
+from app.ai.reviewer import (LEGACY_SCHEMA, REFERENCE_SCHEMA, evaluation_schema)
 
 
 class FakeResponse:
@@ -146,6 +148,186 @@ class TurnSchemaTest(unittest.TestCase):
         self.assertFalse(TURN_SCHEMA["additionalProperties"])
         self.assertEqual(set(TURN_SCHEMA["required"]), set(TURN_SCHEMA["properties"]))
         self.assertEqual(set(TURN_SCHEMA["properties"]), {"say", "question", "done"})
+
+
+# 有的网关不认可选关键字（minItems / maxItems / pattern……），写上只会换来一次
+# 400。评审的 schema 统一只用这套最保守的关键字。
+_ALLOWED_KEYS = {"title", "description", "type", "properties", "required",
+                 "additionalProperties", "items", "enum", "anyOf"}
+
+
+def assert_strict(testcase, schema, path="schema"):
+    """递归检查 strict 模式硬性要求：object 必须收口且属性全必填。"""
+    for key in schema:
+        testcase.assertIn(key, _ALLOWED_KEYS, f"{path} 用了不保守的关键字 {key}")
+    if "properties" in schema:
+        testcase.assertFalse(schema.get("additionalProperties"), f"{path} 没关 additionalProperties")
+        testcase.assertEqual(set(schema["required"]), set(schema["properties"]),
+                             f"{path} 的 required 和 properties 不一致")
+        for name, sub in schema["properties"].items():
+            assert_strict(testcase, sub, f"{path}.{name}")
+    if schema.get("type") == "array":
+        assert_strict(testcase, schema["items"], f"{path}[]")
+    for index, sub in enumerate(schema.get("anyOf", [])):
+        if sub.get("type") != "null":
+            assert_strict(testcase, sub, f"{path}.anyOf[{index}]")
+
+
+class ReviewSchemaTest(unittest.TestCase):
+    """AI 评审 / 辩论的 schema：形状、枚举、以及「按当前要点枚举 point_id」。"""
+
+    def test_schemas_are_strict(self):
+        for name, schema in (
+            ("REFERENCE_SCHEMA", REFERENCE_SCHEMA),
+            ("LEGACY_SCHEMA", LEGACY_SCHEMA),
+            ("evaluation_schema", evaluation_schema(["kp1", "kp2"])),
+            ("debate_schema", debate_schema(["kp1", "kp2"])),
+            ("debate_schema(no points)", debate_schema([])),
+        ):
+            with self.subTest(schema=name):
+                assert_strict(self, schema)
+
+    def test_reference_schema_fields(self):
+        self.assertEqual(set(REFERENCE_SCHEMA["properties"]),
+                         {"standard_answer", "core_idea", "key_points"})
+        item = REFERENCE_SCHEMA["properties"]["key_points"]["items"]
+        self.assertEqual(set(item["properties"]),
+                         {"id", "point", "weight", "criteria", "common_mistakes"})
+        self.assertEqual(item["properties"]["weight"]["enum"], ["core", "minor"])
+
+    def test_legacy_schema_score_is_integer(self):
+        self.assertEqual(LEGACY_SCHEMA["properties"]["score"]["type"], "integer")
+
+    def test_evaluation_schema_enumerates_point_ids(self):
+        schema = evaluation_schema(["kp1", "kp2", "kp3"])
+        item = schema["properties"]["judgments"]["items"]
+        self.assertEqual(item["properties"]["point_id"]["enum"], ["kp1", "kp2", "kp3"])
+        self.assertEqual(item["properties"]["status"]["enum"],
+                         ["covered", "partial", "wrong", "missing"])
+        self.assertEqual(schema["properties"]["expression"]["enum"], ["good", "poor"])
+
+    def test_debate_schema_allows_null_review(self):
+        schema = debate_schema(["kp1"])
+        self.assertEqual(schema["properties"]["verdict"]["enum"],
+                         ["explain", "accept", "reject"])
+        kinds = [item.get("type") for item in schema["properties"]["review"]["anyOf"]]
+        self.assertIn("null", kinds)
+        review_obj = schema["properties"]["review"]["anyOf"][1]
+        self.assertEqual(set(review_obj["required"]),
+                         {"score", "comment", "standard_answer", "judgments", "expression"})
+        item = review_obj["properties"]["judgments"]["items"]
+        self.assertEqual(item["properties"]["point_id"]["enum"], ["kp1"])
+
+    def test_debate_schema_without_points_uses_plain_id(self):
+        # 旧方案 / 人工评审没有要点清单：point_id 不能枚举成空数组（非法 schema）
+        item = (debate_schema([])["properties"]["review"]["anyOf"][1]
+                ["properties"]["judgments"]["items"])
+        self.assertEqual(item["properties"]["point_id"]["type"], "string")
+        self.assertNotIn("enum", item["properties"]["point_id"])
+
+
+class ReviewSchemaWiringTest(unittest.TestCase):
+    """评审的三个调用点都要真的把 schema 下发下去，而不是只定义了常量。"""
+
+    def test_reference_generation_sends_schema(self):
+        seen = {}
+
+        def fake_chat(system, user, cfgs=None, used_out=None, schema=None):
+            seen["schema"] = schema
+            return json.dumps({
+                "standard_answer": "标准回答",
+                "core_idea": "1. 骨架",
+                "key_points": [
+                    {"id": "kp1", "point": "要点一", "weight": "core",
+                     "criteria": "讲清一", "common_mistakes": ""},
+                    {"id": "kp2", "point": "要点二", "weight": "core",
+                     "criteria": "讲清二", "common_mistakes": ""},
+                    {"id": "kp3", "point": "要点三", "weight": "minor",
+                     "criteria": "", "common_mistakes": ""},
+                ],
+            }, ensure_ascii=False)
+
+        with patch.object(reviewer, "chat", fake_chat):
+            reference = reviewer.generate_reference("题目", "Redis",
+                                                    cfgs=[("http://x", "k", "m")])
+        self.assertEqual(seen["schema"], REFERENCE_SCHEMA)
+        self.assertEqual(len(reference.key_points), 3)
+
+    def _reference(self):
+        return reviewer.Reference(
+            standard_answer="标准回答",
+            key_points=[
+                reviewer.KeyPoint(id="kp1", point="要点一", weight="core", criteria="c1"),
+                reviewer.KeyPoint(id="kp2", point="要点二", weight="core", criteria="c2"),
+            ],
+        )
+
+    def test_evaluation_sends_schema_with_current_ids(self):
+        seen = {}
+
+        def fake_chat_messages(messages, cfgs=None, used_out=None, schema=None):
+            seen["schema"] = schema
+            return json.dumps({
+                "judgments": [
+                    {"point_id": "kp1", "status": "covered", "quote": "回答句一", "reason": "讲了"},
+                    {"point_id": "kp2", "status": "missing", "quote": "", "reason": "没提"},
+                ],
+                "expression": "good",
+                "comment": "评语",
+            }, ensure_ascii=False)
+
+        with patch.object(reviewer, "chat_messages", fake_chat_messages):
+            evaluation = reviewer.evaluate_answer(self._reference(), "题目", "回答句一",
+                                                  cfgs=[("http://x", "k", "m")])
+        enum = seen["schema"]["properties"]["judgments"]["items"]["properties"]["point_id"]["enum"]
+        self.assertEqual(enum, ["kp1", "kp2"])
+        self.assertEqual(len(evaluation.judgments), 2)
+
+    def test_legacy_review_sends_schema(self):
+        seen = {}
+
+        def fake_chat_messages(messages, cfgs=None, used_out=None, schema=None):
+            seen["schema"] = schema
+            return json.dumps({"standard_answer": "标准回答", "core_idea": "",
+                               "score": 4, "comment": "评语"}, ensure_ascii=False)
+
+        with patch.object(reviewer, "chat_messages", fake_chat_messages):
+            result = reviewer.legacy_answer("题目", "回答", cfgs=[("http://x", "k", "m")])
+        self.assertEqual(seen["schema"], LEGACY_SCHEMA)
+        self.assertEqual(result.score, 4)
+
+    def test_streaming_paths_send_schema(self):
+        seen = []
+
+        def fake_stream(messages, cfgs=None, **kwargs):
+            seen.append(kwargs.get("schema"))
+            yield json.dumps({
+                "judgments": [
+                    {"point_id": "kp1", "status": "covered", "quote": "回答句一", "reason": ""},
+                    {"point_id": "kp2", "status": "missing", "quote": "", "reason": ""},
+                ],
+                "expression": "good",
+                "comment": "评语",
+            }, ensure_ascii=False)
+
+        with patch.object(reviewer, "chat_messages_stream", fake_stream):
+            list(reviewer.stream_evaluation(self._reference(), "题目", "回答句一",
+                                            cfgs=[("http://x", "k", "m")]))
+        self.assertEqual(
+            seen[0]["properties"]["judgments"]["items"]["properties"]["point_id"]["enum"],
+            ["kp1", "kp2"],
+        )
+
+        seen.clear()
+
+        def fake_legacy(messages, cfgs=None, **kwargs):
+            seen.append(kwargs.get("schema"))
+            yield json.dumps({"standard_answer": "标准回答", "core_idea": "",
+                              "score": 3, "comment": "评语"}, ensure_ascii=False)
+
+        with patch.object(reviewer, "chat_messages_stream", fake_legacy):
+            list(reviewer.stream_legacy_review("题目", "回答", cfgs=[("http://x", "k", "m")]))
+        self.assertEqual(seen[0], LEGACY_SCHEMA)
 
 
 if __name__ == "__main__":

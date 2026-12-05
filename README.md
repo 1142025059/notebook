@@ -82,9 +82,9 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `questions` | 题目 | `module_id`、`title`（Markdown 题干）、`status` |
 | `answers` | 题目对应的回答，一题一份，可反复修改 | `question_id`（唯一）、`content`、`updated_at` |
 | `answer_versions` | 回答版本：用户主动「持久化回答」时留下的只读快照，与回答解耦，只能删除或用它覆盖当前回答 | `question_id`、`content`、`created_at` |
-| `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
-| `review_references` | 评审参考缓存：标准回答 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`fingerprint`、`model` |
-| `review_debates` | 评审辩论记录：用户对已有评审提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model` |
+| `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`core_idea`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
+| `review_references` | 评审参考缓存：标准回答 + 核心思路 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`core_idea`、`fingerprint`、`model` |
+| `review_debates` | 评审辩论记录：用户对已有评审提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model`、`reasoning` |
 | `question_keyword_index` | 相似题关键词索引：一题一行，存题干解析结果（实体 / 限定词 / 问法）与题干指纹，纯本地可重建 | `question_id`（主键）、`module_id`、`title_hash`、`tokens` |
 | `question_vector_index` | 相似题语义索引：题干向量，float32 存 BLOB | `question_id`（主键）、`module_id`、`title_hash`、`model`、`dim`、`vec` |
 | `app_settings` | 通用键值设置：相似题索引的自动入库开关与最近维护记录 | `key`（主键）、`value` |
@@ -129,7 +129,7 @@ app/
   similarity.py      相似题检索：题干解析（实体 / 限定词 / 问法）、关键词打分、向量余弦、两套索引的维护与统计
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
-  prompts/reviewer_reference.md 两步方案-参考生成：标准回答 + 要点清单
+  prompts/reviewer_reference.md 两步方案-参考生成：标准回答 + 核心思路 + 要点清单
   prompts/reviewer.md 两步方案-逐点评审：逐点判定 + 评语
   prompts/reviewer_legacy.md 旧方案：先生成答案再打分
   prompts/review_debate.md 评审辩论：三种结论的判定与输出协议
@@ -157,10 +157,11 @@ data/files/gallery/  图库原图与缩略图（不入库）
 
 - **深度思考**（知识问答 / 知识问答 Agent）：聊天输入框旁一个「深度思考」开关，**按轮生效**（类似 DeepSeek），不写进 AI 配置，状态记在 localStorage。开启后本轮请求带 `enable_thinking: true`，模型流里的 `reasoning_content` 以 `reasoning` 事件实时下发，聊天页把思考过程缩进挂在回答上方、默认折叠可点开（生成中展开，开始出正文自动收起）；思考过程随消息存进 `qa_chat_messages.reasoning` / `agent_messages.reasoning`，重新打开会话也在。关（默认）时仍按原样显式带 `enable_thinking: false`。只有认这个参数的服务端（DashScope 的 qwen3 系）真正生效，不认的网关会摘掉参数重试、退回模型自身默认。
 - **AI 评审的思考模式**：题目详情页「AI 填入」左边一个「思考模式」开关，**按次生效**（和上面的深度思考同一套约定：localStorage 记状态、逐次随请求下发 `thinking`），只作用于这一次评审的逐点判定那一步（参考要点仍按题目缓存、不重跑）。开启后流式弹层顶部多一个「思考过程」块，**默认折叠**、点开看正文，生成中只更新摘要里的字数；评审落库时一并存进 `reviews.reasoning`，之后回到详情页仍能在评分上方折叠展开。
+- **辩论的思考模式**：辩论弹层底部（「关闭 / 发送」左边）同样有一个「思考模式」开关，**按轮生效**、状态记在 `nb:think:review_debate`。开启后这一轮请求带 `enable_thinking`，思考段以 `reasoning` 事件下发，折叠在 AI 回应上方（生成中展开，开始出正文自动收起）；这一轮的思考存进 `review_debates.reasoning`，重开弹层或看页面上的「辩论记录」都还在。思考段只做展示，不参与 `reply` 的增量抽取——混进协议 JSON 必然解析失败。
 
 ### AI 调用耗时
 
-除「知识问答 / 知识问答 Agent」和「AI 评审」可以按轮 / 按次单独开启思考外，其余能力一律关闭思考：qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上万 reasoning token，时间几乎全花在思考上，实际输出只有几百 token。`app/ai/llm.py` 的**非流式**请求统一带 `enable_thinking: false`（流式路径本来就有），服务端不认这个参数时按 400 错误信息自动去掉重试，不影响其它模型。
+除「知识问答 / 知识问答 Agent」「AI 评审」「评审辩论」可以按轮 / 按次单独开启思考外，其余能力一律关闭思考：qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上万 reasoning token，时间几乎全花在思考上，实际输出只有几百 token。`app/ai/llm.py` 的**非流式**请求统一带 `enable_thinking: false`（流式路径本来就有），服务端不认这个参数时按 400 错误信息自动去掉重试，不影响其它模型。
 
 | 场景 | 优化前 | 优化后 |
 |---|---|---|
@@ -173,15 +174,17 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - **调用移出事件循环**：AI 路由里的同步 LLM 调用放到线程池跑，解析期间页面其它请求不再被卡住；多张图片的识别并发执行。
 
 - **AI 评审填入**（工作流，两套方案）：
-  - **两步逐点评分**（默认）：先生成标准回答和要点清单（按题目缓存），再把用户回答逐点判成 `covered` / `partial` / `wrong` / `missing` 并引用原文；评分不交给模型，由 `app/ai/reviewer.py` 按核心要点缺失/错误和表达情况计算，评语从逐点判定生成（提示词 `app/prompts/reviewer_reference.md` + `reviewer.md`）。
+  - **两步逐点评分**（默认）：先生成标准回答、核心思路和要点清单（按题目缓存），再把用户回答逐点判成 `covered` / `partial` / `wrong` / `missing` 并引用原文；评分不交给模型，由 `app/ai/reviewer.py` 按核心要点缺失/错误和表达情况计算，评语从逐点判定生成（提示词 `app/prompts/reviewer_reference.md` + `reviewer.md`）。
   - **先生成答案再打分**（旧方案）：单次调用，先写标准回答，再拿标准回答对比用户回答给出 0-5 分和评语（提示词 `app/prompts/reviewer_legacy.md`）。
+  - **核心思路（速记）**：标准回答太长，面试前记不住，所以参考生成时一并抽一条 3-5 行的骨架（一行一个答题步骤，`1. 2. 3.` 开头，整段 ≤120 字，只留因果链和关键结论）。详情页把它直接摆在评分下面、**不折叠**——先记这几行，答题时再顺着往外扩，扩不全但关键点答对也不算不会。它只给人看，不进逐点判定的上下文，也不参与算分；人工可编辑，辩论改到标准回答时由模型同步改（`reviews.core_idea`）。
   - 两套方案的 API 配置和提示词完全独立，在「AI 配置 → AI 评审填入」页用「评审方案」切换；「当前使用」的方案才会在题目详情页的「AI 填入」里生效。
+  - **结构化输出**：三次调用（参考生成 / 逐点判定 / 旧方案单次评审）都带 `response_format: json_schema`（strict）做约束解码，字段名、枚举、必填项由服务端保证，不再赌模型有没有认真读提示词里的输出协议；逐点判定的 `point_id` 直接枚举成当前参考里的 id，模型编不出清单外的要点。`app/ai/llm.py` 按「接口 + 模型」记住被明确拒绝过 `response_format` 的组合，之后自动退回纯提示词约束，解析层校验（引用必须来自原文、要点必须覆盖全）照旧保留。
 
 - **AI 评审辩论**（LLM 调用，能力 `review_debate`）：题目详情页评审区「AI 填入」左边的「辩论」按钮。以题目、用户回答、当前评审、历史辩论和本轮发言为上下文，AI 给出三种结论之一（提示词 `app/prompts/review_debate.md`）：
   - `explain`：用户只是没看懂 → 只解释，**不动评审**；
   - `accept`：质疑成立 → 同意用户并改评审。修订内容要先过和评审同一套校验（逐点判定覆盖全部要点、引用必须是回答原文、分数 0-5），逐点方案下分数仍由规则重算；校验不过整轮作废、不落库；
   - `reject`：质疑不成立 → **不动评审**，说明理由。
-  - 辩论记录存 `review_debates`，详情页可展开查看、可清空；改过评审的那一轮页面会自动刷新。API 配置首次启动时从 AI 评审当前方案复制一份，之后两者独立。
+  - 辩论记录存 `review_debates`，详情页可展开查看、可清空；改过评审的那一轮页面会自动刷新。弹层底部「思考模式」开关可让这一轮先深度思考再下结论（见上文「辩论的思考模式」）。这一轮同样带 strict schema（`verdict` / `status` / `expression` 都是枚举，`point_id` 枚举成当前评审的要点，`review` 允许 null），模型不会漂移成纯文本。API 配置首次启动时从 AI 评审当前方案复制一份，之后两者独立。
 
 ## 当前进度
 
@@ -190,7 +193,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - [x] 状态：正常 / 已掌握 / 错题，按状态与分类筛选，按关键词搜索
 - [x] 回答：一题一份，Markdown 与代码高亮；修改不清评审，按时间戳比对提示评审可能过时
 - [x] 回答版本：主动把当前回答存成只读快照，编辑回答不影响已存版本；可覆盖当前回答或删除，版本本身不可修改
-- [x] 评审：两套 AI 方案（两步逐点评分 / 先生成答案再打分），方案独立配置、可随时切换；评分 / 评价 / 标准回答可编辑，评分依据可展开查看
+- [x] 评审：两套 AI 方案（两步逐点评分 / 先生成答案再打分），方案独立配置、可随时切换；评分 / 评价 / 标准回答 / 核心思路可编辑，评分依据可展开查看
 - [x] AI 一键导入：链接 / 粘贴文本 / 截图三种输入 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [x] AI 评审接入模型（两步工作流）
 - [x] 评审辩论：对已有评审提问 / 质疑，只解释 / 质疑成立改评审 / 质疑不成立说明理由

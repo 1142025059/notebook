@@ -324,6 +324,7 @@ class ReviewThinkingTest(unittest.TestCase):
                 reviewer.KeyPoint(id="kp1", point="要点一", weight="core", criteria="c1"),
                 reviewer.KeyPoint(id="kp2", point="要点二", weight="core", criteria="c2"),
             ],
+            core_idea="1. 速记骨架",
         )
         raw = json.dumps({
             "judgments": [
@@ -353,6 +354,9 @@ class ReviewThinkingTest(unittest.TestCase):
                          ["status", "meta", "status", "reasoning", "delta", "result"])
         self.assertEqual(events[3]["text"], "先看要点")
         self.assertEqual(events[-1]["result"].reasoning, "先看要点")
+        # 核心思路随 meta 事件先给前端展示，并跟着评审结果一起落库
+        self.assertEqual(events[1]["core_idea"], "1. 速记骨架")
+        self.assertEqual(events[-1]["result"].core_idea, "1. 速记骨架")
         self.assertGreaterEqual(events[-1]["result"].score, 0)
 
 

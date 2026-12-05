@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -133,6 +134,8 @@ CREATE TABLE IF NOT EXISTS answer_versions (
 CREATE INDEX IF NOT EXISTS idx_answer_versions_question ON answer_versions(question_id, id DESC);
 
 -- 一题至多一份评审（AI 填入或人工填写，均可再编辑），不依赖回答存在，可以先填标准回答。
+-- core_idea 是标准回答的速记骨架（3-5 行短句）：标准回答太长记不住，先记这几条，
+-- 答题时再顺着往外扩；与标准回答一起存下来，之后改了标准回答也不会丢。
 -- reviewed_answer_updated_at 记录评审针对的回答版本（answers.updated_at）：
 -- 与回答 updated_at 不一致说明回答在评审后有修改，评审可能过时；为空表示评审未针对任何回答。
 CREATE TABLE IF NOT EXISTS reviews (
@@ -141,6 +144,7 @@ CREATE TABLE IF NOT EXISTS reviews (
     score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
     comment         TEXT NOT NULL,
     standard_answer TEXT NOT NULL,
+    core_idea       TEXT NOT NULL DEFAULT '',
     -- AI 逐点评分的中间产物：key_points / judgments 存 JSON，score_reason
     -- 记录分数是按哪条规则算出来的；人工填写评审时这些字段可以为空。
     key_points      TEXT NOT NULL DEFAULT '',
@@ -170,19 +174,21 @@ CREATE TABLE IF NOT EXISTS review_debates (
     verdict     TEXT NOT NULL DEFAULT '',
     changed     INTEGER NOT NULL DEFAULT 0,
     model       TEXT NOT NULL DEFAULT '',
+    reasoning   TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_debates_question ON review_debates(question_id, id);
 
--- 评审参考缓存：第一次评审某题时生成标准回答 + 要点清单，之后同一题复用，
--- 让多次评审的基准一致。fingerprint 由题目、分类、参考提示词内容和小版本号
--- 组成；题目或提示词改了会自动重新生成。model 记录实际生成参考的模型，
+-- 评审参考缓存：第一次评审某题时生成标准回答 + 要点清单（+ 速记用的核心思路），
+-- 之后同一题复用，让多次评审的基准一致。fingerprint 由题目、分类、参考提示词内容
+-- 和小版本号组成；题目或提示词改了会自动重新生成。model 记录实际生成参考的模型，
 -- 当前配置里仍包含该模型时才复用。
 CREATE TABLE IF NOT EXISTS review_references (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id     INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
     standard_answer TEXT NOT NULL,
     key_points      TEXT NOT NULL,
+    core_idea       TEXT NOT NULL DEFAULT '',
     fingerprint     TEXT NOT NULL,
     provider        TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
@@ -521,12 +527,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_ai_review_schemes(conn)
     _migrate_ai_review_schemes_fix(conn)
     _migrate_seed_ai_prompts(conn)
+    _migrate_review_core_idea(conn)
     _migrate_folder_sources_path_only(conn)
     _migrate_agent_scope_to_kb(conn)
     _migrate_agent_transcript(conn)
     _migrate_capability_tools(conn)
     _migrate_chat_reasoning(conn)
     _migrate_review_reasoning(conn)
+    _migrate_debate_reasoning(conn)
     _migrate_seed_review_debate_config(conn)
 
 
@@ -583,6 +591,18 @@ def _migrate_review_reasoning(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
     if cols and "reasoning" not in cols:
         conn.execute("ALTER TABLE reviews ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
+
+
+def _migrate_debate_reasoning(conn: sqlite3.Connection) -> None:
+    """辩论记录补一列存思考过程（辩论弹层开了「思考模式」时才会有内容）。
+
+    老库补齐空列即可：reasoning 为空时不渲染思考块，历史辩论不受影响。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(review_debates)")}
+    if cols and "reasoning" not in cols:
+        conn.execute(
+            "ALTER TABLE review_debates ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"
+        )
 
 
 def _migrate_capability_tools(conn: sqlite3.Connection) -> None:
@@ -860,6 +880,58 @@ def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
             "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
             (capability, scheme, role, name, content, ts, ts),
         )
+
+
+# 「核心思路」出现之前的提示词种子指纹：数据库内容仍是这份旧种子才替换，
+# 用户自己改过的提示词一律不动（彼此协议不同，换不掉就只是没有速记，不会报错）。
+_CORE_IDEA_OLD_SEEDS = (
+    ("reviewer_reference.md", "3947d124884bbb632e3f5ffe6f43168eb78b5322",
+     "reviewer", "point", "reference"),
+    ("reviewer_legacy.md", "f3acb14375586573252093a958e063339fca4387",
+     "reviewer", "legacy", "default"),
+    ("review_debate.md", "0fb30eee4e520c4d9a7292101eaa5bcc18b55d45",
+     "review_debate", "default", "default"),
+)
+
+
+def _migrate_review_core_idea(conn: sqlite3.Connection) -> None:
+    """评审与参考缓存各加一列「核心思路」，并把相关提示词升级到带该字段的版本。
+
+    列：老库补齐空字符串即可——核心思路为空时详情页不渲染这一块，历史评审不受影响。
+
+    提示词：核心思路由模型在参考生成时一起给出，所以提示词必须带上这个字段。
+    按指纹判断数据库里的内容是否还是旧种子：是就换成新种子，用户自定义过的内容
+    保持原样（parser 允许 core_idea 缺失，只退化成一个没有速记的评审，不会报错）。
+    """
+    for table in ("reviews", "review_references"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if cols and "core_idea" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN core_idea TEXT NOT NULL DEFAULT ''"
+            )
+
+    prompts_dir = ROOT / "app" / "prompts"
+    for filename, old_sha1, capability, scheme, role in _CORE_IDEA_OLD_SEEDS:
+        path = prompts_dir / filename
+        try:
+            seed = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not seed:
+            continue
+        rows = conn.execute(
+            "SELECT id, content FROM ai_prompts "
+            "WHERE capability = ? AND scheme = ? AND role = ? AND is_active = 1",
+            (capability, scheme, role),
+        ).fetchall()
+        for row in rows:
+            content = (row["content"] or "").strip()
+            if hashlib.sha1(content.encode("utf-8")).hexdigest() != old_sha1:
+                continue
+            conn.execute(
+                "UPDATE ai_prompts SET content = ?, updated_at = ? WHERE id = ?",
+                (seed, now(), row["id"]),
+            )
 
 
 def _migrate_chat_usage(conn: sqlite3.Connection) -> None:

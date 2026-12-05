@@ -437,8 +437,12 @@ def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
 
 
 def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
-         timeout: int = 90, used_out: dict | None = None) -> str:
-    """单轮对话：system + user，按配置顺序尝试并返回第一条成功回复。"""
+         timeout: int = 90, used_out: dict | None = None,
+         schema: dict | None = None) -> str:
+    """单轮对话：system + user，按配置顺序尝试并返回第一条成功回复。
+
+    schema 同 chat_messages：要求服务端做结构化输出，不支持时自动退回纯提示词。
+    """
     return chat_messages(
         [
             {"role": "system", "content": system},
@@ -447,6 +451,7 @@ def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
         cfgs,
         timeout=timeout,
         used_out=used_out,
+        schema=schema,
     )
 
 

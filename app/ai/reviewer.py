@@ -43,6 +43,113 @@ REFERENCE_VERSION = "review-reference-v2"
 CORE_IDEA_MAX_CHARS = 200
 
 
+# ---------- 结构化输出（JSON Schema 约束解码）----------
+#
+# 评审全链路都是 JSON 协议，只靠提示词时模型偶尔会漂移成纯文本（整段回复里
+# 一个 { 都没有，extract_json_object 只能报「模型没有返回预期的 JSON 对象」），
+# 或者把 status 写成「已覆盖」、把 judgments 写成 items。这里把字段名、枚举、
+# 必填项交给服务端做约束解码，从源头消掉这类失败。
+#
+# schema 按 strict 模式写：每个 object 都要 additionalProperties=false 且所有
+# 属性都在 required 里（缺省值用空字符串 / 空数组表达）。不支持 response_format
+# 的服务端由 llm 层自动摘掉参数、退回纯提示词约束，解析层校验照旧保留——
+# 「引用必须来自原文」「要点必须覆盖全」这类约束 schema 表达不了。
+#
+# 不用 minItems/maxItems 这类可选关键字：不是所有网关都实现，而条数约束在
+# 解析层已经校验过（要点 3-7 条、核心要点至少 2 条）。
+
+REFERENCE_SCHEMA = {
+    "title": "review_reference",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["standard_answer", "core_idea", "key_points"],
+    "properties": {
+        "standard_answer": {
+            "type": "string",
+            "description": "面试口述场景的标准回答，Markdown 文本",
+        },
+        "core_idea": {
+            "type": "string",
+            "description": "标准回答的速记骨架，3-5 行、每行以「1. 」开头；写不出时为空字符串",
+        },
+        "key_points": {
+            "type": "array",
+            "description": "要点清单，3-7 条，其中至少 2 条 weight 为 core",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "point", "weight", "criteria", "common_mistakes"],
+                "properties": {
+                    "id": {"type": "string", "description": "kp1、kp2……，唯一"},
+                    "point": {"type": "string", "description": "这条要点要求回答说清什么"},
+                    "weight": {"type": "string", "enum": ["core", "minor"]},
+                    "criteria": {
+                        "type": "string",
+                        "description": "判定标准：什么算 covered / partial / wrong",
+                    },
+                    "common_mistakes": {
+                        "type": "string",
+                        "description": "常见混淆或错误说法，没有就为空字符串",
+                    },
+                },
+            },
+        },
+    },
+}
+
+LEGACY_SCHEMA = {
+    "title": "legacy_review",
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["standard_answer", "core_idea", "score", "comment"],
+    "properties": {
+        "standard_answer": {"type": "string", "description": "Markdown 格式的标准回答"},
+        "core_idea": {
+            "type": "string",
+            "description": "标准回答的速记骨架，3-5 行；写不出时为空字符串",
+        },
+        "score": {"type": "integer", "description": "0-5 的整数评分"},
+        "comment": {"type": "string", "description": "Markdown 格式的评价"},
+    },
+}
+
+
+def evaluation_schema(point_ids: list[str]) -> dict:
+    """逐点判定的 schema：point_id 直接枚举成参考里的 id。
+
+    枚举是这里最值钱的一条——模型不可能再编出清单外的 point_id，也不会因为
+    抄错 id（kp1 写成 kp01）让整轮评审白跑；漏判仍然可能，解析层会拦。
+    """
+    return {
+        "title": "review_evaluation",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["judgments", "expression", "comment"],
+        "properties": {
+            "judgments": {
+                "type": "array",
+                "description": "对参考里每一个 point_id 各给一条判定，不能跳过、不能重复",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["point_id", "status", "quote", "reason"],
+                    "properties": {
+                        "point_id": {"type": "string", "enum": list(point_ids)},
+                        "status": {"type": "string", "enum": list(STATUSES)},
+                        "quote": {
+                            "type": "string",
+                            "description": "用户回答中的原文，逐字复制；status 为 missing 时为空字符串",
+                        },
+                        "reason": {"type": "string", "description": "一句话说明为什么判这个状态"},
+                    },
+                },
+            },
+            "expression": {"type": "string", "enum": ["good", "poor"]},
+            "comment": {"type": "string", "description": "Markdown 格式的评语"},
+        },
+    }
+
+
 @dataclass
 class KeyPoint:
     id: str
@@ -420,7 +527,7 @@ def generate_reference(question_title: str, module_name: str = "",
     """第一次调用：只看题目生成标准回答 + 要点清单，不看用户回答。"""
     raw = chat(load_reference_prompt(),
                _reference_user_message(question_title, module_name),
-               cfgs=cfgs, used_out=used_out)
+               cfgs=cfgs, used_out=used_out, schema=REFERENCE_SCHEMA)
     used = used_out or {}
     return parse_reference(raw, provider=provider_of(used.get("base_url", "")),
                            model=used.get("model", ""))
@@ -480,6 +587,7 @@ def evaluate_answer(reference: Reference, question_title: str, answer_content: s
                              answer_content, module_name),
         cfgs=cfgs,
         used_out=used_out,
+        schema=evaluation_schema([point.id for point in reference.key_points]),
     )
     used = used_out or {}
     return parse_evaluation(raw, reference, answer_content,
@@ -501,6 +609,7 @@ def stream_evaluation(reference: Reference, question_title: str, answer_content:
         cfgs=cfgs,
         used_out=used_out,
         thinking=thinking,
+        schema=evaluation_schema([point.id for point in reference.key_points]),
     ):
         kind = "reasoning" if isinstance(delta, ReasoningDelta) else "delta"
         yield {"type": kind, "text": str(delta)}
@@ -578,6 +687,7 @@ def legacy_answer(question_title: str, answer_content: str, module_name: str = "
         _legacy_messages(question_title, answer_content, module_name),
         cfgs=cfgs,
         used_out=used_out,
+        schema=LEGACY_SCHEMA,
     )
     used = used_out or {}
     return parse_legacy_review(raw, provider=provider_of(used.get("base_url", "")),
@@ -601,6 +711,7 @@ def stream_legacy_review(question_title: str, answer_content: str,
         cfgs=cfgs,
         used_out=used,
         thinking=thinking,
+        schema=LEGACY_SCHEMA,
     ):
         if isinstance(delta, ReasoningDelta):
             reasoning += delta
@@ -652,6 +763,7 @@ def stream_review(question_id: int, question_title: str, answer_content: str,
     yield {
         "type": "meta",
         "standard_answer": reference.standard_answer,
+        "core_idea": reference.core_idea,
         "key_points": [asdict(point) for point in reference.key_points],
         "cached": cached,
     }

@@ -11,6 +11,9 @@
 宁可让用户重试一次，也不把一份没校验过的评审写进去。
 
 提示词在「AI 配置 → AI 评审辩论」页维护（存数据库，可多份、一份激活）。
+
+思考模式按轮开关：开启后请求带 enable_thinking，思考段以 reasoning 事件单独
+外发并随记录落库，只做折叠展示，不参与结论解析。
 """
 
 import json
@@ -32,6 +35,66 @@ MAX_USER_CHARS = 4000
 MAX_HISTORY_CHARS = 40_000   # 历史辩论总长兜底，超出从最旧截断
 
 
+def debate_schema(point_ids: list[str] | None = None) -> dict:
+    """一轮辩论的回复结构（strict 约束解码）。
+
+    辩论同样是全 JSON 协议：只靠提示词时模型会漂移成纯文本（reply 一个字都
+    解不出，整轮白跑）。这里把 verdict / status / expression 都收成枚举，
+    point_id 枚举成当前评审里的 id，模型编不出清单外的要点；review 允许 null
+    （explain / reject 不改评审）。
+
+    point_ids 为空表示当前评审没有要点清单（旧方案 / 人工评审），此时 accept
+    只靠 score，judgments 留空数组，point_id 退化成普通字符串。
+    """
+    point_id_schema = ({"type": "string", "enum": list(point_ids)} if point_ids
+                       else {"type": "string"})
+    return {
+        "title": "review_debate_turn",
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["verdict", "reply", "review"],
+        "properties": {
+            "verdict": {"type": "string", "enum": list(VERDICTS)},
+            "reply": {"type": "string", "description": "直接展示给用户的回应，Markdown"},
+            "review": {
+                "description": "accept 时给出修改后的完整评审；explain / reject 时为 null",
+                "anyOf": [
+                    {"type": "null"},
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["score", "comment", "standard_answer",
+                                     "judgments", "expression"],
+                        "properties": {
+                            "score": {"type": "integer", "description": "0-5，逐点方案下由代码重算"},
+                            "comment": {"type": "string", "description": "修改后的完整评价"},
+                            "standard_answer": {"type": "string", "description": "修改后的完整标准回答"},
+                            "judgments": {
+                                "type": "array",
+                                "description": "逐点方案下必须覆盖全部 point_id；旧方案留空数组",
+                                "items": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "required": ["point_id", "status", "quote", "reason"],
+                                    "properties": {
+                                        "point_id": point_id_schema,
+                                        "status": {"type": "string",
+                                                   "enum": ["covered", "partial", "wrong", "missing"]},
+                                        "quote": {"type": "string",
+                                                  "description": "用户回答原文；missing 时为空字符串"},
+                                        "reason": {"type": "string"},
+                                    },
+                                },
+                            },
+                            "expression": {"type": "string", "enum": ["good", "poor"]},
+                        },
+                    },
+                ],
+            },
+        },
+    }
+
+
 def load_prompt() -> str:
     return load_active_prompt("review_debate")
 
@@ -49,11 +112,13 @@ class DebateResult:
     score: int | None = None          # 仅 accept 有值
     comment: str = ""
     standard_answer: str = ""
+    core_idea: str = ""               # 速记骨架；accept 里模型没给就沿用原值
     key_points: list[KeyPoint] = field(default_factory=list)
     judgments: list[Judgment] = field(default_factory=list)
     score_reason: str = ""
     expression: str = ""
     model: str = ""
+    reasoning: str = ""               # 思考模式的思考过程；没开思考时为空
 
     @property
     def changed(self) -> bool:
@@ -115,6 +180,9 @@ def _review_context(review: dict) -> str:
         "comment": review.get("comment") or "",
         "standard_answer": review.get("standard_answer") or "",
     }
+    if review.get("core_idea"):
+        # 速记骨架也放进来：质疑标准回答时，模型该把它一起改，别留下对不上的旧骨架
+        payload["core_idea"] = review["core_idea"]
     reference = _reference_of(review)
     if reference is not None:
         judged = {}
@@ -189,6 +257,7 @@ def _parse_accept(review: dict, data: dict, answer_content: str) -> DebateResult
 
     comment = _text(patch.get("comment"))
     standard_answer = _text(patch.get("standard_answer")) or _text(review.get("standard_answer"))
+    core_idea = _text(patch.get("core_idea")) or _text(review.get("core_idea"))
     if not comment:
         raise AIError("模型判定质疑成立，但修改后的评价是空的，请重试")
 
@@ -234,6 +303,7 @@ def _parse_accept(review: dict, data: dict, answer_content: str) -> DebateResult
         return DebateResult(
             verdict="accept", reply=_text(data.get("reply")),
             score=score, comment=comment, standard_answer=standard_answer,
+            core_idea=core_idea,
             key_points=reference.key_points, judgments=judgments,
             score_reason=score_reason, expression=evaluation.expression,
         )
@@ -246,7 +316,8 @@ def _parse_accept(review: dict, data: dict, answer_content: str) -> DebateResult
     if not 0 <= score <= 5:
         raise AIError(f"模型给出的评分 {score} 不在 0-5 范围内，请重试")
     return DebateResult(verdict="accept", reply=_text(data.get("reply")),
-                        score=score, comment=comment, standard_answer=standard_answer)
+                        score=score, comment=comment, standard_answer=standard_answer,
+                        core_idea=core_idea)
 
 
 def parse_reply(raw: str, review: dict, answer_content: str) -> DebateResult:
@@ -264,35 +335,51 @@ def parse_reply(raw: str, review: dict, answer_content: str) -> DebateResult:
 
 
 def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]],
-                review: dict, answer_content: str, attempts: int = 2):
-    """流式完成一轮辩论（生成器）：yield reply 增量文本，return DebateResult。
+                review: dict, answer_content: str, thinking: bool = False,
+                attempts: int = 2):
+    """流式完成一轮辩论（生成器）：yield {"type": ..., "text": ...}，return DebateResult。
+
+    type 只有两种：reasoning（思考段）/ delta（reply 增量）。thinking=True 时
+    请求带 enable_thinking，思考段单独外发、由前端折叠展示，绝不喂给 reply
+    抽取器——混进协议 JSON 必然解析失败；关思考时即使网关回了思考段也丢掉。
 
     模型偶尔会漂移成纯文本（整段流里没有 JSON，reply 一个字都解不出），此时
-    界面上没有任何增量下发过，干净重试一次；仍漂移或已下发过增量但 JSON
-    残缺时抛 AIError——辩论要么给出明确结论，要么不落库，不做半吊子降级。
+    界面上什么都没下发过，干净重试一次；仍漂移或已下发过增量但 JSON 残缺时
+    抛 AIError——辩论要么给出明确结论，要么不落库，不做半吊子降级。
+    已经下发过思考段就不再重试：用户看到的那段思考撤不回来，重试只会把两次
+    思考拼成一段，不如让他手动再问一次。
     """
     used: dict = {}
     last_err: AIError | None = None
+    # 结构化输出：point_id 按当前评审的要点清单枚举，模型编不出清单外的要点
+    reference = _reference_of(review)
+    schema = debate_schema([point.id for point in reference.key_points] if reference else [])
     for attempt in range(1, attempts + 1):
         extractor = ReplyExtractor()
         chunks: list[str] = []
+        thoughts: list[str] = []
         streamed = False
         used = {}
-        for delta in chat_messages_stream(messages, cfgs, used_out=used):
+        for delta in chat_messages_stream(messages, cfgs, used_out=used,
+                                          thinking=thinking, schema=schema):
             if isinstance(delta, ReasoningDelta):
-                continue   # 辩论不开思考；网关回思考段时不能混进协议 JSON
+                if thinking:
+                    thoughts.append(str(delta))
+                    yield {"type": "reasoning", "text": str(delta)}
+                continue
             chunks.append(delta)
             text = extractor.feed(delta)
             if text:
                 streamed = True
-                yield text
+                yield {"type": "delta", "text": text}
         try:
             result = parse_reply("".join(chunks), review, answer_content)
         except AIError as exc:
             last_err = exc
-            if streamed or attempt == attempts:
+            if streamed or thoughts or attempt == attempts:
                 raise
             continue
         result.model = used.get("model", "")
+        result.reasoning = "".join(thoughts).strip()
         return result
     raise last_err or AIError("模型没有返回有效回复，请重试")
