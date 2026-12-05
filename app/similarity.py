@@ -10,6 +10,17 @@
 分类本身就是一个强先验——同一个分类下的题天然共享术语，跨分类比相似度
 噪声太大（实测「MySQL 和 Redis 的区别」会同时命中两边）。
 
+关键词这一路不是简单比字面，而是先把题干拆成三样东西再比：
+
+- 实体（entity）：MCP / Redis / Function Calling 这类技术名词；
+- 修饰词（modifier）：主从 / 同步 / 持久化 这类限定范围的词；
+- 问法（aspect）：是什么 / 原理 / 如何 / 区别 / 场景 这类考察角度。
+
+这么拆是为了解决「同一道题换个问法」的问题：「MCP 协议是什么？底层原理是
+什么？」和「对 MCP 有哪些了解？」字面只共用一个 MCP，但后者问的是前者的
+上位——实体相同、问法更宽，答案范围天然包含前者。只比字面余弦会把这种
+关系判成两道无关的题。
+
 索引只做缓存用，不是唯一真相：关键词索引里缺失或题干已改动的题，检索时
 现场补算（本地分词，毫秒级），所以搜索结果永远是对的；「已维护」数字只表示
 哪些题已经预计算好、不用现场算。语义索引没法现场补（要先调模型），
@@ -17,6 +28,7 @@
 """
 
 import hashlib
+import json
 import math
 import re
 from array import array
@@ -40,11 +52,34 @@ _SHELL = sorted({
     "吗", "呢", "的", "和", "与", "及",
 }, key=len, reverse=True)
 
+# 问法（aspect）：题干里问的是哪个角度。命中即从文本里摘掉，只留下主题词。
+# 顺序有意义：越具体的写法越靠前，先命中先摘（否则「底层原理」会被「原理」
+# 之外更泛的规则先吃掉）。
+_ASPECT_RULES = [
+    (re.compile(r"底层原理|工作原理|实现原理|底层实现|基本原理"), "principle"),
+    (re.compile(r"原理|机制|源码|架构|底层|实现"), "principle"),
+    (re.compile(r"有什么区别|的区别|区别|差异|不同点|不同|对比|异同|比较|相比"), "diff"),
+    (re.compile(r"优缺点|优点|缺点|优势|劣势|好处|坏处|局限|风险|坑"), "proscons"),
+    (re.compile(r"应用场景|使用场景|场景|用途|用法|适用|什么时候用|作用"), "usage"),
+    (re.compile(r"为什么|为何|原因|怎么会|凭什么"), "why"),
+    (re.compile(r"如何|怎么|怎样|步骤|方法|方案|流程|处理|解决|方式|办法"), "how"),
+    (re.compile(r"有哪些了解|有什么了解|了解多少|了解|理解|认识|熟悉|掌握|看法"), "concept"),
+    (re.compile(r"是什么|什么是|什么叫|什么意思|含义|定义|概念|指的是"), "concept"),
+    (re.compile(r"有哪些|包括|包含|列举|分为|种类|类型"), "list"),
+    (re.compile(r"是否|有没有|能不能|可以吗"), "yesno"),
+]
+
+# 「宽问法」：问的是整体认知，不限定角度，答案范围天然覆盖具体问法。
+# 「对 MCP 有哪些了解」覆盖「MCP 是什么」「MCP 原理是什么」，
+# 但「MCP 与 Function Calling 的区别」它覆盖不了——那是并列实体的对比。
+WIDE_ASPECTS = {"concept", "list"}
+
 
 def tokenize(title: str) -> list:
     """题干 → 词表。中文按字符 bigram，拉丁串（Redis / B+ / AOF）整词保留。
 
     拉丁串必须整词保留：拆成 re/ed/di/is 之后既丢了语义，又会和别的词撞碎片。
+    这是最基础的切法，检索用的是下面的 analyze()（会按全库统计滤掉跨词碎片）。
     """
     text = (title or "").lower()
     for phrase in _SHELL:
@@ -59,6 +94,142 @@ def tokenize(title: str) -> list:
 def title_hash(title: str) -> str:
     """题干指纹：索引里存一份，和当前题干对不上就说明这条索引过期了。"""
     return hashlib.sha1((title or "").strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _split(title: str) -> tuple:
+    """题干 → (拉丁实体, 连续中文串, 问法列表)。
+
+    问法和疑问壳都在这里摘掉，剩下的才是真正在比较的主题。
+    摘的时候换成空格而不是直接删，避免左右两段汉字被拼成新词。
+    """
+    text = (title or "").lower()
+    aspects = []
+    for pattern, aspect in _ASPECT_RULES:
+        if pattern.search(text):
+            aspects.append(aspect)
+            text = pattern.sub(" ", text)
+    for phrase in _SHELL:
+        if phrase in text:
+            text = text.replace(phrase, " ")
+    entities = [token for token in _LATIN.findall(text) if len(token) >= 2]
+    cjk = "".join(_CJK.findall(text))
+    return entities, cjk, aspects
+
+
+# ---------- 语料统计（全库，缓存） ----------
+
+# 中文按 bigram 切，最怕的是跨词边界的碎片：「协议底层原理」会切出
+# 议底 / 层原 这种根本不是词的组合。它们在库里几乎不共现，却会占满分母、
+# 把余弦拉低。用「内聚度」把它们揪出来：
+#
+#     cohesion(xy) = 共现次数 / min(左字次数, 右字次数)
+#
+# 词内的 bigram（协议 / 底层 / 原理）内聚度高，跨词边界的（议底 / 层原）
+# 内聚度极低。低于阈值的直接丢弃。
+COHESION_MIN = 0.15
+# 只在全库出现过一次的组合：统计不可靠，要求内聚度更高才留
+COHESION_RARE = 0.35
+
+# 语料统计要按「全库」算，不是只在当前分类里算：分类内题目太少，
+# 高频主题词的 IDF 会被压到接近 0——Agent 分类 5 道题里 4 道带 MCP，
+# MCP 反而成了最不值钱的词，而它恰恰是最该被看重的。
+_CORPUS = {}
+
+
+def _corpus_key(conn) -> tuple:
+    row = conn.execute(
+        "SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS t, "
+        "COALESCE(SUM(LENGTH(title)), 0) AS s FROM questions"
+    ).fetchone()
+    return (row["n"], row["t"], row["s"])
+
+
+def corpus(conn) -> dict:
+    """全库统计：bigram 内聚度 + 每个 token 出现在多少道题里（df）。
+
+    按题库指纹缓存，题库变了才重算（纯本地，一次几百道题是毫秒级）。
+    """
+    key = _corpus_key(conn)
+    if _CORPUS.get("key") == key:
+        return _CORPUS
+    rows = conn.execute("SELECT title FROM questions").fetchall()
+    char = {}
+    gram = {}
+    per_title = []
+    for row in rows:
+        entities, cjk, _ = _split(row["title"])
+        for ch in cjk:
+            char[ch] = char.get(ch, 0) + 1
+        grams = {cjk[i:i + 2] for i in range(len(cjk) - 1)}
+        for g in grams:
+            gram[g] = gram.get(g, 0) + 1
+        per_title.append((entities, grams))
+
+    cohesion = {
+        g: count / min(char.get(g[0], 0), char.get(g[1], 0))
+        for g, count in gram.items()
+    }
+    df = {}
+    for entities, grams in per_title:
+        for token in set(entities) | {g for g in grams if _keep_gram(g, gram, cohesion)}:
+            df[token] = df.get(token, 0) + 1
+
+    _CORPUS.clear()
+    _CORPUS.update({"key": key, "n": len(rows), "df": df,
+                    "cohesion": cohesion, "gram": gram})
+    return _CORPUS
+
+
+def _keep_gram(g: str, gram: dict, cohesion: dict) -> bool:
+    """这个 bigram 是不是一个词。
+
+    只出现一次的组合（议底 / 过等）先看内聚度：内聚度不够高就一定是跨词碎片；
+    出现多次的（协议 / 雪崩）哪怕内聚度一般也先留着，题库小的时候
+    低频真词的统计本来就不稳，宁可多留一点也不要把真词误删。
+    """
+    score = cohesion.get(g, 0.0)
+    if gram.get(g, 0) >= 2:
+        return score >= COHESION_MIN
+    return score >= COHESION_RARE
+
+
+def analyze(title: str, corp: dict | None = None) -> dict:
+    """题干 → {entities, modifiers, aspects}。
+
+    没有任何语料时（corp=None）不做碎片过滤，退化成普通 bigram。
+    """
+    entities, cjk, aspects = _split(title)
+    grams = [cjk[i:i + 2] for i in range(len(cjk) - 1)]
+    if corp:
+        grams = [g for g in grams if _keep_gram(g, corp["gram"], corp["cohesion"])]
+    return {
+        "entities": sorted(set(entities)),
+        "modifiers": sorted(set(grams)),
+        "aspects": sorted(set(aspects)),
+    }
+
+
+# 关键词索引里存的是 analyze() 的结果。格式变了就换版本号，
+# 旧索引自动作废重建（检索时本来也会现场补算，结果不受影响）。
+INDEX_VERSION = 2
+
+
+def _pack_analysis(analysis: dict) -> str:
+    return json.dumps({"v": INDEX_VERSION, **analysis}, ensure_ascii=False)
+
+
+def _unpack_analysis(raw: str) -> dict | None:
+    try:
+        data = json.loads(raw or "")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(data, dict) or data.get("v") != INDEX_VERSION:
+        return None
+    return {
+        "entities": list(data.get("entities") or []),
+        "modifiers": list(data.get("modifiers") or []),
+        "aspects": list(data.get("aspects") or []),
+    }
 
 
 # ---------- 打分 ----------
@@ -84,6 +255,10 @@ LABELS = {
     LABEL_WEAK: "弱相关",
 }
 
+# 实体是「考的是哪个技术」，比修饰词更能决定两道题是不是一回事
+ENTITY_BOOST = 1.5
+IDF_FLOOR = 0.25
+
 
 def _tfidf(tokens: list, df: dict, n: int) -> dict:
     """词频 × 逆文档频率；tf 取 1+log，压一下重复词的主导作用。"""
@@ -103,6 +278,92 @@ def _cosine(a: dict, b: dict) -> float:
     na = math.sqrt(sum(weight * weight for weight in a.values()))
     nb = math.sqrt(sum(weight * weight for weight in b.values()))
     return dot / (na * nb) if na and nb else 0.0
+
+
+def _weights(analysis: dict, corp: dict) -> tuple:
+    """实体和修饰词各算一份 IDF 权重。"""
+    def idf(token: str) -> float:
+        return max(IDF_FLOOR, math.log((corp["n"] + 1) / (corp["df"].get(token, 0) + 0.5)))
+
+    entities = {token: idf(token) * ENTITY_BOOST for token in analysis["entities"]}
+    modifiers = {token: idf(token) for token in analysis["modifiers"]}
+    return entities, modifiers
+
+
+def _weighted_jaccard(a: dict, b: dict) -> float:
+    """加权 Jaccard：两边都完整时看重合度。"""
+    if not a and not b:
+        return 0.0
+    keys = set(a) | set(b)
+    num = sum(min(a.get(k, 0.0), b.get(k, 0.0)) for k in keys)
+    den = sum(max(a.get(k, 0.0), b.get(k, 0.0)) for k in keys)
+    return num / den if den else 0.0
+
+
+def _weighted_overlap(a: dict, b: dict) -> float:
+    """短的那一方被覆盖了多少。一边为空视为完全被覆盖：
+    「对 MCP 有哪些了解」没有限定词，它本来就覆盖「MCP 协议 / 底层原理」。"""
+    if not a or not b:
+        return 1.0
+    num = sum(min(a[k], b[k]) for k in set(a) & set(b))
+    den = min(sum(a.values()), sum(b.values()))
+    return num / den if den else 1.0
+
+
+def aspect_compat(a: list, b: list) -> float:
+    """两种问法兼容吗。
+
+    宽问法（是什么 / 有哪些了解）天然覆盖具体角度，所以它和谁都兼容；
+    两个互不相干的具体角度（原理 vs 区别）就要打折。
+    """
+    sa, sb = set(a), set(b)
+    if not sa and not sb:
+        return 0.9
+    if not sa or not sb:
+        return 0.75
+    if sa == sb:
+        return 1.0
+    if sa & sb:
+        return 0.9
+    if sa <= WIDE_ASPECTS or sb <= WIDE_ASPECTS:
+        return 0.85
+    return 0.6
+
+
+def _pair(qa: dict, qb: dict, corp: dict) -> dict:
+    """两道题的字面相似度，以及「为什么像」的依据。"""
+    ea, ma = _weights(qa, corp)
+    eb, mb = _weights(qb, corp)
+    topic = _weighted_jaccard({**ea, **ma}, {**eb, **mb})
+    compat = aspect_compat(qa["aspects"], qb["aspects"])
+    cover = _weighted_overlap(ma, mb)
+
+    sa, sb = set(qa["entities"]), set(qb["entities"])
+    if sa and sa == sb:
+        # 同一个技术、问法兼容：短的一方被完全覆盖就算同一道题
+        contain = compat * (0.35 + 0.65 * cover)
+        kind = "same_entity"
+    elif (sa or sb) and ma and mb:
+        # 一方说得出实体、另一方只有中文表述：包含关系要打个折，避免
+        # 「缓存雪崩是什么」和「缓存雪崩/穿透/击穿的区别」被当成重复。
+        # 两边都得有限定词——有一方完全没有主题词时，覆盖率没有意义。
+        contain = 0.55 * compat * (0.35 + 0.65 * cover)
+        kind = "loose_contain"
+    else:
+        # 实体不同（并列的两个技术）不构成包含：「MCP 有哪些了解」
+        # 覆盖不了「MCP 与 Function Calling 的区别」
+        contain = 0.0
+        kind = "different_entity"
+
+    base = topic * compat
+    return {
+        "score": max(base, contain),
+        "base": base,
+        "contain": contain,
+        "kind": kind,
+        "cover": cover,
+        "topic": topic,
+    }
 
 
 def _pack(vec) -> bytes:
@@ -171,22 +432,25 @@ def index_keyword(conn, question_id: int, module_id: int, title: str) -> None:
         "ON CONFLICT(question_id) DO UPDATE SET "
         "module_id = excluded.module_id, title_hash = excluded.title_hash, "
         "tokens = excluded.tokens, updated_at = excluded.updated_at",
-        (question_id, module_id, title_hash(title), " ".join(tokenize(title)), now()),
+        (question_id, module_id, title_hash(title),
+         _pack_analysis(analyze(title, corpus(conn))), now()),
     )
 
 
 def rebuild_keywords(conn) -> dict:
-    """增量补关键词索引：只处理缺失和题干已改动的题。"""
+    """增量补关键词索引：只处理缺失、题干已改动、索引格式过期的题。"""
     indexed = {
-        row["question_id"]: row["title_hash"]
+        row["question_id"]: (row["title_hash"], row["tokens"])
         for row in conn.execute(
-            "SELECT question_id, title_hash FROM question_keyword_index"
+            "SELECT question_id, title_hash, tokens FROM question_keyword_index"
         )
     }
     rows = conn.execute("SELECT id, module_id, title FROM questions").fetchall()
     updated = 0
     for row in rows:
-        if indexed.get(row["id"]) == title_hash(row["title"]):
+        entry = indexed.get(row["id"])
+        if (entry is not None and entry[0] == title_hash(row["title"])
+                and _unpack_analysis(entry[1]) is not None):
             continue
         index_keyword(conn, row["id"], row["module_id"], row["title"])
         updated += 1
@@ -197,6 +461,24 @@ def rebuild_keywords(conn) -> dict:
 
 
 # ---------- 语义索引 ----------
+
+# 送去 embedding 的文本不是原题干，而是「题干 + 主题 + 问法」。
+# 原题干太短、又全是疑问壳，向量容易只学到「问的是什么句式」；
+# 补上主题和问法，换个说法问的同一道题才拉得近。
+EMBED_VERSION = 2
+
+
+def embed_text(title: str, corp: dict) -> str:
+    analysis = analyze(title, corp)
+    topics = " ".join(analysis["entities"] + analysis["modifiers"])
+    aspects = " ".join(analysis["aspects"])
+    return f"{title}｜主题：{topics}｜问法：{aspects}"
+
+
+def vector_key(model: str) -> str:
+    """向量索引里存的「模型标识」：模型换了或 embedding 文本格式变了都算过期。"""
+    return f"{model}#{EMBED_VERSION}"
+
 
 def embedding_model() -> tuple:
     """当前配置的向量模型；没配好返回 ("", "")。"""
@@ -223,13 +505,14 @@ def index_vectors(conn, limit: int = 400) -> dict:
     if not model:
         return {"error": "还没有配置向量模型，请先到「AI 配置」完成「相似题向量模型」"}
 
+    vkey = vector_key(model)
     stored = {
         row["question_id"]: (row["title_hash"], row["model"])
         for row in conn.execute("SELECT question_id, title_hash, model FROM question_vector_index")
     }
     pending = [
         row for row in conn.execute("SELECT id, module_id, title FROM questions ORDER BY id")
-        if stored.get(row["id"]) != (title_hash(row["title"]), model)
+        if stored.get(row["id"]) != (title_hash(row["title"]), vkey)
     ]
     if limit:
         pending = pending[:limit]
@@ -238,10 +521,11 @@ def index_vectors(conn, limit: int = 400) -> dict:
 
     updated = 0
     try:
+        corp = corpus(conn)
         cfgs = resolve_configs("similarity_vector")
         for start in range(0, len(pending), EMBED_BATCH):
             chunk = pending[start:start + EMBED_BATCH]
-            vectors = embed_texts([row["title"] for row in chunk], cfgs)
+            vectors = embed_texts([embed_text(row["title"], corp) for row in chunk], cfgs)
             ts = now()
             for row, vec in zip(chunk, vectors):
                 conn.execute(
@@ -252,7 +536,7 @@ def index_vectors(conn, limit: int = 400) -> dict:
                     "module_id = excluded.module_id, title_hash = excluded.title_hash, "
                     "model = excluded.model, dim = excluded.dim, "
                     "vec = excluded.vec, updated_at = excluded.updated_at",
-                    (row["id"], row["module_id"], title_hash(row["title"]), model,
+                    (row["id"], row["module_id"], title_hash(row["title"]), vkey,
                      len(vec), _pack(vec), ts),
                 )
                 updated += 1
@@ -281,20 +565,23 @@ def stats(conn) -> dict:
     """总题数 + 两套索引各自覆盖了多少题（按「题干没变、模型没换」判定）。"""
     rows = conn.execute("SELECT id, title FROM questions").fetchall()
     keyword = {
-        row["question_id"]: row["title_hash"]
-        for row in conn.execute("SELECT question_id, title_hash FROM question_keyword_index")
+        row["question_id"]: (row["title_hash"], row["tokens"])
+        for row in conn.execute("SELECT question_id, title_hash, tokens FROM question_keyword_index")
     }
     vectors = {
         row["question_id"]: (row["title_hash"], row["model"])
         for row in conn.execute("SELECT question_id, title_hash, model FROM question_vector_index")
     }
     model, provider = embedding_model()
+    vkey = vector_key(model) if model else ""
     keyword_ok = vector_ok = 0
     for row in rows:
         digest = title_hash(row["title"])
-        if keyword.get(row["id"]) == digest:
+        entry = keyword.get(row["id"])
+        if (entry is not None and entry[0] == digest
+                and _unpack_analysis(entry[1]) is not None):
             keyword_ok += 1
-        if model and vectors.get(row["id"]) == (digest, model):
+        if vkey and vectors.get(row["id"]) == (digest, vkey):
             vector_ok += 1
     return {
         "total": len(rows),
@@ -324,8 +611,27 @@ def _judge(keyword: float, vector: float | None) -> str:
     return LABEL_WEAK
 
 
+def _reason(pair: dict, qa: dict, qb: dict) -> str:
+    """给前端一句人话：这两道题为什么像。"""
+    entity = " / ".join(qa["entities"][:2]) or " / ".join(qb["entities"][:2])
+    if pair["contain"] >= pair["base"] and pair["contain"] > 0:
+        if pair["kind"] == "same_entity":
+            if not qa["modifiers"] or not qb["modifiers"]:
+                return f"同一主题（{entity}），对方问得更宽，范围覆盖这道题"
+            if pair["cover"] >= 0.99:
+                return f"同一主题（{entity}），主题词完全覆盖"
+            return f"同一主题（{entity}），限定词部分重合"
+        if pair["kind"] == "loose_contain" and pair["cover"] >= 0.5:
+            return "限定词被覆盖，但没有共同的实体名，可能是同一知识点的不同问法"
+    if pair["topic"] >= 0.6:
+        return "主题词高度重合"
+    if entity and pair["kind"] == "different_entity" and pair["topic"] >= 0.2:
+        return f"都提到 {entity}，但考的是不同技术"
+    return ""
+
+
 def search(conn, question_id: int, limit: int = 5) -> dict:
-    """同分类内找最像的 limit 道题；返回分数、档位和两路子分。"""
+    """同分类内找最像的 limit 道题；返回分数、档位、两路子分和相似原因。"""
     question = conn.execute(
         "SELECT id, module_id, title FROM questions WHERE id = ?", (question_id,)
     ).fetchone()
@@ -341,6 +647,8 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
         return {"ok": True, "items": [], "candidates": 0, "keyword_covered": 0,
                 "vector_covered": 0, "vector_model": "", "empty_reason": "分类里只有这一道题"}
 
+    corp = corpus(conn)
+
     # ---- 字面 ----
     indexed = {
         row["question_id"]: row
@@ -353,41 +661,36 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
     keyword_covered = 0
     for row in pool:
         entry = indexed.get(row["id"])
+        cached = None
         if entry is not None and entry["title_hash"] == title_hash(row["title"]):
-            docs.append((row, entry["tokens"].split()))
+            cached = _unpack_analysis(entry["tokens"])
+        if cached is not None:
+            docs.append((row, cached))
             keyword_covered += 1
         else:
-            docs.append((row, tokenize(row["title"])))
+            docs.append((row, analyze(row["title"], corp)))
 
-    query_tokens = tokenize(question["title"])
-    n = len(docs) + 1
-    df = {}
-    for _, tokens in docs:
-        for token in set(tokens):
-            df[token] = df.get(token, 0) + 1
-    for token in set(query_tokens):
-        df[token] = df.get(token, 0) + 1
-    query_vec = _tfidf(query_tokens, df, n)
-    keyword_scores = {
-        row["id"]: _cosine(query_vec, _tfidf(tokens, df, n)) for row, tokens in docs
-    }
+    query = analyze(question["title"], corp)
+    pairs = {row["id"]: _pair(query, analysis, corp) for row, analysis in docs}
 
     # ---- 语义 ----
     model, _ = embedding_model()
     vector_scores = {}
     vector_covered = 0
     if model:
+        vkey = vector_key(model)
         own = conn.execute(
             "SELECT title_hash, model, vec FROM question_vector_index WHERE question_id = ?",
             (question_id,),
         ).fetchone()
-        if own is not None and own["model"] == model and own["title_hash"] == title_hash(question["title"]):
+        if own is not None and own["model"] == vkey \
+                and own["title_hash"] == title_hash(question["title"]):
             own_vec = _unpack(own["vec"])
             titles = {row["id"]: row["title"] for row in pool}
             for row in conn.execute(
                 "SELECT question_id, title_hash, vec FROM question_vector_index "
                 "WHERE module_id = ? AND model = ?",
-                (question["module_id"], model),
+                (question["module_id"], vkey),
             ):
                 candidate_id = row["question_id"]
                 if candidate_id == question_id:
@@ -399,8 +702,9 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
         vector_covered = len(vector_scores)
 
     items = []
-    for row, _ in docs:
-        keyword = keyword_scores.get(row["id"], 0.0)
+    for row, analysis in docs:
+        pair = pairs[row["id"]]
+        keyword = pair["score"]
         vector = vector_scores.get(row["id"])
         score = max(keyword, vector) if vector is not None else keyword
         label = _judge(keyword, vector)
@@ -413,6 +717,7 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
             "vector": round(vector, 3) if vector is not None else None,
             "label": label,
             "label_text": LABELS[label],
+            "reason": _reason(pair, query, analysis),
         })
     items.sort(key=lambda item: (-item["score"], item["id"]))
     items = items[:max(1, limit)]

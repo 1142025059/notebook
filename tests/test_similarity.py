@@ -28,6 +28,105 @@ class TokenizeTest(unittest.TestCase):
         self.assertEqual(tokens, ["主从", "从同", "同步"])
 
 
+class AnalyzeTest(unittest.TestCase):
+    def test_question_type_is_extracted_not_counted_as_topic(self):
+        """问法单独抽出来，不参与主题比较。"""
+        a = similarity.analyze("MCP 协议是什么？底层原理是什么？")
+        self.assertEqual(a["entities"], ["mcp"])
+        self.assertIn("concept", a["aspects"])
+        self.assertIn("principle", a["aspects"])
+        self.assertNotIn("原理", a["modifiers"])
+
+    def test_broad_question_type(self):
+        """「有哪些了解」是宽问法：没有限定词，只有实体和问法。"""
+        b = similarity.analyze("对 MCP 有哪些了解？")
+        self.assertEqual(b["entities"], ["mcp"])
+        self.assertEqual(b["modifiers"], [])
+        self.assertTrue(set(b["aspects"]) <= similarity.WIDE_ASPECTS)
+
+    def test_cross_word_fragments_are_dropped(self):
+        """「协议内存布局」里的 议内 / 存布 是跨词碎片，不该当成主题词。"""
+        corp = {
+            "n": 10, "df": {}, "cohesion": {},
+            "gram": {"协议": 3, "议内": 1, "内存": 4, "存布": 1, "布局": 6},
+        }
+        corp["cohesion"] = {
+            "协议": 0.6, "议内": 0.05, "内存": 0.7, "存布": 0.03, "布局": 0.5,
+        }
+        a = similarity.analyze("MCP 协议内存布局", corp)
+        self.assertIn("协议", a["modifiers"])
+        self.assertIn("内存", a["modifiers"])
+        self.assertIn("布局", a["modifiers"])
+        self.assertNotIn("议内", a["modifiers"])
+        self.assertNotIn("存布", a["modifiers"])
+
+    def test_aspect_compatibility(self):
+        compat = similarity.aspect_compat
+        self.assertEqual(compat(["how"], ["how"]), 1.0)
+        # 宽问法覆盖具体问法
+        self.assertGreater(compat(["concept"], ["principle"]), 0.8)
+        # 两个互不相干的具体角度要打折
+        self.assertLess(compat(["principle"], ["diff"]), 0.7)
+
+
+class McpCaseTest(unittest.TestCase):
+    """「MCP 是什么 + 原理」和「对 MCP 有哪些了解」本质是同一道题。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        db.init_db()
+        with db.db() as conn:
+            ts = db.now()
+            self.agent = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Agent', 0, ?)",
+                (ts,),
+            ).lastrowid
+            self.what = self._add(conn, "MCP 协议是什么？底层原理是什么？")
+            self.broad = self._add(conn, "对 MCP 有哪些了解？")
+            self.diff = self._add(conn, "MCP 与普通 Function Calling 有什么区别？")
+            self.many = self._add(conn, "是否实际操作过 Skill、MCP、RAG 等 AI 能力？")
+            self.unrelated = self._add(conn, "如何避免提示词注入？")
+
+    def tearDown(self):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def _add(self, conn, title):
+        ts = db.now()
+        return conn.execute(
+            "INSERT INTO questions (module_id, title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)", (self.agent, title, ts, ts),
+        ).lastrowid
+
+    def _search(self, qid):
+        with db.db() as conn:
+            return similarity.search(conn, qid, limit=5)
+
+    def test_broad_question_covers_specific_one(self):
+        """两个方向都要判成疑似重复，且互为第一名。"""
+        for qid, other in ((self.what, self.broad), (self.broad, self.what)):
+            items = self._search(qid)["items"]
+            self.assertEqual(items[0]["id"], other)
+            self.assertEqual(items[0]["label"], similarity.LABEL_DUPLICATE)
+            self.assertGreaterEqual(items[0]["keyword"], similarity.DUP_KEYWORD)
+            self.assertIn("同一主题", items[0]["reason"])
+
+    def test_parallel_technologies_are_not_duplicates(self):
+        """并列实体的对比题不是同一道题：「了解 MCP」覆盖不了「MCP vs Function Calling」。"""
+        items = self._search(self.broad)["items"]
+        by_id = {item["id"]: item for item in items}
+        self.assertLess(by_id[self.diff]["keyword"], similarity.RELATED_KEYWORD)
+        self.assertLess(by_id[self.many]["keyword"], similarity.RELATED_KEYWORD)
+
+    def test_unrelated_question_stays_weak(self):
+        """没有实体锚定的题不能因为「问法宽」就被抬高。"""
+        items = self._search(self.broad)["items"]
+        by_id = {item["id"]: item for item in items}
+        self.assertLess(by_id[self.unrelated]["keyword"], similarity.RELATED_KEYWORD)
+
+
 class _Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -121,9 +220,10 @@ class SimilarityTest(_Fixture):
                 conn.execute(
                     "INSERT INTO question_vector_index "
                     "(question_id, module_id, title_hash, model, dim, vec, updated_at) "
-                    "VALUES (?, ?, ?, 'fake-embed', ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (qid, title["module_id"], similarity.title_hash(title["title"]),
-                     len(vec), similarity._pack(vec), ts),
+                     similarity.vector_key("fake-embed"), len(vec),
+                     similarity._pack(vec), ts),
                 )
 
     def test_vector_recall_finds_paraphrase(self):
@@ -141,9 +241,10 @@ class SimilarityTest(_Fixture):
                 conn.execute(
                     "INSERT INTO question_vector_index "
                     "(question_id, module_id, title_hash, model, dim, vec, updated_at) "
-                    "VALUES (?, ?, ?, 'fake-embed', ?, ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (qid, title["module_id"], similarity.title_hash(title["title"]),
-                     len(vec), similarity._pack(vec), ts),
+                     similarity.vector_key("fake-embed"), len(vec),
+                     similarity._pack(vec), ts),
                 )
 
             # 两个方向几乎一致；无关题正交

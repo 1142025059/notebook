@@ -84,7 +84,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`key_points`、`judgments`、`score_reason`、`expression`、`scheme`、`reviewed_answer_updated_at`、`model` |
 | `review_references` | 评审参考缓存：标准回答 + 要点清单，按题目复用，保证多次评审基准一致 | `question_id`（唯一）、`standard_answer`、`key_points`、`fingerprint`、`model` |
 | `review_debates` | 评审辩论记录：用户对已有评审提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model` |
-| `question_keyword_index` | 相似题关键词索引：一题一行，存分词结果与题干指纹，纯本地可重建 | `question_id`（主键）、`module_id`、`title_hash`、`tokens` |
+| `question_keyword_index` | 相似题关键词索引：一题一行，存题干解析结果（实体 / 限定词 / 问法）与题干指纹，纯本地可重建 | `question_id`（主键）、`module_id`、`title_hash`、`tokens` |
 | `question_vector_index` | 相似题语义索引：题干向量，float32 存 BLOB | `question_id`（主键）、`module_id`、`title_hash`、`model`、`dim`、`vec` |
 | `app_settings` | 通用键值设置：相似题索引的自动入库开关与最近维护记录 | `key`（主键）、`value` |
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
@@ -125,7 +125,7 @@ app/
   ai/tool_settings.py 智能体可用工具名单的读写（存 ai_capability_settings.tools）
   ai/reviewer.py     AI 评审工作流：两步逐点评分 / 先生成答案再打分
   ai/review_debate.py AI 评审辩论：解释 / 质疑成立并改评审 / 质疑不成立
-  similarity.py      相似题检索：分词、关键词打分、向量余弦、两套索引的维护与统计
+  similarity.py      相似题检索：题干解析（实体 / 限定词 / 问法）、关键词打分、向量余弦、两套索引的维护与统计
   templates/         Jinja2 页面
   static/            样式、代码高亮与分屏 Markdown 编辑器
   prompts/reviewer_reference.md 两步方案-参考生成：标准回答 + 要点清单

@@ -1854,6 +1854,7 @@ body.lightbox-open { overflow: hidden; }
 .qrail-item.is-rel .qrail-score { color: var(--mid); }
 .qrail-title { display: block; font-size: 13.5px; line-height: 1.5; }
 .qrail-detail { display: block; margin-top: 5px; font-size: 11.5px; color: var(--muted); }
+.qrail-why { display: block; margin-top: 5px; font-size: 12px; line-height: 1.5; color: var(--text); }
 .qrail-foot {
   display: flex;
   align-items: center;

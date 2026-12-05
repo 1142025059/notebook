@@ -764,12 +764,16 @@
               : (item.label === 'related' ? 'is-rel' : 'is-weak');
       var detail = '字面 ' + item.keyword.toFixed(2) +
         (item.vector === null ? ' · 语义 —' : ' · 语义 ' + item.vector.toFixed(2));
+      var why = item.reason
+        ? '<span class="qrail-why">' + esc(item.reason) + '</span>'
+        : '';
       return '<a class="qrail-item ' + cls + '" href="/questions/' + item.id + '">' +
         '<span class="qrail-item-head">' +
           '<span class="qrail-tag">' + esc(item.label_text) + '</span>' +
           '<span class="qrail-score">' + item.score.toFixed(2) + '</span>' +
         '</span>' +
         '<span class="qrail-title">' + esc(item.title) + '</span>' +
+        why +
         '<span class="qrail-detail">' + detail + '</span>' +
         '</a>';
     }).join('');
