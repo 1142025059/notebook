@@ -23,6 +23,8 @@
     </div>
   </div>
   <div class="head-actions">
+    <a class="btn ai" href="#summary-qa" id="qa-jump"
+       title="跳到下方「AI 问答」，就这篇内容提问">问 AI</a>
     <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
     <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
     <form method="post" action="/summaries/{{ summary.id }}/delete"
@@ -36,4 +38,115 @@
 <article class="card summary-article">
   <div class="md">{{ summary.content|md }}</div>
 </article>
+
+{# AI 问答：上下文就是上面这篇总结的全文（能力 summary_ask，配置与提示词独立） #}
+<section class="card summary-qa" id="summary-qa">
+  <div class="qa-head">
+    <div>
+      <h2 class="section-title">AI 问答</h2>
+      <p class="muted qa-sub">以这篇总结为上下文：追问原理、让它举例子，或让它检查你对某段的理解。</p>
+    </div>
+    {% if messages %}
+    <form method="post" action="/summaries/{{ summary.id }}/ask/reset"
+          onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
+      <button class="btn small" type="submit">重新开始</button>
+    </form>
+    {% else %}
+    {# 首屏没有对话时不显示；第一轮回答落定后由 nbChatPanel 的 onDone 放出来 #}
+    <form method="post" action="/summaries/{{ summary.id }}/ask/reset" hidden
+          id="qa-reset"
+          onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
+      <button class="btn small" type="submit">重新开始</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="chat-wrap">
+    <div class="chat-log" id="qa-log">
+      {% for m in messages %}
+      {% if m.role == 'assistant' %}
+      {% if m.reasoning %}
+      {# 思考过程：默认折叠，缩进挂在回答上方，点开才看正文 #}
+      <details class="think">
+        <summary>
+          <span class="think-label">思考过程</span>
+          <span class="think-meta">{{ m.reasoning|length }} 字 · 点击展开</span>
+        </summary>
+        <div class="think-body">{{ m.reasoning }}</div>
+      </details>
+      {% endif %}
+      <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+      {% else %}
+      <div class="chat-msg user">{{ m.content }}</div>
+      {% endif %}
+      {% else %}
+      <div class="qa-empty" id="qa-empty">
+        <p class="muted">还没有对话。可以直接提问，也可以从这些开始：</p>
+        <div class="qa-chips">
+          <button type="button" class="qa-chip">用三句话概括这篇的核心结论</button>
+          <button type="button" class="qa-chip">文中的关键设计权衡是什么？</button>
+          <button type="button" class="qa-chip">有哪些容易踩坑的地方？</button>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    <form class="chat-input-row stacked" id="qa-form">
+      <textarea id="qa-input" rows="1" maxlength="4000" autocomplete="off"
+                title="Enter 发送，Shift+Enter 换行"
+                placeholder="就这篇内容提问，如「为什么这里要做存算分离？」"></textarea>
+      <div class="chat-tools">
+        {% if thinking_available %}
+        {# 深度思考按轮开关：状态记在本地，每轮随提问一起下发，不写进 AI 配置 #}
+        <button type="button" class="think-pill" id="qa-think" aria-pressed="false"
+                title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
+        {% endif %}
+        <button class="btn primary" type="submit" id="qa-send">发送</button>
+      </div>
+    </form>
+    <div class="ctx-usage" id="ctx-usage"
+         data-window="{{ context_window }}"
+         data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
+         data-completion="{{ usage.completion_tokens if usage else 0 }}"
+         data-has="{{ 1 if usage else 0 }}"></div>
+  </div>
+</section>
+<p class="muted chat-footnote">回答流式输出并实时渲染 Markdown；每轮都会把这篇总结的全文带上作为上下文，模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
+
+<script>
+// 顶部「问 AI」：跳到问答卡片并聚焦输入框（不滚动页面顶部，只到模块位置）
+document.getElementById('qa-jump').addEventListener('click', function () {
+  var input = document.getElementById('qa-input');
+  setTimeout(function () { input.focus(); }, 0);
+});
+
+// 示例问题：点一下填进输入框（不直接发送，用户还能改），随后自动增高
+document.querySelectorAll('.qa-chip').forEach(function (chip) {
+  chip.addEventListener('click', function () {
+    var input = document.getElementById('qa-input');
+    input.value = chip.textContent.trim();
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+  });
+});
+
+// 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
+document.addEventListener('DOMContentLoaded', function () {
+  nbChatPanel({
+    log: document.getElementById('qa-log'),
+    form: document.getElementById('qa-form'),
+    input: document.getElementById('qa-input'),
+    sendBtn: document.getElementById('qa-send'),
+    sendUrl: '/summaries/{{ summary.id }}/ask/send',
+    stopUrl: '/summaries/{{ summary.id }}/ask/stop',
+    thinkBtn: document.getElementById('qa-think'),
+    thinkKey: 'nb:think:summary_ask',
+    ctxUsage: document.getElementById('ctx-usage'),
+    empty: document.getElementById('qa-empty'),
+    onDone: function () {
+      var reset = document.getElementById('qa-reset');
+      if (reset) reset.hidden = false;
+    }
+  });
+});
+</script>
 {% endblock %}

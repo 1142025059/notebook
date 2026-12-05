@@ -355,11 +355,13 @@ CREATE TABLE IF NOT EXISTS resume_chat_messages (
 CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
 
 -- 知识问答会话：用户提问、AI 解答的多轮对话，一场会话一个主题，可建多场。
--- resume_id 为空是知识问答的独立会话；非空是挂在某份简历下的「询问 AI」
--- 会话（每份简历至多一场，简历删除时级联删除）。
+-- resume_id / summary_id 为空是知识问答的独立会话；非空分别是挂在某份简历
+-- 下的「询问 AI」会话、挂在某篇知识总结下的「AI 问答」会话（各自至多一场，
+-- 简历 / 总结删除时级联删除）。
 CREATE TABLE IF NOT EXISTS qa_sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
+    summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -542,10 +544,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_question_sets(conn)
     _migrate_drop_default_config(conn)
     _migrate_qa_sessions_resume(conn)
+    _migrate_qa_sessions_summary(conn)
     _migrate_drop_greetings(conn)
     _migrate_seed_resume_ask_config(conn)
     _migrate_chat_usage(conn)
     _migrate_ai_multi_config(conn)
+    _migrate_seed_summary_ask_config(conn)
     _migrate_ai_prompt_roles(conn)
     _migrate_ai_capability_scheme(conn)
     _migrate_review_evidence(conn)
@@ -989,6 +993,16 @@ def _migrate_qa_sessions_resume(conn: sqlite3.Connection) -> None:
         )
 
 
+def _migrate_qa_sessions_summary(conn: sqlite3.Connection) -> None:
+    """qa_sessions 补上 summary_id（知识总结详情页的「AI 问答」会话）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_sessions)")}
+    if cols and "summary_id" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_sessions ADD COLUMN summary_id "
+            "INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE"
+        )
+
+
 def _migrate_drop_greetings(conn: sqlite3.Connection) -> None:
     """开场招呼语已下线（对话由用户开场）：清掉历史对话开头落库的招呼语。
 
@@ -1038,6 +1052,33 @@ def _migrate_seed_resume_ask_config(conn: sqlite3.Connection) -> None:
         "VALUES ('resume_ask', ?, ?, ?, ?)",
         (src["base_url"], src["api_key"], src["model"], now()),
     )
+
+
+def _migrate_seed_summary_ask_config(conn: sqlite3.Connection) -> None:
+    """「知识总结问答」首次出现时，从知识问答复制一份 API 配置。
+
+    总结详情页的问答框不该逼用户先去配置页配一遍模型：只在 summary_ask 还
+    没有任何配置行、qa_chat 已配置时复制一次，此后两个能力的配置完全独立。
+    """
+    if conn.execute(
+        "SELECT 1 FROM ai_capability_configs WHERE capability = 'summary_ask'"
+    ).fetchone():
+        return
+    rows = conn.execute(
+        "SELECT provider_id, model, context_window, sort_order "
+        "FROM ai_capability_configs WHERE capability = 'qa_chat' AND scheme = 'default' "
+        "ORDER BY sort_order, id"
+    ).fetchall()
+    ts = now()
+    for row in rows:
+        conn.execute(
+            "INSERT INTO ai_capability_configs "
+            "(capability, scheme, provider_id, model, context_window, sort_order, "
+            " created_at, updated_at) "
+            "VALUES ('summary_ask', 'default', ?, ?, ?, ?, ?, ?)",
+            (row["provider_id"], row["model"], row["context_window"],
+             row["sort_order"], ts, ts),
+        )
 
 
 def _migrate_drop_default_config(conn: sqlite3.Connection) -> None:

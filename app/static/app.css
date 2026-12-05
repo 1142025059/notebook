@@ -1630,6 +1630,27 @@ details.aicap { padding: 0; }
 .summary-article { padding: 18px 20px; }
 .summary-article .md { font-size: 15px; }
 .summary-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+/* 详情页的 AI 问答：正文读完接着问，卡片高度比整页聊天矮一些，不抢正文 */
+.summary-qa { padding: 16px 18px 12px; scroll-margin-top: 16px; }
+.qa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.qa-head .section-title { margin: 0 0 4px; }
+.qa-sub { margin: 0 0 12px; font-size: 13px; }
+.summary-qa .chat-wrap { height: 46vh; min-height: 320px; }
+.qa-empty { margin: auto 0; padding: 8px 2px; }
+.qa-empty p { margin: 0 0 10px; font-size: 13px; }
+.qa-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.qa-chip {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.qa-chip:hover { border-color: #c9d8fb; color: var(--primary); background: var(--primary-soft); }
 .cat-new-details { height: 100%; }
 .cat-new-details > summary { list-style: none; }
 .cat-new-details > summary::-webkit-details-marker { display: none; }

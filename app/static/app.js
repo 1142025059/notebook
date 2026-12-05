@@ -891,6 +891,227 @@ window.nbStreamBubble = function (log) {
   };
 };
 
+// ---------- 聊天面板：乐观上屏 + SSE 流式回答 ----------
+// 知识问答 / 简历询问 / 知识总结问答三个页面共用同一套交互：发送时先把用户
+// 消息乐观上屏，回答以 SSE 流式回来（delta / reasoning / done / stopped /
+// error 五种事件），正文增量交给 nbStreamBubble 渲染。模板里在
+// DOMContentLoaded 时调一次（本文件是 defer 加载，内联脚本执行时还没定义）。
+//
+// opts：log / form / input / sendBtn / sendUrl / stopUrl 必填；
+//       thinkBtn + thinkKey 有值才显示「深度思考」按轮开关（状态记 localStorage）；
+//       ctxUsage 传上下文指示元素，savedHint 是「已沉淀草稿」提示文案，
+//       empty 是空状态提示块（首次发送时移除），onDone 在每轮回答落定后调用
+//       （如把首屏隐藏的「重新开始」按钮放出来）。
+window.nbChatPanel = function (opts) {
+  var log = opts.log, form = opts.form, input = opts.input, sendBtn = opts.sendBtn;
+  var abortCtrl = null;
+  var turnId = '';
+  var composer = null;
+  var empty = opts.empty || null;
+
+  // 深度思考：逐轮开关，状态记在本地，刷新后保持上次选择
+  var thinkBtn = opts.thinkBtn || null;
+  var thinkOn = false;
+  if (thinkBtn) {
+    try { thinkOn = localStorage.getItem(opts.thinkKey) === '1'; } catch (_) {}
+    var syncThink = function () {
+      thinkBtn.classList.toggle('on', thinkOn);
+      thinkBtn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
+      thinkBtn.title = thinkOn
+        ? '这一轮会先深度思考再回答（点击关闭）'
+        : '开启后这一轮先深度思考再回答（更慢、更费 token）';
+    };
+    thinkBtn.addEventListener('click', function () {
+      thinkOn = !thinkOn;
+      try { localStorage.setItem(opts.thinkKey, thinkOn ? '1' : '0'); } catch (_) {}
+      syncThink();
+      input.focus();
+    });
+    syncThink();
+  }
+  log.scrollTop = log.scrollHeight;
+
+  function stopTurn() {
+    if (!abortCtrl) return;
+    nbChatStop(opts.stopUrl, turnId);
+    abortCtrl.abort();
+  }
+
+  // 生成中关闭 / 刷新页面：服务端那一轮也撤销，避免留下半轮记录
+  window.addEventListener('pagehide', function () {
+    if (abortCtrl) nbChatStop(opts.stopUrl, turnId);
+  });
+
+  composer = nbChatInput(form, input, sendBtn, stopTurn);
+  if (opts.ctxUsage) nbCtxInit(opts.ctxUsage);
+
+  function bubble(role, html) {
+    var div = document.createElement('div');
+    div.className = 'chat-msg ' + role + (role === 'assistant' ? ' md-bubble' : '');
+    if (role === 'assistant') div.innerHTML = html; else div.textContent = html;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function hint(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-hint';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  function errorTip(text) {
+    var div = document.createElement('div');
+    div.className = 'chat-err';
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    var content = input.value.trim();
+    if (!content || (composer && composer.busy())) return;
+    if (empty) { empty.remove(); empty = null; }   // 空状态提示让位给第一轮对话
+    if (composer) composer.setBusy(true);
+    input.value = '';
+    if (composer) composer.autosize();
+    var finished = false;
+    var ctrl = new AbortController();
+    abortCtrl = ctrl;
+    turnId = nbTurnId();
+    var userDiv = bubble('user', content);   // 乐观上屏，失败 / 停止时移除
+    var stream = null;                       // 流式回答气泡（收到首段增量时创建）
+    var typing = hint('正在思考…');
+    // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
+    var think = null, thinkBody = null, thinkMeta = null;
+
+    function ensureThink() {
+      if (think) return;
+      think = document.createElement('details');
+      think.className = 'think live';
+      think.open = true;
+      var sum = document.createElement('summary');
+      var label = document.createElement('span');
+      label.className = 'think-label';
+      label.textContent = '思考中';
+      thinkMeta = document.createElement('span');
+      thinkMeta.className = 'think-meta';
+      sum.appendChild(label);
+      sum.appendChild(thinkMeta);
+      think.appendChild(sum);
+      thinkBody = document.createElement('div');
+      thinkBody.className = 'think-body';
+      think.appendChild(thinkBody);
+      log.appendChild(think);
+    }
+
+    function finishThink() {
+      if (!think || !think.open) return;
+      think.open = false;
+      var label = think.querySelector('.think-label');
+      if (label) label.textContent = '思考过程';
+      if (thinkMeta) {
+        thinkMeta.textContent = (thinkBody ? thinkBody.textContent.length : 0) + ' 字 · 点击展开';
+      }
+    }
+
+    fetch(opts.sendUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: content, turn_id: turnId, thinking: thinkOn }),
+      signal: ctrl.signal
+    }).then(function (res) {
+      // 表单校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'reasoning') {
+          if (typing) { typing.remove(); typing = null; }
+          ensureThink();
+          thinkBody.textContent += data.t;
+          if (thinkMeta) thinkMeta.textContent = thinkBody.textContent.length + ' 字';
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'delta') {
+          if (typing) { typing.remove(); typing = null; }
+          finishThink();      // 开始出正文就收起思考，避免一直占着屏幕
+          if (!stream) stream = nbStreamBubble(log);
+          stream.push(data.t);
+        } else if (ev === 'done') {
+          finished = true;
+          if (typing) { typing.remove(); typing = null; }
+          finishThink();
+          if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
+          stream.finish(data.reply);
+          if (data.question_saved && opts.savedHint) hint(opts.savedHint);
+          if (data.usage) nbCtxUpdate(data.usage);
+          if (opts.onDone) opts.onDone(data);
+        } else if (ev === 'stopped') {
+          ctrl.abort();      // 服务端已撤销本轮，统一走停止后的清理
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
+        }
+      }
+
+      function pump(readerResult) {
+        if (readerResult.done) return;
+        buf += decoder.decode(readerResult.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      if (finished) return;   // done 已处理，停止只是晚到的竞态
+      // 失败 / 停止时服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
+      if (userDiv) userDiv.remove();
+      if (stream) stream.el.remove();
+      if (think) think.remove();
+      if (typing) typing.remove();
+      var stopped = err && err.name === 'AbortError';
+      var restored = false;
+      if (!input.value.trim()) {
+        input.value = content;
+        restored = true;
+      }
+      if (composer) composer.autosize();
+      if (stopped) {
+        hint('已停止本轮生成' + (restored ? '，内容已放回输入框' : ''));
+      } else {
+        errorTip((err && err.message) || '网络异常，请重试');
+      }
+    }).finally(function () {
+      abortCtrl = null;
+      turnId = '';
+      if (composer) composer.setBusy(false);
+      input.focus();
+      log.scrollTop = log.scrollHeight;
+    });
+  });
+};
+
 // ---------- 本地目录选择弹窗 ----------
 // 页面里放 _folder_picker.html 提供的弹窗骨架（固定 id），这里把「浏览…」
 // 按钮和某个输入框接起来：点开列盘符 → 逐层进目录 → 选中后把路径写回输入框。

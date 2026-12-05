@@ -1,0 +1,183 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import app.db as db
+from app.summaries import create_summary
+from app.main import app
+
+from fastapi.testclient import TestClient
+
+
+def parse_sse(text: str) -> list[tuple[str, dict]]:
+    events = []
+    for frame in text.split("\n\n"):
+        name, data = "message", ""
+        for line in frame.splitlines():
+            if line.startswith("event:"):
+                name = line[6:].strip()
+            elif line.startswith("data:"):
+                data += line[5:].strip()
+        if data:
+            events.append((name, json.loads(data)))
+    return events
+
+
+def fake_turn(say: str, reasoning: str = "", question: str = ""):
+    """stream_turn 的替身：记录本轮 messages，先吐思考再吐正文。"""
+    def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+        fake.messages = messages
+        fake.thinking = thinking
+        if reasoning:
+            yield ("reasoning", reasoning)
+        yield ("say", say)
+        return {"say": say, "question": question, "done": False, "drifted": False,
+                "usage": {"prompt_tokens": 11, "completion_tokens": 13},
+                "reasoning": reasoning}
+
+    return fake
+
+
+class SummaryAskTest(unittest.TestCase):
+    """知识总结详情页的「AI 问答」：以单篇总结为上下文，会话独立于知识问答。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            module_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Agent', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            self.summary_id = create_summary(
+                conn, module_id, "Super-agent 架构设计",
+                "# 双层架构\n\n控制层与执行层分离，事件驱动，存算分离。",
+            )
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def send(self, content: str, say: str = "这是回答", reasoning: str = "",
+             thinking: bool = False):
+        turn = fake_turn(say, reasoning)
+        with patch("app.main.stream_turn", turn), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": content, "turn_id": "t1", "thinking": thinking},
+            )
+        return res, turn
+
+    def test_detail_page_has_ask_module(self):
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('id="summary-qa"', page)
+        self.assertIn("AI 问答", page)
+        self.assertIn('id="qa-send"', page)
+        # 没问过之前不建会话；「重新开始」先渲染成隐藏的，第一轮回答后由前端放出
+        with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone())
+        self.assertIn('id="qa-reset"', page)
+        reset_tag = page.split('id="qa-reset"')[0].rsplit("<form", 1)[1]
+        self.assertIn("hidden", reset_tag)
+
+    def test_send_uses_summary_as_context_and_stores_reply(self):
+        res, turn = self.send("双层架构为什么要分离控制层和执行层？",
+                              say="因为两者的扩缩容节奏不同。")
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["delta", "done"])
+        self.assertEqual(events[-1][1]["reply"], "因为两者的扩缩容节奏不同。")
+
+        system = turn.messages[0]
+        self.assertEqual(system["role"], "system")
+        self.assertIn("知识总结全文", system["content"])
+        self.assertIn("《Super-agent 架构设计》", system["content"])
+        self.assertIn("控制层与执行层分离", system["content"])
+        self.assertEqual(turn.messages[1],
+                         {"role": "user", "content": "双层架构为什么要分离控制层和执行层？"})
+
+        with db.db() as conn:
+            session = conn.execute(
+                "SELECT id, name FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()
+            self.assertEqual(session["name"], "Super-agent 架构设计")
+            rows = conn.execute(
+                "SELECT role, content, prompt_tokens, completion_tokens "
+                "FROM qa_chat_messages WHERE session_id = ? ORDER BY id", (session["id"],)
+            ).fetchall()
+            self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+            self.assertEqual(rows[1]["content"], "因为两者的扩缩容节奏不同。")
+            self.assertEqual(rows[1]["prompt_tokens"], 11)
+
+        # 重新打开详情页：历史消息与「重新开始」都在
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn("因为两者的扩缩容节奏不同。", page)
+        self.assertIn("重新开始", page)
+
+    def test_thinking_streams_reasoning_and_keeps_it(self):
+        res, turn = self.send("为什么事件驱动？", say="为了解耦。",
+                              reasoning="先想清楚事件流的边界", thinking=True)
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["reasoning", "delta", "done"])
+        self.assertTrue(turn.thinking)
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('<details class="think">', page)
+        self.assertIn("先想清楚事件流的边界", page)
+
+    def test_ask_session_not_listed_in_qa_home(self):
+        self.send("什么是存算分离？")
+        page = self.client.get("/qa").text
+        self.assertNotIn("Super-agent 架构设计", page)
+        with db.db() as conn:
+            session_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
+        # 直接打开知识问答的会话页会被送回总结详情页
+        res = self.client.get(f"/qa/{session_id}", follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"], f"/summaries/{self.summary_id}")
+
+    def test_reset_clears_chat_only(self):
+        self.send("第一个问题")
+        res = self.client.post(f"/summaries/{self.summary_id}/ask/reset",
+                               follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        with db.db() as conn:
+            session = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()["c"]
+        self.assertEqual(count, 0)
+        self.assertEqual(self.client.get(f"/summaries/{self.summary_id}").status_code, 200)
+
+    def test_failure_rolls_back_user_message(self):
+        from app.ai.llm import AIError
+        with patch("app.main.resolve_configs", side_effect=AIError("能力还没配置")):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "会失败的问题", "turn_id": "t1"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["error"])
+        self.assertIn("能力还没配置", events[0][1]["error"])
+        # 失败的那一轮不留在库里：会话是空的，没有半截 user 消息
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages"
+            ).fetchone()["c"]
+        self.assertEqual(count, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
