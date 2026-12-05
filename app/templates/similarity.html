@@ -47,7 +47,7 @@
       <div class="sim-note">
         {% if keyword_missing %}还有 {{ keyword_missing }} 题没入库或题干已改动{% else %}全部已入库{% endif %}
       </div>
-      <form method="post" action="/similarity/keywords">
+      <form method="post" action="/similarity/keywords" data-busy="维护中…">
         <button class="btn small" type="submit">增量维护关键词索引</button>
       </form>
       <div class="sim-when">{% if keyword_run.at %}上次维护 {{ keyword_run.at }}，更新 {{ keyword_run.count }} 题{% else %}还没维护过{% endif %}</div>
@@ -66,7 +66,7 @@
         全部已入库（{{ model }}）
         {% endif %}
       </div>
-      <form method="post" action="/similarity/vectors">
+      <form method="post" action="/similarity/vectors" data-busy="生成中…">
         <button class="btn small" type="submit" {% if not model %}disabled{% endif %}>增量生成语义索引</button>
       </form>
       <div class="sim-when">{% if vector_run.at %}上次维护 {{ vector_run.at }}，更新 {{ vector_run.count }} 题{% else %}还没维护过{% endif %}</div>
@@ -144,6 +144,19 @@
     </div>
   </form>
 </section>
+
+<script>
+// 索引维护是「点一下调一次模型」的操作：提交后立刻禁用按钮，别让连点
+// 把同一批题算几遍（服务端还有一把锁兜底，这里只是省掉一次白跑）。
+document.querySelectorAll('form[data-busy]').forEach(function (form) {
+  form.addEventListener('submit', function () {
+    var btn = form.querySelector('button[type=submit]');
+    if (!btn || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = form.dataset.busy;
+  });
+});
+</script>
 
 <script>
 (function () {

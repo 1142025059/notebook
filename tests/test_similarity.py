@@ -316,6 +316,75 @@ class VectorIndexTest(_Fixture):
         self.assertEqual(stats["vector_done"], 0)
         self.assertEqual(stats["vector_missing"], 4)
 
+    def test_second_run_does_not_call_model_again(self):
+        """连着点两下不会重复花钱：第二下 pending 已经是 0，一次模型都不调。"""
+        from app.ai import llm
+
+        fake = [[1.0, 0.0, 0.5]] * 4
+        with patch.object(similarity, "embedding_model", return_value=("fake-embed", "测试")), \
+                patch.object(llm, "resolve_configs", return_value=[("https://x", "k", "emb")]), \
+                patch.object(llm, "embed_texts", return_value=fake) as called:
+            with db.db() as conn:
+                first = similarity.index_vectors(conn)
+                second = similarity.index_vectors(conn)
+        self.assertEqual(first["updated"], 4)
+        self.assertEqual(second["updated"], 0)
+        self.assertEqual(called.call_count, 1)
+
+    def test_run_in_flight_makes_next_call_busy(self):
+        """上一轮还没跑完就再点：直接返回 busy，不并发重复调模型。"""
+        from app.ai import llm
+
+        with patch.object(similarity, "embedding_model", return_value=("fake-embed", "测试")), \
+                patch.object(llm, "embed_texts", return_value=[]) as called:
+            self.assertTrue(similarity._VECTOR_LOCK.acquire(blocking=False))
+            try:
+                with db.db() as conn:
+                    result = similarity.index_vectors(conn)
+            finally:
+                similarity._VECTOR_LOCK.release()
+        self.assertTrue(result["busy"])
+        self.assertEqual(called.call_count, 0)
+
+    def test_concurrent_calls_hit_model_once(self):
+        """两个请求同时进来：只有一个真的调模型，另一个拿到 busy。
+
+        串行点击本来就幂等（上一题），这里守的是并发这一半：两边都会先读到
+        同一批 pending，没有锁就会各调一遍模型，钱白花。
+        """
+        import threading
+
+        from app.ai import llm
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_embed(texts, cfgs, timeout=120):
+            started.set()
+            release.wait(5)
+            return [[1.0, 0.0]] * len(texts)
+
+        results = []
+
+        def run():
+            with db.db() as conn:
+                results.append(similarity.index_vectors(conn))
+
+        with patch.object(similarity, "embedding_model", return_value=("fake-embed", "测试")), \
+                patch.object(llm, "resolve_configs", return_value=[("https://x", "k", "emb")]), \
+                patch.object(llm, "embed_texts", side_effect=slow_embed) as called:
+            first = threading.Thread(target=run)
+            first.start()
+            self.assertTrue(started.wait(5))
+            second = threading.Thread(target=run)
+            second.start()
+            second.join(5)
+            release.set()
+            first.join(5)
+
+        self.assertEqual(called.call_count, 1)
+        self.assertEqual(sorted(bool(r.get("busy")) for r in results), [False, True])
+
 
 class SettingsFormTest(unittest.TestCase):
     def test_checkbox_values(self):
@@ -493,6 +562,19 @@ class VectorModelHomeTest(unittest.TestCase):
                                 data={"provider_id": "9999", "model": "x"},
                                 follow_redirects=False)
         self.assertIn("error=", resp.headers["location"])
+
+    def test_busy_run_is_reported_as_note(self):
+        """上一轮没跑完时再点按钮：不报错、不重复调模型，只提示等一下。"""
+        from app import similarity
+
+        self.assertTrue(similarity._VECTOR_LOCK.acquire(blocking=False))
+        try:
+            resp = self.client.post("/similarity/vectors", data={"limit": "10"},
+                                    follow_redirects=False)
+        finally:
+            similarity._VECTOR_LOCK.release()
+        self.assertEqual(resp.status_code, 303)
+        self.assertIn("note=", resp.headers["location"])
 
 
 if __name__ == "__main__":

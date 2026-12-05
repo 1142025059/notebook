@@ -1010,6 +1010,9 @@ def similarity_rebuild_vectors(limit: int = Form(400)):
     """增量生成语义索引：会调用向量模型，按题计费，只在点按钮时发生。"""
     with db() as conn:
         result = similarity_service.index_vectors(conn, limit=max(1, min(limit, 2000)))
+    if result.get("busy"):
+        return _similar_redirect(
+            note="上一轮还在生成中，这次没有重复调用模型；等它跑完再点")
     if result.get("error"):
         return _similar_redirect(error=result["error"])
     if not result.get("updated"):

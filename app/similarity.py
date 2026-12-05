@@ -31,6 +31,7 @@ import hashlib
 import json
 import math
 import re
+import threading
 from array import array
 
 from .db import db, now
@@ -520,12 +521,29 @@ def save_embedding_config(provider_id: int, model: str) -> None:
         )
 
 
+# 同一时刻只允许一轮语义索引在跑：单进程（uvicorn 单 worker）下用进程内锁即可。
+# 想再严谨就得上库级锁，但本地这套应用没多进程部署，不值得。
+_VECTOR_LOCK = threading.Lock()
+
+
 def index_vectors(conn, limit: int = 400) -> dict:
     """增量生成语义索引：只处理缺失、题干改动或换了模型的题。
 
-    一次请求带多道题（见 EMBED_BATCH），失败整批跳过并记下原因，
-    不中断后面的题目——索引可以分几次慢慢补。
+    幂等靠「按题比对 title_hash + 模型」实现：算过的题不会重算，所以点完一轮
+    再点，pending 是 0、一次模型都不调，不会出现「点 N 次就调 N 倍」。
+    但两个请求同时进来时都会先读到同一批 pending，于是各调一遍——所以再加
+    一把锁，撞上就返回 busy，让页面提示「正在生成中」，不重复花钱。
     """
+    if not _VECTOR_LOCK.acquire(blocking=False):
+        return {"busy": True, "updated": 0, "pending": 0, "model": embedding_model()[0]}
+    try:
+        return _index_vectors_locked(conn, limit)
+    finally:
+        _VECTOR_LOCK.release()
+
+
+def _index_vectors_locked(conn, limit: int) -> dict:
+    """真正的生成流程，调用方必须已经拿到 _VECTOR_LOCK。"""
     from .ai.llm import AIError, embed_texts, resolve_configs
 
     model, _ = embedding_model()
