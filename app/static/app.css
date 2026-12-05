@@ -402,26 +402,26 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 
 /* 可折叠的长文本块（思考过程 / 评价 / 标准回答）：默认收起，
    摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感。
-   摘要字号跟正文一致（14px）：标题比它缩进的正文还小会显得是脚注，
-   层级改用字重和颜色表达，不靠缩字号 */
-.fold { margin-top: 12px; }
+   摘要是这一块的小标题，比正文（14px）大一档：标题比它缩进的正文还小
+   会显得是脚注；层级同时用字重和颜色表达 */
+.fold { margin-top: 14px; }
 .fold > summary {
   display: flex;
   align-items: baseline;
   gap: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 14px;
+  font-size: 15px;
   color: var(--muted);
 }
 .fold > summary::-webkit-details-marker { display: none; }
-.fold > summary::before { content: '▸'; font-size: 11px; }
+.fold > summary::before { content: '▸'; font-size: 12px; }
 .fold[open] > summary::before { content: '▾'; }
 .fold > summary:hover { color: var(--text); }
-.fold-label { color: var(--ai); font-weight: 500; }
+.fold-label { color: var(--ai); font-weight: 600; }
 /* 评审面板里摘要整体被 .review .fold > summary 提成正文色，
    字数这类元信息要单独退回灰，才分得清主标题和说明 */
-.fold-meta { font-size: 12.5px; color: var(--muted); }
+.fold-meta { font-size: 13px; color: var(--muted); }
 .fold > .md, .fold > .think-body { margin-top: 8px; }
 /* 评审面板底色偏紫，摘要文字加深一档才看得出来 */
 .review .fold > summary { color: var(--text); }
@@ -1460,7 +1460,7 @@ details.aicap { padding: 0; }
 .stream-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .stream-title { font-weight: 600; }
 .stream-stat { font-size: 12.5px; color: var(--muted); }
-.stream-sec h4 { margin: 0 0 6px; font-size: 14px; color: var(--muted); }
+.stream-sec h4 { margin: 0 0 6px; font-size: 15px; color: var(--muted); }
 /* 流式弹层里的折叠段（评价 / 标准回答）：间距交给面板的 gap，正文贴摘要下方 */
 .stream-panel .fold.stream-sec { margin: 0; }
 .stream-panel .fold > .stream-text { margin-top: 8px; }
