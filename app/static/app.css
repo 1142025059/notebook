@@ -170,6 +170,24 @@ select { width: auto; }
 .btn.danger:hover { border-color: var(--bad); color: var(--bad); }
 .btn.ai { background: var(--ai-soft); border-color: #cecbf6; color: var(--ai); }
 .btn.ai:hover { border-color: var(--ai); color: var(--ai); }
+/* 主 AI 动作（如「AI 填入」）：实心，和次要 AI 动作（描边）在同一行里分得清主次 */
+.btn.ai.solid { background: var(--ai); border-color: var(--ai); color: #fff; }
+.btn.ai.solid:hover { background: var(--ai); border-color: var(--ai); color: #fff; opacity: .9; }
+/* 按次 / 按轮开关（如「思考模式」）：小圆点指示开没开，形状和同排按钮一致 */
+.btn.toggle::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  vertical-align: 1px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+.btn.toggle { color: var(--muted); }
+.btn.toggle:hover { color: var(--text); }
+.btn.toggle.on { background: var(--ai-soft); border-color: #cecbf6; color: var(--ai); }
+.btn.toggle.on::before { background: currentColor; }
 .btn.small { padding: 4px 10px; font-size: 13px; }
 .btn.small.on { border-width: 2px; padding: 3px 9px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -181,6 +199,9 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .btn-group { display: flex; align-items: center; gap: 10px; }
+/* 一组按钮里夹着表单（如「思考模式 + AI 填入」共用一个 form）：form 也要排成一行，
+   否则两个按钮之间只剩一个空格，和旁边的 10px 间距不一致 */
+.form-actions .btn-group > form { display: flex; align-items: center; gap: 10px; }
 
 /* ---------- 未保存草稿：本地自动暂存提示 ---------- */
 .draft-bar {
@@ -378,6 +399,42 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review h4 { color: var(--ai); }
 .review-evidence { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border); }
 .review-evidence > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+
+/* 可折叠的长文本块（我的回答 / 思考过程 / 评价 / 标准回答）：默认收起，
+   摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感 */
+.fold { margin-top: 12px; }
+.fold > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::before { content: '▸'; font-size: 10px; }
+.fold[open] > summary::before { content: '▾'; }
+.fold > summary:hover { color: var(--text); }
+.fold-label { color: var(--ai); }
+.fold-meta { font-size: 12px; }
+/* 摘要里带首行预览（我的回答）：预览占满剩余宽度，字数贴右 */
+.fold-peek {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fold-peek + .fold-meta { flex: none; }
+.fold > .md, .fold > .think-body { margin-top: 8px; }
+/* 评审面板底色偏紫，摘要文字加深一档才看得出来 */
+.review .fold > summary { color: var(--text); }
+.answer-fold { margin-top: 0; }
+.answer-fold[open] > summary { margin-bottom: 4px; }
+/* 折叠后紧接的操作行（持久化 / 编辑回答）：留一点呼吸 */
+.answer-fold + .form-actions { margin-top: 10px; }
 .kp-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .kp-item { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .kp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
@@ -941,14 +998,13 @@ details.aicap { padding: 0; }
   word-break: break-word;
   line-height: 1.7;
 }
-/* 非对话场景（评审弹层 / 评审结论上方）里的思考块：整宽排布，展开后可滚 */
+/* 评审流式弹层里的思考块：整宽排布，展开后可滚 */
 .think.inline {
   align-self: stretch;
   max-width: none;
   margin: 0;
 }
 .think.inline .think-body { max-height: 260px; overflow: auto; }
-.review > .think { margin-bottom: 4px; }
 .chat-err {
   align-self: center;
   padding: 6px 12px;
@@ -994,8 +1050,6 @@ details.aicap { padding: 0; }
 .think-pill:hover { color: var(--text); border-color: #c9d8fb; }
 .think-pill.on { color: var(--primary); border-color: #c9d8fb; background: var(--primary-soft); }
 .think-pill.on::before { background: currentColor; }
-/* 评审操作行里和普通按钮并排：只补高度，形状仍是胶囊（和问答页的深度思考一致） */
-.btn-group .think-pill { padding: 6px 14px; line-height: 1.55; }
 .chat-input-row textarea {
   flex: 1;
   min-width: 0;

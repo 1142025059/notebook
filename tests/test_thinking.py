@@ -261,8 +261,9 @@ class ReviewThinkingTest(unittest.TestCase):
 
         # 详情页：思考块在评审结论上方、默认折叠（没有 open 属性）
         page = self.client.get(f"/questions/{self.question_id}").text
-        self.assertIn('<details class="think inline">', page)
-        self.assertNotIn('<details class="think inline" open', page)
+        self.assertIn('<details class="fold">', page)
+        self.assertNotIn('<details class="fold" open>', page)
+        self.assertIn('<span class="fold-label">思考过程</span>', page)
         self.assertIn("先想要点，再逐点判定", page)
 
     def test_thinking_off_has_no_reasoning_event_or_block(self):
@@ -270,7 +271,7 @@ class ReviewThinkingTest(unittest.TestCase):
         self.assertEqual(seen, [False])
         self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
         page = self.client.get(f"/questions/{self.question_id}").text
-        self.assertNotIn('<details class="think inline">', page)
+        self.assertNotIn('<span class="fold-label">思考过程</span>', page)
 
     def test_detail_page_has_thinking_button_before_ai_fill(self):
         page = self.client.get(f"/questions/{self.question_id}").text
@@ -278,9 +279,43 @@ class ReviewThinkingTest(unittest.TestCase):
         self.assertIn("思考模式", page)
         # 按钮排在「AI 填入」左边
         self.assertLess(page.index("data-review-think"), page.index("data-ai-review"))
+        # 四个按钮同一套尺寸：开关是 .btn.toggle，填入选实心 .btn.ai.solid
+        self.assertIn('class="btn toggle"', page)
+        self.assertIn('class="btn ai solid"', page)
         # 手工编辑评审时就地也能开
         page = self.client.get(f"/questions/{self.question_id}?edit=review").text
         self.assertIn("data-review-think", page)
+        self.assertIn('class="btn toggle"', page)
+
+    def test_long_blocks_fold_by_default(self):
+        self.post(1)
+        page = self.client.get(f"/questions/{self.question_id}").text
+        # 我的回答 / 思考过程 / 评价 / 标准回答都是折叠块，且默认收起
+        self.assertIn('<details class="fold answer-fold">', page)
+        for label in ("思考过程", "评价", "标准回答"):
+            self.assertIn(f'<span class="fold-label">{label}</span>', page)
+        self.assertNotIn("fold\" open", page)
+        self.assertNotIn("answer-fold\" open", page)
+
+    def test_legacy_stream_keeps_reasoning(self):
+        """单次调用方案（先生成答案再打分）同样不能把思考段丢掉。"""
+        seen = []
+
+        def fake_stream(messages, cfgs=None, **kwargs):
+            seen.append(kwargs.get("thinking"))
+            yield llm.ReasoningDelta("先想想")
+            yield json.dumps({"standard_answer": "标准回答", "score": 4, "comment": "评语"},
+                             ensure_ascii=False)
+
+        with patch.object(reviewer, "chat_messages_stream", fake_stream):
+            events = list(reviewer.stream_legacy_review(
+                "题目", "回答", cfgs=[("http://fake", "k", "m")], thinking=True))
+
+        self.assertEqual(seen, [True])
+        self.assertEqual([e["type"] for e in events], ["status", "reasoning", "delta", "result"])
+        self.assertEqual(events[1]["text"], "先想想")
+        self.assertEqual(events[-1]["result"].reasoning, "先想想")
+        self.assertEqual(events[-1]["result"].score, 4)
 
     def test_stream_review_forwards_thinking_and_keeps_reasoning(self):
         reference = reviewer.Reference(

@@ -87,9 +87,18 @@
     </div>
   </form>
   {% else %}
-  <div class="md answer-view">
-    {% if answer %}{{ answer.content|md }}{% else %}<p class="muted">尚未填写回答。</p>{% endif %}
-  </div>
+  {% if answer %}
+  {# 回答正文默认折叠：摘要里带首行预览和字数，点开才看全文，页面不占长 #}
+  <details class="fold answer-fold">
+    <summary>
+      <span class="fold-peek">{{ answer.content|first_line }}</span>
+      <span class="fold-meta">{{ answer.content|length }} 字 · 点击展开</span>
+    </summary>
+    <div class="md answer-view">{{ answer.content|md }}</div>
+  </details>
+  {% else %}
+  <div class="md answer-view"><p class="muted">尚未填写回答。</p></div>
+  {% endif %}
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
     <div class="btn-group">
@@ -176,14 +185,14 @@
       <div class="btn-group">
         {% if answer and thinking_available %}
         {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
-        <button class="think-pill" type="button" data-review-think aria-pressed="false"
+        <button class="btn toggle" type="button" data-review-think aria-pressed="false"
                 title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
         {% endif %}
-        {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
+        {% if answer %}<button class="btn ai solid" type="submit" formaction="/answers/{{ answer.id }}/review"
                 data-ai-review="{{ answer.id }}"
                 title="当前方案：{{ active_scheme_name }}"
                 onclick="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
-        <a class="btn small ghost" href="{{ detail_url }}">取消</a>
+        <a class="btn" href="{{ detail_url }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
     </div>
@@ -199,15 +208,24 @@
     </div>
     {% if review.reasoning %}
     {# 思考模式的思考过程：默认折叠，挂在结论上方，点开才看正文 #}
-    <details class="think inline">
+    <details class="fold">
       <summary>
-        <span class="think-label">思考过程</span>
-        <span class="think-meta">{{ review.reasoning|length }} 字 · 点击展开</span>
+        <span class="fold-label">思考过程</span>
+        <span class="fold-meta">{{ review.reasoning|length }} 字 · 点击展开</span>
       </summary>
       <div class="think-body">{{ review.reasoning }}</div>
     </details>
     {% endif %}
-    {% if review.comment %}<h4>评价</h4><div class="md">{{ review.comment|md }}</div>{% endif %}
+    {% if review.comment %}
+    {# 评价 / 标准回答同样默认折叠：页面先给结论和入口，正文点开再看 #}
+    <details class="fold">
+      <summary>
+        <span class="fold-label">评价</span>
+        <span class="fold-meta">{{ review.comment|length }} 字 · 点击展开</span>
+      </summary>
+      <div class="md">{{ review.comment|md }}</div>
+    </details>
+    {% endif %}
     {% if review_evidence %}
     <details class="review-evidence">
       <summary>评分依据（AI 逐点判定）</summary>
@@ -227,7 +245,15 @@
       </ul>
     </details>
     {% endif %}
-    {% if review.standard_answer %}<h4>标准回答</h4><div class="md">{{ review.standard_answer|md }}</div>{% endif %}
+    {% if review.standard_answer %}
+    <details class="fold">
+      <summary>
+        <span class="fold-label">标准回答</span>
+        <span class="fold-meta">{{ review.standard_answer|length }} 字 · 点击展开</span>
+      </summary>
+      <div class="md">{{ review.standard_answer|md }}</div>
+    </details>
+    {% endif %}
     {% else %}
     <p class="muted">暂无评审。可以先填写标准回答{% if answer %}，或写完回答后让 AI 填入{% endif %}。</p>
     {% endif %}
@@ -275,17 +301,17 @@
             onsubmit="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">
         {% if thinking_available %}
         {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
-        <button class="think-pill" type="button" data-review-think aria-pressed="false"
+        <button class="btn toggle" type="button" data-review-think aria-pressed="false"
                 title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
         {% endif %}
-        <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}"
+        <button class="btn ai solid" type="submit" data-ai-review="{{ answer.id }}"
                 title="当前方案：{{ active_scheme_name }}">AI 填入</button>
       </form>
       {% endif %}
       <a class="draft-hint" data-draft-hint="question-{{ question.id }}-review"
          data-draft-saved="{{ review.created_at if review else '' }}"
          href="{{ edit_review_url }}" hidden></a>
-      <a class="btn small" href="{{ edit_review_url }}">{{ '编辑评审' if review else '填写评审' }}</a>
+      <a class="btn" href="{{ edit_review_url }}">{{ '编辑评审' if review else '填写评审' }}</a>
     </div>
   </div>
   {% endif %}

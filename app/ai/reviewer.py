@@ -3,11 +3,16 @@
 为什么不单次调用：单次调用会把评分拆成“整体印象 + 评语 + 标准回答”三个
 并列字段，模型先写分数，评语再为分数找理由。这里改成两步：
 
-1. 参考生成（reference）：只看题目，生成标准回答和要点清单（每条带
-   core/minor 权重和判定标准），按题目缓存；同一题重复评审时复用。
+1. 参考生成（reference）：只看题目，生成标准回答、速记用的核心思路和要点
+   清单（每条带 core/minor 权重和判定标准），按题目缓存；同一题重复评审时
+   复用。
 2. 逐点评审（evaluate）：把参考 JSON 作为 assistant 消息、用户回答作为
    最后一条 user 消息，要求模型逐点输出 covered/partial/wrong/missing
    和原文引用；评语也从这份逐点判定生成。
+
+核心思路（core_idea）是给「记不住整段标准回答」的人用的速记：3-5 行短句，
+只留答题骨架和因果链，先记住这几条再往外扩，答不全也不至于像什么都没答。
+它不参与评分——判定仍只看 key_points，所以发参考给 evaluate 时不带它。
 
 分数不交给模型：compute_score 只根据逐点判定和表达判定按固定规则计算，
 因此“评语说核心缺失但给 4 分”在结构上不会发生。
@@ -33,7 +38,9 @@ STATUS_LABELS = {
     "wrong": "答错",
     "missing": "缺失",
 }
-REFERENCE_VERSION = "review-reference-v1"
+REFERENCE_VERSION = "review-reference-v2"
+# 核心思路是速记，不是第二份标准回答：超过这个字数就按行截断，只留骨架
+CORE_IDEA_MAX_CHARS = 200
 
 
 @dataclass
@@ -49,10 +56,12 @@ class KeyPoint:
 class Reference:
     standard_answer: str
     key_points: list[KeyPoint]
+    core_idea: str = ""   # 速记骨架（3-5 行短句）；旧缓存或自定义提示词可能为空
     provider: str = ""
     model: str = ""
 
     def payload(self) -> dict:
+        # 只发评分要用的字段：核心思路只给人看，不进判定上下文，省 token 也避免干扰
         return {
             "standard_answer": self.standard_answer,
             "key_points": [asdict(point) for point in self.key_points],
@@ -88,6 +97,7 @@ class ReviewResult:
     judgments: list[Judgment]
     score_reason: str
     expression: str
+    core_idea: str = ""  # 速记骨架，随评审一起落库；legacy 方案或人工评审可为空
     provider: str = ""
     model: str = ""
     scheme: str = ""  # point / legacy；人工评审为空
@@ -136,6 +146,30 @@ def _normalize_weight(value) -> str:
     return "core"
 
 
+def _normalize_core_idea(value) -> str:
+    """把模型给的核心思路整理成「一行一个骨架句」的短文本。
+
+    允许为空（旧缓存、用户自定义提示词没要求这个字段）：此时只退化成一个
+    没有速记的评审，不影响其它字段。超长时按行截断而不是报错——宁可给一段
+    稍长的骨架，也不要让整次参考生成白花一次调用；单行本身就超长的保留整行，
+    截半句比超一点更难读。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
+    lines = [line for line in lines if line]
+    kept: list[str] = []
+    used = 0
+    for line in lines:
+        cost = len(re.sub(r"\s+", "", line))
+        if kept and used + cost > CORE_IDEA_MAX_CHARS:
+            break
+        kept.append(line)
+        used += cost
+    return "\n".join(kept)
+
+
 def _parse_key_points(points_raw) -> list[KeyPoint]:
     if not isinstance(points_raw, list) or not points_raw:
         raise AIError("模型没有返回要点清单（key_points）")
@@ -179,6 +213,7 @@ def parse_reference(raw: str, provider: str = "", model: str = "") -> Reference:
         raise AIError("模型没有返回标准回答（standard_answer），请重试")
     points = _parse_key_points(data.get("key_points"))
     return Reference(standard_answer=standard_answer, key_points=points,
+                     core_idea=_normalize_core_idea(data.get("core_idea")),
                      provider=provider, model=model)
 
 
@@ -188,6 +223,7 @@ def _reference_from_row(row) -> Reference:
         raise AIError("参考缓存缺少标准回答")
     points = _parse_key_points(_loads(row["key_points"], []))
     return Reference(standard_answer=standard_answer, key_points=points,
+                     core_idea=_text(row["core_idea"]),
                      provider=row["provider"] or "", model=row["model"] or "")
 
 
@@ -416,19 +452,21 @@ def ensure_reference(question_id: int, question_title: str, module_name: str,
         conn.execute(
             """
             INSERT INTO review_references
-                (question_id, standard_answer, key_points, fingerprint, provider, model,
-                 created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (question_id, standard_answer, key_points, core_idea, fingerprint,
+                 provider, model, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(question_id) DO UPDATE SET
                 standard_answer = excluded.standard_answer,
                 key_points = excluded.key_points,
+                core_idea = excluded.core_idea,
                 fingerprint = excluded.fingerprint,
                 provider = excluded.provider,
                 model = excluded.model,
                 updated_at = excluded.updated_at
             """,
             (question_id, reference.standard_answer, reference.key_points_json(),
-             fingerprint, reference.provider, reference.model, now(), now()),
+             reference.core_idea, fingerprint, reference.provider, reference.model,
+             now(), now()),
         )
     return reference, False
 
@@ -478,6 +516,7 @@ def build_result(reference: Reference, evaluation: Evaluation) -> ReviewResult:
         judgments=evaluation.judgments,
         score_reason=score_reason,
         expression=evaluation.expression,
+        core_idea=reference.core_idea,
         provider=evaluation.provider,
         model=evaluation.model,
         scheme="point",
@@ -509,6 +548,7 @@ def parse_legacy_review(raw: str, provider: str = "", model: str = "") -> Review
         # 页面上的方案名已经标出来了，重复展示只是噪音。
         score_reason="",
         expression="",
+        core_idea=_normalize_core_idea(data.get("core_idea")),
         provider=provider,
         model=model,
         scheme="legacy",
@@ -555,6 +595,7 @@ def stream_legacy_review(question_title: str, answer_content: str,
     cfgs = cfgs or resolve_configs("reviewer", "legacy")
     used: dict = {}
     text = ""
+    reasoning = ""
     for delta in chat_messages_stream(
         _legacy_messages(question_title, answer_content, module_name),
         cfgs=cfgs,
@@ -562,18 +603,19 @@ def stream_legacy_review(question_title: str, answer_content: str,
         thinking=thinking,
     ):
         if isinstance(delta, ReasoningDelta):
+            reasoning += delta
             yield {"type": "reasoning", "text": str(delta)}
             continue
         text += delta
         yield {"type": "delta", "text": delta}
-    yield {
-        "type": "result",
-        "result": parse_legacy_review(
-            text,
-            provider=provider_of(used.get("base_url", "")),
-            model=used.get("model", ""),
-        ),
-    }
+    result = parse_legacy_review(
+        text,
+        provider=provider_of(used.get("base_url", "")),
+        model=used.get("model", ""),
+    )
+    # 思考过程随结果带回去落库：单次调用方案也要能回看「它当时怎么想的」
+    result.reasoning = reasoning.strip()
+    yield {"type": "result", "result": result}
 
 
 def review_answer(question_id: int, question_title: str, answer_content: str,

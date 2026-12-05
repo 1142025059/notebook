@@ -132,9 +132,11 @@ def render_md(text: str | None) -> Markup:
 
 
 def first_line(text: str | None) -> str:
-    """取第一行非空文本作为列表标题（去掉 Markdown 的 # 前缀）。"""
+    """取第一行非空文本作为列表标题（去掉 Markdown 的 # 前缀和列表符号）。"""
     for line in (text or "").splitlines():
         stripped = line.strip().lstrip("#").strip()
+        # 摘要行里带着「- 」「1. 」这类列表符号看着脏，去掉再显示
+        stripped = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", stripped).strip()
         if stripped:
             return stripped
     return "(无标题)"
