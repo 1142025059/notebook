@@ -398,10 +398,12 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
 .review-evidence { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border); }
-.review-evidence > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.review-evidence > summary { cursor: pointer; font-size: 14px; color: var(--muted); }
 
 /* 可折叠的长文本块（思考过程 / 评价 / 标准回答）：默认收起，
-   摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感 */
+   摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感。
+   摘要字号跟正文一致（14px）：标题比它缩进的正文还小会显得是脚注，
+   层级改用字重和颜色表达，不靠缩字号 */
 .fold { margin-top: 12px; }
 .fold > summary {
   display: flex;
@@ -409,15 +411,15 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
   gap: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--muted);
 }
 .fold > summary::-webkit-details-marker { display: none; }
-.fold > summary::before { content: '▸'; font-size: 10px; }
+.fold > summary::before { content: '▸'; font-size: 11px; }
 .fold[open] > summary::before { content: '▾'; }
 .fold > summary:hover { color: var(--text); }
-.fold-label { color: var(--ai); }
-.fold-meta { font-size: 12px; }
+.fold-label { color: var(--ai); font-weight: 500; }
+.fold-meta { font-size: 12.5px; }
 .fold > .md, .fold > .think-body { margin-top: 8px; }
 /* 评审面板底色偏紫，摘要文字加深一档才看得出来 */
 .review .fold > summary { color: var(--text); }
@@ -965,15 +967,15 @@ details.aicap { padding: 0; }
   gap: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--muted);
 }
 .think > summary::-webkit-details-marker { display: none; }
-.think > summary::before { content: '▸'; font-size: 10px; }
+.think > summary::before { content: '▸'; font-size: 11px; }
 .think[open] > summary::before { content: '▾'; }
 .think:hover > summary { color: var(--text); }
 .think-label { color: var(--ai); }
-.think-meta { font-size: 12px; }
+.think-meta { font-size: 12.5px; }
 .think-body {
   margin-top: 6px;
   padding: 8px 10px;
@@ -1457,6 +1459,9 @@ details.aicap { padding: 0; }
 .stream-title { font-weight: 600; }
 .stream-stat { font-size: 12.5px; color: var(--muted); }
 .stream-sec h4 { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+/* 流式弹层里的折叠段（评价 / 标准回答）：间距交给面板的 gap，正文贴摘要下方 */
+.stream-panel .fold.stream-sec { margin: 0; }
+.stream-panel .fold > .stream-text { margin-top: 8px; }
 .stream-score { font-weight: 600; color: var(--ai); }
 .stream-judgments { font-size: 13px; color: var(--muted); }
 .stream-text {
@@ -1808,12 +1813,12 @@ body.lightbox-open { overflow: hidden; }
 }
 .debate-records > summary {
   cursor: pointer;
-  font-size: 13px;
+  font-size: 14px;
   color: var(--muted);
   list-style: none;
 }
 .debate-records > summary::-webkit-details-marker { display: none; }
-.debate-records > summary::before { content: '▸ '; font-size: 10px; }
+.debate-records > summary::before { content: '▸ '; font-size: 11px; }
 .debate-records[open] > summary::before { content: '▾ '; }
 .debate-records > summary:hover { color: var(--text); }
 .debate-list { display: flex; flex-direction: column; gap: 10px; margin: 10px 0; }

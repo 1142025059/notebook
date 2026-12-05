@@ -394,8 +394,16 @@
       '</details>' +
       '<div class="stream-sec" data-sec="judgments" hidden><h4>逐点判定</h4><div class="stream-judgments"></div></div>' +
       '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
-      '<div class="stream-sec" data-sec="comment" hidden><h4>评价</h4><pre class="stream-text"></pre></div>' +
-      '<div class="stream-sec" data-sec="answer" hidden><h4>标准回答</h4><pre class="stream-text"></pre></div>' +
+      // 评价 / 标准回答是长文本：和思考过程一样默认折叠，只留「名称 + 字数」一行，
+      // 边生成边更新字数，不把弹层顶得老长
+      '<details class="fold stream-sec" data-sec="comment" hidden>' +
+        '<summary><span class="fold-label">评价</span><span class="fold-meta"></span></summary>' +
+        '<pre class="stream-text"></pre>' +
+      '</details>' +
+      '<details class="fold stream-sec" data-sec="answer" hidden>' +
+        '<summary><span class="fold-label">标准回答</span><span class="fold-meta"></span></summary>' +
+        '<pre class="stream-text"></pre>' +
+      '</details>' +
       '<div class="stream-sec" data-sec="core" hidden><h4>核心思路</h4><pre class="stream-text"></pre></div>' +
       '<div class="stream-err" hidden></div>' +
       '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
@@ -421,6 +429,14 @@
     }, 500);
 
     function sec(name) { return mask.querySelector('[data-sec="' + name + '"]'); }
+    // 折叠段填充：正文只改内容，摘要里同步字数，收起状态下也能看到进度
+    function fill(name, text) {
+      var box = sec(name);
+      box.hidden = false;
+      box.querySelector('.stream-text').textContent = text;
+      var meta = box.querySelector('.fold-meta');
+      if (meta) meta.textContent = text ? (text.length + ' 字 · 点击展开') : '生成中…';
+    }
     mask.querySelector('.stream-close').addEventListener('click', function () {
       done = true;
       clearInterval(timer);
@@ -451,9 +467,7 @@
           '参考要点 ' + points.length + ' 条' +
           (data.cached ? '（已缓存）' : '') + '，正在逐点判定…';
         if (data.standard_answer) {
-          var answer = sec('answer');
-          answer.hidden = false;
-          answer.querySelector('.stream-text').textContent = data.standard_answer;
+          fill('answer', data.standard_answer);
         }
         // 核心思路是速记骨架，比标准回答先给出来，生成完就能开始记
         if (data.core_idea) {
@@ -482,9 +496,7 @@
           core.querySelector('.stream-text').textContent = fieldOf(raw, 'core_idea');
         }
         if (hasField(raw, 'standard_answer')) {
-          var answer = sec('answer');
-          answer.hidden = false;
-          answer.querySelector('.stream-text').textContent = fieldOf(raw, 'standard_answer');
+          fill('answer', fieldOf(raw, 'standard_answer'));
         }
         var scoreMatch = raw.match(/"score"\s*:\s*(\d+)/);
         if (scoreMatch) {
@@ -493,9 +505,7 @@
           score.querySelector('.stream-score').textContent = scoreMatch[1] + ' / 5';
         }
         if (hasField(raw, 'comment')) {
-          var box = sec('comment');
-          box.hidden = false;
-          box.querySelector('.stream-text').textContent = fieldOf(raw, 'comment');
+          fill('comment', fieldOf(raw, 'comment'));
         }
         panel.scrollTop = panel.scrollHeight;
       },
