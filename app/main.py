@@ -78,11 +78,14 @@ from .knowledge import (
     fetch_url,
     source_dir,
 )
-from .questions import (apply_answer_version, bulk_create_questions, clear_answer,
-                        clear_views, create_answer_version, delete_answer_version,
+from .questions import (apply_answer_version, apply_review_version,
+                        bulk_create_questions, clear_answer, clear_views,
+                        create_answer_version, create_review_version,
+                        delete_answer_version, delete_review_version,
                         ensure_question_set, get_category, get_question,
-                        list_answer_versions, list_recent_views, load_categories,
-                        record_view, save_answer)
+                        list_answer_versions, list_recent_views,
+                        list_review_versions, load_categories, record_view,
+                        save_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1665,6 +1668,8 @@ def question_detail(request: Request, question_id: int):
         # 持久化版本：与回答解耦的只读快照，最新在前
         versions = list_answer_versions(conn, question_id)
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
+        # 评审的持久化版本：同样是只读快照，整份评审一起存（含评分依据、思考过程）
+        review_versions = list_review_versions(conn, question_id)
         debates = [dict(row) for row in conn.execute(
             "SELECT id, role, content, verdict, changed, model, reasoning, created_at "
             "FROM review_debates WHERE question_id = ? ORDER BY id",
@@ -1687,6 +1692,12 @@ def question_detail(request: Request, question_id: int):
     review_scheme_info = get_scheme("reviewer", review_scheme) if review_scheme else None
     active_scheme = get_active_scheme("reviewer")
     active_scheme_info = get_scheme("reviewer", active_scheme)
+    # 版本列表里的每条评审也要能展开看评分依据、标出方案名，字段与当前评审同一套
+    for item in review_versions:
+        scheme = (item["scheme"] or "").strip()
+        info = get_scheme("reviewer", scheme) if scheme else None
+        item["scheme_name"] = info["name"] if info else ""
+        item["evidence"] = _review_evidence(item)
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
                 question_set=question_set, parent=parent, origin=origin,
@@ -1694,7 +1705,7 @@ def question_detail(request: Request, question_id: int):
                 edit_answer_url=f"{detail_url}{sep}edit=answer",
                 edit_review_url=f"{detail_url}{sep}edit=review",
                 answer=answer, review=review,
-                versions=versions,
+                versions=versions, review_versions=review_versions,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""),
                 review_evidence=_review_evidence(review),
@@ -1763,14 +1774,16 @@ def answer_autosave(question_id: int, body: AnswerAutosaveIn):
 # 回答是「随时可改的一份」，版本是「用户主动留下的若干份」：只有点「持久化回答」
 # 才新增，之后编辑回答不影响它，它本身也不能被编辑，只能删除或拿来覆盖当前回答。
 
-def _version_back(detail: str, question_id: int, stay: int = 0, **params) -> str:
+def _version_back(detail: str, question_id: int, stay: int = 0,
+                  edit: str = "answer", **params) -> str:
     """版本操作后跳回原页面；params 作为查询参数带回，供页面顶部显示结果提示。
 
-    stay=1 表示从编辑页点的按钮，回到编辑态继续写，而不是跳回展示态。
+    stay=1 表示从编辑页点的按钮，回到编辑态继续写，而不是跳回展示态；
+    edit 指明回到哪个编辑态（回答 / 评审）。
     """
     url = safe_back(detail, f"/questions/{question_id}")
     if stay:
-        params["edit"] = "answer"
+        params["edit"] = edit
     if params:
         url += ("&" if "?" in url else "?") + urlencode(params)
     return url
@@ -1865,6 +1878,34 @@ def _get_answer(conn, answer_id: int):
                         (answer_id,)).fetchone()
 
 
+def _save_review_fields(conn, question_id: int, score: int, comment: str,
+                        standard_answer: str, core_idea: str) -> None:
+    """人工保存评审的落库口径：分数没改则保留 AI 逐点判定，改了就清掉证据。
+
+    避免“人工给 5 分、评分依据却写着 AI 算出 3 分”的矛盾。
+    """
+    answer = conn.execute("SELECT updated_at FROM answers WHERE question_id = ?",
+                          (question_id,)).fetchone()
+    existing = conn.execute(
+        "SELECT score, key_points, judgments, score_reason, expression, scheme, reasoning "
+        "FROM reviews WHERE question_id = ?",
+        (question_id,),
+    ).fetchone()
+    keep_evidence = bool(existing and existing["score"] == score)
+    _upsert_review(
+        conn, question_id, score, clean_empty_headings(comment.strip()),
+        clean_empty_headings(standard_answer.strip()),
+        answer["updated_at"] if answer else "",
+        key_points=existing["key_points"] if keep_evidence else "",
+        judgments=existing["judgments"] if keep_evidence else "",
+        score_reason=existing["score_reason"] if keep_evidence else "",
+        expression=existing["expression"] if keep_evidence else "",
+        scheme=existing["scheme"] if keep_evidence else "",
+        reasoning=existing["reasoning"] if keep_evidence else "",
+        core_idea=core_idea.strip(),
+    )
+
+
 @app.post("/questions/{question_id}/review/save")
 def review_save(question_id: int, score: int = Form(...), comment: str = Form(""),
                 standard_answer: str = Form(""), core_idea: str = Form(""),
@@ -1876,29 +1917,76 @@ def review_save(question_id: int, score: int = Form(...), comment: str = Form(""
     with db() as conn:
         if get_question(conn, question_id) is None:
             return redirect("/")
-        answer = conn.execute("SELECT updated_at FROM answers WHERE question_id = ?",
-                              (question_id,)).fetchone()
-        # 人工保存：分数没改则保留 AI 逐点判定供对照；分数改了就清掉证据，
-        # 避免“人工给 5 分、评分依据却写着 AI 算出 3 分”的矛盾。
-        existing = conn.execute(
-            "SELECT score, key_points, judgments, score_reason, expression, scheme, reasoning "
-            "FROM reviews WHERE question_id = ?",
-            (question_id,),
-        ).fetchone()
-        keep_evidence = bool(existing and existing["score"] == score)
-        _upsert_review(
-            conn, question_id, score, clean_empty_headings(comment.strip()),
-            clean_empty_headings(standard_answer.strip()),
-            answer["updated_at"] if answer else "",
-            key_points=existing["key_points"] if keep_evidence else "",
-            judgments=existing["judgments"] if keep_evidence else "",
-            score_reason=existing["score_reason"] if keep_evidence else "",
-            expression=existing["expression"] if keep_evidence else "",
-            scheme=existing["scheme"] if keep_evidence else "",
-            reasoning=existing["reasoning"] if keep_evidence else "",
-            core_idea=core_idea.strip(),
-        )
+        _save_review_fields(conn, question_id, score, comment, standard_answer, core_idea)
     return redirect(target)
+
+
+# ---------- 评审版本：用户主动持久化，只读快照 ----------
+# 评审是「随时可改的一份」（人工编辑 / AI 重新填入 / 辩论修订都会改它），
+# 版本是「用户主动留下的若干份」：只有点「持久化评审」才新增，之后改评审不影响它，
+# 它本身也不能被编辑，只能删除或拿来覆盖当前评审。
+
+@app.post("/questions/{question_id}/review/versions")
+def review_version_create(question_id: int, score: str = Form(""), comment: str = Form(""),
+                          standard_answer: str = Form(""), core_idea: str = Form(""),
+                          detail: str = Form(""), stay: int = 0):
+    """把当前评审存成一个版本；编辑页提交时带上正在编辑的内容，先落库再快照。"""
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            return redirect("/")
+        if stay:
+            # 编辑态：表单里是正在写的内容，先按人工保存的口径落库再快照。
+            # 评分是必填项，没选就等于没有可持久化的评审。
+            if score.strip() not in {str(v) for v in SCORE_LABELS}:
+                return redirect(_version_back(
+                    detail, question_id, stay, "review",
+                    error="还没选评分，先选一个分数再持久化。"))
+            _save_review_fields(conn, question_id, int(score), comment,
+                                standard_answer, core_idea)
+        result = create_review_version(conn, question_id)
+        total = len(list_review_versions(conn, question_id))
+    if result == "empty":
+        return redirect(_version_back(
+            detail, question_id, stay, "review",
+            error="还没有评审内容，先填一份评审再持久化。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, "review",
+            note="当前评审与最新版本一致，没有重复记录。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "review",
+        note=f"已持久化为 v{total}，之后修改评审不会影响这个版本。"))
+
+
+@app.post("/questions/{question_id}/review/versions/{version_id}/apply")
+def review_version_apply(question_id: int, version_id: int, detail: str = Form(""),
+                         stay: int = 0):
+    """用版本内容覆盖当前评审；版本本身原样保留，之后还能再覆盖回来。"""
+    with db() as conn:
+        result = apply_review_version(conn, question_id, version_id)
+    if result == "missing":
+        return redirect(_version_back(
+            detail, question_id, stay, "review", error="这个版本不存在或已被删除。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, "review",
+            note="当前评审已经是这个版本的内容，没有改动。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "review",
+        note="已用该版本覆盖当前评审，版本本身保持不变。"))
+
+
+@app.post("/questions/{question_id}/review/versions/{version_id}/delete")
+def review_version_delete(question_id: int, version_id: int, detail: str = Form(""),
+                          stay: int = 0):
+    """删掉一个版本；当前评审不受影响。"""
+    with db() as conn:
+        deleted = delete_review_version(conn, question_id, version_id)
+    if not deleted:
+        return redirect(_version_back(
+            detail, question_id, stay, "review", error="这个版本不存在或已被删除。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "review", note="已删除该版本，当前评审不受影响。"))
 
 
 def _review_back(back: str, question_id: int, **params) -> str:

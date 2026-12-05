@@ -163,6 +163,31 @@ CREATE TABLE IF NOT EXISTS reviews (
     created_at      TEXT NOT NULL
 );
 
+-- 评审版本：用户主动点「持久化评审」时把当时的评审整份存下来的只读快照。
+-- 一题可以有多条，与 reviews 完全解耦：之后改评审（人工编辑 / AI 重新填入 / 辩论修订）
+-- 不影响已存的版本，版本本身也不可修改，只能删除或用它覆盖当前评审（覆盖后版本原样保留）。
+-- 字段与 reviews 一一对应，连 AI 逐点判定、算分依据、思考过程一起存，
+-- 这样覆盖回来的评审和快照那一刻完全一样，页面上「评分依据」不会和分数对不上。
+CREATE TABLE IF NOT EXISTS review_versions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id     INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    score           INTEGER NOT NULL CHECK (score BETWEEN 0 AND 5),
+    comment         TEXT NOT NULL DEFAULT '',
+    standard_answer TEXT NOT NULL DEFAULT '',
+    core_idea       TEXT NOT NULL DEFAULT '',
+    key_points      TEXT NOT NULL DEFAULT '',
+    judgments       TEXT NOT NULL DEFAULT '',
+    score_reason    TEXT NOT NULL DEFAULT '',
+    expression      TEXT NOT NULL DEFAULT '',
+    scheme          TEXT NOT NULL DEFAULT '',
+    reasoning       TEXT NOT NULL DEFAULT '',
+    reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
+    provider        TEXT NOT NULL DEFAULT '',
+    model           TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_versions_question ON review_versions(question_id, id DESC);
+
 -- 评审辩论：用户对已有评审提问 / 质疑，AI 判定是「只解释」「质疑成立并改评审」
 -- 还是「质疑不成立」，只有后者会修改 reviews。role: user / assistant；
 -- verdict 只对 assistant 消息有意义：explain / accept / reject。

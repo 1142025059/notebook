@@ -227,7 +227,7 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 /* 自动保存状态行：失败时标红，正常时沿用 .muted */
 .save-state.err { color: var(--bad); }
 
-/* ---------- 回答版本：用户主动持久化的只读快照 ---------- */
+/* ---------- 回答 / 评审版本：用户主动持久化的只读快照 ---------- */
 .answer-versions { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .ver-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
 .ver-head .muted { font-size: 12px; font-weight: 400; }
@@ -241,8 +241,15 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .ver-no { flex: none; font-weight: 600; color: var(--primary); }
 .ver-time { flex: none; color: var(--muted); }
 .ver-size { flex: none; font-size: 12px; }
+/* 评审版本摘要里带评分：分数块不参与伸缩，宽度按内容走 */
+.ver-score { flex: none; }
+.ver-score .score { font-size: 13px; }
+.ver-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 12px; }
 .ver-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .ver-body { padding: 10px 12px; background: var(--surface); }
+/* 版本里的折叠块不在 .review 面板内，摘要按正文色显示，与评审面板保持一致 */
+.ver-body .fold > summary { color: var(--text); }
+.ver-body .review-evidence { margin-top: 12px; }
 .ver-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px dashed var(--border); }
 .ver-actions .muted { font-size: 12px; }
 .ver-actions .btn-group { gap: 8px; }

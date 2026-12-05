@@ -178,6 +178,10 @@
     <div class="form-actions">
       {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}{% if review_scheme_name %} · {{ review_scheme_name }}{% endif %}</span>{% endif %}
       <div class="btn-group">
+        {# 持久化：把当前内容存成一个只读版本，不影响正在编辑的评审；存完回编辑态继续写 #}
+        <button class="btn small" type="submit"
+                formaction="/questions/{{ question.id }}/review/versions?stay=1"
+                title="把当前评审存成一个只读版本，之后继续修改评审不会影响它">持久化评审</button>
         {% if answer and thinking_available %}
         {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
         <button class="btn toggle" type="button" data-review-think aria-pressed="false"
@@ -326,9 +330,115 @@
       <a class="draft-hint" data-draft-hint="question-{{ question.id }}-review"
          data-draft-saved="{{ review.created_at if review else '' }}"
          href="{{ edit_review_url }}" hidden></a>
+      {% if review %}
+      {# 只有用户主动点才记录：一次点击 = 一个版本，之后改评审不影响它 #}
+      <form method="post" action="/questions/{{ question.id }}/review/versions">
+        <input type="hidden" name="detail" value="{{ detail_url }}">
+        <button class="btn small" type="submit"
+                title="把当前评审存成一个只读版本，之后修改评审不会影响它">持久化评审</button>
+      </form>
+      {% endif %}
       <a class="btn" href="{{ edit_review_url }}">{{ '编辑评审' if review else '填写评审' }}</a>
     </div>
   </div>
+
+  {# 持久化版本：只读快照，可展开看原文、覆盖当前评审或删除；没有版本时整块不显示 #}
+  {% if review_versions %}
+  <div class="answer-versions">
+    <div class="ver-head">
+      <span>持久化版本</span>
+      <span class="muted">{{ review_versions|length }} 个 · 只读，可覆盖当前评审或删除</span>
+    </div>
+    <div class="ver-list">
+      {% for v in review_versions %}
+      <details class="ver-item">
+        <summary>
+          <span class="ver-no">v{{ v.no }}</span>
+          <span class="ver-time">{{ v.created_at[:16] }}</span>
+          <span class="ver-score">{{ ui.score(v.score) }}</span>
+          <span class="ver-peek">{{ v.comment|first_line }}</span>
+        </summary>
+        <div class="ver-body">
+          {% if v.scheme_name %}<div class="ver-meta"><span class="badge badge-mid">{{ v.scheme_name }}</span>{% if v.model %}<span class="muted">{{ v.model }}</span>{% endif %}</div>{% endif %}
+          {% if v.reasoning %}
+          <details class="fold">
+            <summary>
+              <span class="fold-label">思考过程</span>
+              <span class="fold-meta">{{ v.reasoning|length }} 字 · 点击展开</span>
+            </summary>
+            <div class="think-body">{{ v.reasoning }}</div>
+          </details>
+          {% endif %}
+          {% if v.comment %}
+          <details class="fold">
+            <summary>
+              <span class="fold-label">评价</span>
+              <span class="fold-meta">{{ v.comment|length }} 字 · 点击展开</span>
+            </summary>
+            <div class="md">{{ v.comment|md }}</div>
+          </details>
+          {% endif %}
+          {% if v.evidence %}
+          <details class="review-evidence">
+            <summary>评分依据（AI 逐点判定）</summary>
+            {% if v.score_reason %}<p class="muted kp-reason">{{ v.score_reason }}</p>{% endif %}
+            <ul class="kp-list">
+              {% for e in v.evidence %}
+              <li class="kp-item">
+                <div class="kp-head">
+                  {% if e.status %}<span class="badge {{ review_status_badges.get(e.status, '') }}">{{ review_status_labels.get(e.status, e.status) }}</span>{% endif %}
+                  {% if e.weight %}<span class="kp-weight">{{ '核心' if e.weight == 'core' else '次要' }}</span>{% endif %}
+                  <span class="kp-point"{% if e.criteria %} title="{{ e.criteria }}"{% endif %}>{{ e.point }}</span>
+                </div>
+                {% if e.quote %}<blockquote class="kp-quote">{{ e.quote }}</blockquote>{% endif %}
+                {% if e.reason %}<div class="kp-reason muted">{{ e.reason }}</div>{% endif %}
+              </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+          {% if v.standard_answer %}
+          <details class="fold">
+            <summary>
+              <span class="fold-label">标准回答</span>
+              <span class="fold-meta">{{ v.standard_answer|length }} 字 · 点击展开</span>
+            </summary>
+            <div class="md">{{ v.standard_answer|md }}</div>
+          </details>
+          {% endif %}
+          {% if v.core_idea %}
+          <details class="fold">
+            <summary>
+              <span class="fold-label">核心思路</span>
+              <span class="fold-meta">{{ v.core_idea|length }} 字 · 点击展开</span>
+            </summary>
+            <div class="md">{{ v.core_idea|md }}</div>
+          </details>
+          {% endif %}
+          {% if not v.comment and not v.standard_answer and not v.core_idea %}
+          <p class="muted">这个版本只有评分，没有正文。</p>
+          {% endif %}
+        </div>
+        <div class="ver-actions">
+          <span class="muted">快照不会被修改</span>
+          <div class="btn-group">
+            <form method="post" action="/questions/{{ question.id }}/review/versions/{{ v.id }}/apply"
+                  onsubmit="return confirm('用 v{{ v.no }} 覆盖当前评审？当前评审内容会被替换，这个版本本身保持不变。')">
+              <input type="hidden" name="detail" value="{{ detail_url }}">
+              <button class="btn small" type="submit">覆盖当前评审</button>
+            </form>
+            <form method="post" action="/questions/{{ question.id }}/review/versions/{{ v.id }}/delete"
+                  onsubmit="return confirm('删除版本 v{{ v.no }}？删除后不能恢复，当前评审不受影响。')">
+              <input type="hidden" name="detail" value="{{ detail_url }}">
+              <button class="btn small danger" type="submit">删除</button>
+            </form>
+          </div>
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
   {% endif %}
 </section>
 
