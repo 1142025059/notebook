@@ -234,6 +234,8 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .stack.narrow { max-width: 620px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+/* 左侧没有说明文字时，按钮组靠右，和别处的操作区对齐 */
+.form-actions.end { justify-content: flex-end; }
 .btn-group { display: flex; align-items: center; gap: 10px; }
 /* 一组按钮里夹着表单（如「思考模式 + AI 填入」共用一个 form）：form 也要排成一行，
    否则两个按钮之间只剩一个空格，和旁边的 10px 间距不一致 */
