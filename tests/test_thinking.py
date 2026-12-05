@@ -277,18 +277,17 @@ class ReviewThinkingTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def fake_stream(self, thinking_seen: list):
-        def fake(question_id, question_title, answer_content, module_name="", cfgs=None,
+        def fake(question_title, answer_content, module_name="", cfgs=None,
                  thinking=False):
             thinking_seen.append(thinking)
             if thinking:
                 yield {"type": "reasoning", "text": "先想要点，"}
-                yield {"type": "reasoning", "text": "再逐点判定"}
+                yield {"type": "reasoning", "text": "再打分"}
             yield {"type": "delta", "text": '{"comment": "评语"}'}
             yield {"type": "result", "result": ReviewResult(
-                score=3, comment="评语", standard_answer="标准回答", key_points=[],
-                judgments=[], score_reason="规则：核心要点缺失 1 个", expression="good",
-                provider="fake", model="m", scheme="point",
-                reasoning="先想要点，再逐点判定" if thinking else "",
+                score=3, comment="评语", standard_answer="标准回答",
+                provider="fake", model="m",
+                reasoning="先想要点，再打分" if thinking else "",
             )}
         return fake
 
@@ -310,15 +309,14 @@ class ReviewThinkingTest(unittest.TestCase):
         with db.db() as conn:
             row = conn.execute("SELECT reasoning, score FROM reviews WHERE question_id = ?",
                                (self.question_id,)).fetchone()
-        self.assertEqual(row["reasoning"], "先想要点，再逐点判定")
+        self.assertEqual(row["reasoning"], "先想要点，再打分")
         self.assertEqual(row["score"], 3)
 
-        # 详情页：思考块在评审结论上方、默认折叠（没有 open 属性）
+        # 详情页：思考块在评审结论上方、默认折叠（标签前最近的 details 没有 open）
         page = self.client.get(f"/questions/{self.question_id}").text
-        self.assertIn('<details class="fold">', page)
-        self.assertNotIn('<details class="fold" open>', page)
-        self.assertIn('<span class="fold-label">思考过程</span>', page)
-        self.assertIn("先想要点，再逐点判定", page)
+        think = page[:page.index("思考过程</span>")].rsplit("<details", 1)[1]
+        self.assertNotIn("open", think)
+        self.assertIn("先想要点，再打分", page)
 
     def test_thinking_off_has_no_reasoning_event_or_block(self):
         res, seen = self.post(0)
@@ -341,13 +339,17 @@ class ReviewThinkingTest(unittest.TestCase):
         self.assertIn("data-review-think", page)
         self.assertIn('class="btn toggle"', page)
 
-    def test_long_blocks_fold_by_default(self):
+    def test_only_thinking_folds_by_default(self):
         self.post(1)
         page = self.client.get(f"/questions/{self.question_id}").text
-        # 评审里的思考过程 / 评价 / 标准回答都是折叠块，且默认收起
+        # 思考过程折叠；评价 / 标准回答默认展开，省得挨个点开
         for label in ("思考过程", "评价", "标准回答"):
             self.assertIn(f'<span class="fold-label">{label}</span>', page)
-        self.assertNotIn('class="fold" open', page)
+        think = page[:page.index("思考过程</span>")].rsplit("<details", 1)[1]
+        self.assertNotIn("open", think)
+        for label in ("评价", "标准回答"):
+            tag = page[:page.index(f"{label}</span>")].rsplit("<details", 1)[1]
+            self.assertIn("open", tag)
         # 「我的回答」不折叠：正文直接摊开，方便和评审对照
         self.assertNotIn("answer-fold", page)
         self.assertIn('<div class="md answer-view">', page)
@@ -362,67 +364,26 @@ class ReviewThinkingTest(unittest.TestCase):
             self.assertNotIn(f'data-sec="{name}" open', page)
         self.assertIn('<span class="fold-meta"></span>', page)
 
-    def test_legacy_stream_keeps_reasoning(self):
-        """单次调用方案（先生成答案再打分）同样不能把思考段丢掉。"""
+    def test_stream_review_keeps_reasoning_and_core_idea(self):
+        """单次评审：思考段单独外发、不混进 JSON；核心思路随结果落库。"""
         seen = []
 
         def fake_stream(messages, cfgs=None, **kwargs):
             seen.append(kwargs.get("thinking"))
             yield llm.ReasoningDelta("先想想")
-            yield json.dumps({"standard_answer": "标准回答", "score": 4, "comment": "评语"},
-                             ensure_ascii=False)
+            yield json.dumps({"standard_answer": "标准回答", "score": 4, "comment": "评语",
+                              "core_idea": "1. 速记骨架"}, ensure_ascii=False)
 
         with patch.object(reviewer, "chat_messages_stream", fake_stream):
-            events = list(reviewer.stream_legacy_review(
+            events = list(reviewer.stream_review(
                 "题目", "回答", cfgs=[("http://fake", "k", "m")], thinking=True))
 
         self.assertEqual(seen, [True])
         self.assertEqual([e["type"] for e in events], ["status", "reasoning", "delta", "result"])
         self.assertEqual(events[1]["text"], "先想想")
         self.assertEqual(events[-1]["result"].reasoning, "先想想")
-        self.assertEqual(events[-1]["result"].score, 4)
-
-    def test_stream_review_forwards_thinking_and_keeps_reasoning(self):
-        reference = reviewer.Reference(
-            standard_answer="标准回答",
-            key_points=[
-                reviewer.KeyPoint(id="kp1", point="要点一", weight="core", criteria="c1"),
-                reviewer.KeyPoint(id="kp2", point="要点二", weight="core", criteria="c2"),
-            ],
-            core_idea="1. 速记骨架",
-        )
-        raw = json.dumps({
-            "judgments": [
-                {"point_id": "kp1", "status": "covered", "quote": "回答句一"},
-                {"point_id": "kp2", "status": "missing"},
-            ],
-            "expression": "good",
-            "comment": "评语",
-        }, ensure_ascii=False)
-        seen: list = []
-
-        def fake_evaluate(ref, title, answer, module_name="", cfgs=None,
-                          used_out=None, thinking=False):
-            seen.append(thinking)
-            yield {"type": "reasoning", "text": "先看要点"}
-            yield {"type": "delta", "text": raw}
-
-        with patch.object(reviewer, "get_active_scheme", return_value="point"), \
-                patch.object(reviewer, "resolve_configs", return_value=[]), \
-                patch.object(reviewer, "ensure_reference", return_value=(reference, True)), \
-                patch.object(reviewer, "stream_evaluation", fake_evaluate):
-            events = list(reviewer.stream_review(
-                1, "题目", "回答句一", "Redis", thinking=True))
-
-        self.assertEqual(seen, [True])
-        self.assertEqual([e["type"] for e in events],
-                         ["status", "meta", "status", "reasoning", "delta", "result"])
-        self.assertEqual(events[3]["text"], "先看要点")
-        self.assertEqual(events[-1]["result"].reasoning, "先看要点")
-        # 核心思路随 meta 事件先给前端展示，并跟着评审结果一起落库
-        self.assertEqual(events[1]["core_idea"], "1. 速记骨架")
         self.assertEqual(events[-1]["result"].core_idea, "1. 速记骨架")
-        self.assertGreaterEqual(events[-1]["result"].score, 0)
+        self.assertEqual(events[-1]["result"].score, 4)
 
 
 if __name__ == "__main__":

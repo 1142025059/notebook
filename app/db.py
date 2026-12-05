@@ -1,4 +1,3 @@
-import hashlib
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -145,15 +144,6 @@ CREATE TABLE IF NOT EXISTS reviews (
     comment         TEXT NOT NULL,
     standard_answer TEXT NOT NULL,
     core_idea       TEXT NOT NULL DEFAULT '',
-    -- AI 逐点评分的中间产物：key_points / judgments 存 JSON，score_reason
-    -- 记录分数是按哪条规则算出来的；人工填写评审时这些字段可以为空。
-    key_points      TEXT NOT NULL DEFAULT '',
-    judgments       TEXT NOT NULL DEFAULT '',
-    score_reason    TEXT NOT NULL DEFAULT '',
-    expression      TEXT NOT NULL DEFAULT '',
-    -- 产生这次评审的方案：point（两步逐点评分）/ legacy（先生成答案再打分）；
-    -- 旧评审或人工评审可以为空。
-    scheme          TEXT NOT NULL DEFAULT '',
     -- 开了「思考模式」时模型返回的 reasoning_content（思考过程），只用于折叠展示，
     -- 不参与解析、不回放给模型；没开思考或是人工评审时为空。
     reasoning       TEXT NOT NULL DEFAULT '',
@@ -166,8 +156,7 @@ CREATE TABLE IF NOT EXISTS reviews (
 -- 评审版本：用户主动点「持久化评审」时把当时的评审整份存下来的只读快照。
 -- 一题可以有多条，与 reviews 完全解耦：之后改评审（人工编辑 / AI 重新填入 / 辩论修订）
 -- 不影响已存的版本，版本本身也不可修改，只能删除或用它覆盖当前评审（覆盖后版本原样保留）。
--- 字段与 reviews 一一对应，连 AI 逐点判定、算分依据、思考过程一起存，
--- 这样覆盖回来的评审和快照那一刻完全一样，页面上「评分依据」不会和分数对不上。
+-- 字段与 reviews 一一对应（连思考过程一起存），覆盖回来的评审和快照那一刻完全一样。
 CREATE TABLE IF NOT EXISTS review_versions (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     question_id     INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
@@ -175,11 +164,6 @@ CREATE TABLE IF NOT EXISTS review_versions (
     comment         TEXT NOT NULL DEFAULT '',
     standard_answer TEXT NOT NULL DEFAULT '',
     core_idea       TEXT NOT NULL DEFAULT '',
-    key_points      TEXT NOT NULL DEFAULT '',
-    judgments       TEXT NOT NULL DEFAULT '',
-    score_reason    TEXT NOT NULL DEFAULT '',
-    expression      TEXT NOT NULL DEFAULT '',
-    scheme          TEXT NOT NULL DEFAULT '',
     reasoning       TEXT NOT NULL DEFAULT '',
     reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
     provider        TEXT NOT NULL DEFAULT '',
@@ -203,23 +187,6 @@ CREATE TABLE IF NOT EXISTS review_debates (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_debates_question ON review_debates(question_id, id);
-
--- 评审参考缓存：第一次评审某题时生成标准回答 + 要点清单（+ 速记用的核心思路），
--- 之后同一题复用，让多次评审的基准一致。fingerprint 由题目、分类、参考提示词内容
--- 和小版本号组成；题目或提示词改了会自动重新生成。model 记录实际生成参考的模型，
--- 当前配置里仍包含该模型时才复用。
-CREATE TABLE IF NOT EXISTS review_references (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    question_id     INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
-    standard_answer TEXT NOT NULL,
-    key_points      TEXT NOT NULL,
-    core_idea       TEXT NOT NULL DEFAULT '',
-    fingerprint     TEXT NOT NULL,
-    provider        TEXT NOT NULL DEFAULT '',
-    model           TEXT NOT NULL DEFAULT '',
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
-);
 
 -- 知识库：领域知识的来源清单，module_id 可为空（不挂在某个分类下）。
 -- content 存解析出的纯文本，供预览和后续 AI 问答引用；meta 存 JSON
@@ -473,7 +440,7 @@ CREATE TABLE IF NOT EXISTS question_vector_index (
 );
 CREATE INDEX IF NOT EXISTS idx_qvec_module ON question_vector_index(module_id, model);
 
--- 通用键值设置：目前存相似题索引的自动维护开关和上次维护记录
+-- 通用键值设置：目前存相似题索引的自动维护开关、上次维护记录和垃圾箱容量
 CREATE TABLE IF NOT EXISTS app_settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
@@ -568,9 +535,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_seed_summary_ask_config(conn)
     _migrate_ai_prompt_roles(conn)
     _migrate_ai_capability_scheme(conn)
-    _migrate_review_evidence(conn)
-    _migrate_ai_review_schemes(conn)
-    _migrate_ai_review_schemes_fix(conn)
+    _migrate_drop_review_evidence(conn)
     _migrate_seed_ai_prompts(conn)
     _migrate_review_core_idea(conn)
     _migrate_folder_sources_path_only(conn)
@@ -737,16 +702,6 @@ def _migrate_ai_prompt_roles(conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_review_evidence(conn: sqlite3.Connection) -> None:
-    """评审补充逐点判定字段与方案字段：旧评审补空列，人工评审照常可用。"""
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
-    if not cols:
-        return
-    for name in ("key_points", "judgments", "score_reason", "expression", "scheme"):
-        if name not in cols:
-            conn.execute(f"ALTER TABLE reviews ADD COLUMN {name} TEXT NOT NULL DEFAULT ''")
-
-
 def _migrate_ai_capability_scheme(conn: sqlite3.Connection) -> None:
     """API 配置补充 scheme 维度，让同一能力的不同评审方案配置互相独立。"""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_capability_configs)")}
@@ -762,148 +717,85 @@ def _migrate_ai_capability_scheme(conn: sqlite3.Connection) -> None:
     )
 
 
-def _migrate_ai_review_schemes(conn: sqlite3.Connection) -> None:
-    """AI 评审拆成两套方案：point（两步逐点评分）/ legacy（先生成答案再打分）。
+def _migrate_drop_review_evidence(conn: sqlite3.Connection) -> None:
+    """逐点判定（两步逐点评分）下线：清掉它的数据、字段和配置。
 
-    一次性迁移（PRAGMA user_version=2 守卫）：
-    - 现有 reviewer API 配置归到 point；
-    - reference / evaluate 提示词归到 point；
-    - 旧的单次评审提示词归到 legacy，停用并标成“旧版”；
-    - 给 legacy 种一份新的“先生成答案再打分”提示词并激活；
-    - reviewer 默认使用 point。
+    这套方案已经不用了，留着只会让每次改评审都得同时维护两条链路。一次性
+    （PRAGMA user_version=4 守卫）处理干净：
+
+    - 删参考缓存表 review_references（标准回答 + 要点清单 + 指纹）；
+    - 删 reviews / review_versions 里只服务该方案的列：key_points / judgments /
+      score_reason / expression / scheme；
+    - 提示词收敛成单方案：保留当前激活的那份 legacy 提示词（用户可能改过），
+      删掉其余 reviewer 提示词；没有就交给 _migrate_seed_ai_prompts 从文件种；
+    - 清掉 reviewer 的 active_scheme，API 配置的 scheme 统一改成 default。
     """
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 2:
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 4:
         return
-    ts = now()
+    conn.execute("DROP TABLE IF EXISTS review_references")
+    for table in ("reviews", "review_versions"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name in ("key_points", "judgments", "score_reason", "expression", "scheme"):
+            if name in cols:
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN {name}")
 
-    conn.execute(
-        "UPDATE ai_capability_configs SET scheme = 'point' "
-        "WHERE capability = 'reviewer' AND scheme = 'default'"
-    )
-    conn.execute(
-        "UPDATE ai_prompts SET scheme = 'point' "
-        "WHERE capability = 'reviewer' AND scheme = 'default' "
-        "AND role IN ('reference', 'evaluate')"
-    )
-    for row in conn.execute(
-        "SELECT id, name FROM ai_prompts "
-        "WHERE capability = 'reviewer' AND scheme = 'default' AND role = 'default'"
-    ).fetchall():
-        name = row["name"] or "默认"
-        if not name.startswith("旧版"):
-            name = ("旧版：" + name)[:40]
-        conn.execute(
-            "UPDATE ai_prompts SET scheme = 'legacy', is_active = 0, name = ?, updated_at = ? "
-            "WHERE id = ?",
-            (name, ts, row["id"]),
-        )
-
-    # legacy 方案里先放一份“先生成答案再打分”的提示词；旧的单次评审提示词
-    # 留在同一方案下但保持停用，用户可以手动切回去对比。
-    conn.execute(
-        "UPDATE ai_prompts SET is_active = 0 "
-        "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
-    )
-    legacy_path = ROOT / "app" / "prompts" / "reviewer_legacy.md"
-    try:
-        legacy_content = legacy_path.read_text(encoding="utf-8").strip()
-    except OSError:
-        legacy_content = ""
-    if legacy_content:
-        conn.execute(
-            "INSERT INTO ai_prompts "
-            "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
-            "VALUES ('reviewer', 'legacy', 'default', '默认', ?, 1, ?, ?)",
-            (legacy_content, ts, ts),
-        )
-
-    conn.execute(
-        "INSERT OR IGNORE INTO ai_capability_settings "
-        "(capability, active_scheme, updated_at) VALUES ('reviewer', 'point', ?)",
-        (ts,),
-    )
-    conn.execute("PRAGMA user_version = 2")
-
-
-def _migrate_ai_review_schemes_fix(conn: sqlite3.Connection) -> None:
-    """修正 legacy 方案首次迁移时可能把“旧版单次评审”当成激活提示词的问题。
-
-    早期启动可能在 reviewer_legacy.md 尚未落盘时先跑了 user_version=2 的迁移，
-    结果 legacy 方案只留下旧的单次评审提示词。这里一次性把激活项换成
-    “先生成答案再打分”的新提示词；已经正常迁移过的库不会重复处理。
-    """
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 3:
-        return
+    # 先全部停用再删，避免唯一索引（capability, scheme, role）在改成 default 时冲突
+    conn.execute("UPDATE ai_prompts SET is_active = 0 WHERE capability = 'reviewer'")
     rows = conn.execute(
-        "SELECT id, name, content, is_active FROM ai_prompts "
-        "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
+        "SELECT id, scheme, role, content FROM ai_prompts WHERE capability = 'reviewer' "
+        "ORDER BY id"
     ).fetchall()
-    has_new = any("先生成答案再打分" in (row["content"] or "") for row in rows)
-    legacy_active = any(
-        row["is_active"] and (row["name"] or "").startswith("旧版") for row in rows
+    keep_id = None
+    for row in rows:
+        if row["scheme"] == "legacy" and row["role"] == "default":
+            keep_id = row["id"]
+    conn.execute(
+        "DELETE FROM ai_prompts WHERE capability = 'reviewer' AND id != ?",
+        (keep_id if keep_id is not None else -1,),
     )
-    if legacy_active and not has_new:
-        path = ROOT / "app" / "prompts" / "reviewer_legacy.md"
+    if keep_id is not None:
+        conn.execute(
+            "UPDATE ai_prompts SET scheme = 'default', role = 'default', name = '默认', "
+            "is_active = 1, updated_at = ? WHERE id = ?",
+            (now(), keep_id),
+        )
+
+    # 辩论提示词里原来讲逐点判定的段落一并换掉（只认旧种子，用户改过的不动）
+    debate = conn.execute(
+        "SELECT id, content FROM ai_prompts WHERE capability = 'review_debate' AND is_active = 1"
+    ).fetchone()
+    if debate is not None and ("judgments" in (debate["content"] or "")
+                               or "key_points" in (debate["content"] or "")):
         try:
-            content = path.read_text(encoding="utf-8").strip()
+            content = (ROOT / "app" / "prompts" / "review_debate.md").read_text(
+                encoding="utf-8").strip()
         except OSError:
             content = ""
         if content:
-            ts = now()
-            conn.execute(
-                "UPDATE ai_prompts SET is_active = 0 "
-                "WHERE capability = 'reviewer' AND scheme = 'legacy' AND role = 'default'"
-            )
-            conn.execute(
-                "INSERT INTO ai_prompts "
-                "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
-                "VALUES ('reviewer', 'legacy', 'default', '默认', ?, 1, ?, ?)",
-                (content, ts, ts),
-            )
-    conn.execute("PRAGMA user_version = 3")
+            conn.execute("UPDATE ai_prompts SET content = ?, updated_at = ? WHERE id = ?",
+                         (content, now(), debate["id"]))
+
+    conn.execute("DELETE FROM ai_capability_settings WHERE capability = 'reviewer'")
+    conn.execute(
+        "UPDATE ai_capability_configs SET scheme = 'default' WHERE capability = 'reviewer'"
+    )
+    conn.execute("PRAGMA user_version = 4")
 
 
 def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
-    """把 prompts/*.md 按 scheme + role 种进数据库。
+    """把 prompts/*.md 按能力种进数据库（文件名 = capability，单方案 default）。
 
-    reviewer 有两套方案：
-    - point：reviewer_reference.md → reference，reviewer.md → evaluate；
-    - legacy：reviewer_legacy.md → default。
-    其余能力仍是单方案 single default。
+    每个能力只种一次：库里已有该能力的提示词就不再覆盖，用户改过的内容保留。
     """
     prompts_dir = ROOT / "app" / "prompts"
     if not prompts_dir.is_dir():
         return
-
-    # 提示词名称统一叫“默认”，角色由分组标题表达；旧种子叫角色名，顺手归一。
-    for scheme, role, seeded_name in (
-        ("point", "reference", "参考生成"),
-        ("point", "evaluate", "逐点评审"),
-    ):
-        if not conn.execute(
-            "SELECT 1 FROM ai_prompts "
-            "WHERE capability = 'reviewer' AND scheme = ? AND role = ? AND name = '默认'",
-            (scheme, role),
-        ).fetchone():
-            conn.execute(
-                "UPDATE ai_prompts SET name = '默认' "
-                "WHERE capability = 'reviewer' AND scheme = ? AND role = ? AND name = ?",
-                (scheme, role, seeded_name),
-            )
-
-    seeds = {
-        "reviewer_reference.md": ("reviewer", "point", "reference", "默认"),
-        "reviewer.md": ("reviewer", "point", "evaluate", "默认"),
-        "reviewer_legacy.md": ("reviewer", "legacy", "default", "默认"),
-    }
     for path in sorted(prompts_dir.glob("*.md")):
-        capability, scheme, role, name = seeds.get(
-            path.name, (path.stem, "default", "default", "默认")
-        )
+        capability = path.stem
         rows = conn.execute(
             "SELECT id, is_active FROM ai_prompts "
-            "WHERE capability = ? AND scheme = ? AND role = ? ORDER BY id",
-            (capability, scheme, role),
+            "WHERE capability = ? AND scheme = 'default' AND role = 'default' ORDER BY id",
+            (capability,),
         ).fetchall()
         if rows:
             if not any(r["is_active"] for r in rows):
@@ -911,7 +803,7 @@ def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
                     "UPDATE ai_prompts SET is_active = 1, updated_at = ? WHERE id = ?",
                     (now(), rows[0]["id"]),
                 )
-            continue   # 该方案角色已有提示词（用户后来新建过），不再覆盖
+            continue
         try:
             content = path.read_text(encoding="utf-8").strip()
         except OSError:
@@ -922,61 +814,20 @@ def _migrate_seed_ai_prompts(conn: sqlite3.Connection) -> None:
         conn.execute(
             "INSERT INTO ai_prompts "
             "(capability, scheme, role, name, content, is_active, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-            (capability, scheme, role, name, content, ts, ts),
+            "VALUES (?, 'default', 'default', '默认', ?, 1, ?, ?)",
+            (capability, content, ts, ts),
         )
 
 
-# 「核心思路」出现之前的提示词种子指纹：数据库内容仍是这份旧种子才替换，
-# 用户自己改过的提示词一律不动（彼此协议不同，换不掉就只是没有速记，不会报错）。
-_CORE_IDEA_OLD_SEEDS = (
-    ("reviewer_reference.md", "3947d124884bbb632e3f5ffe6f43168eb78b5322",
-     "reviewer", "point", "reference"),
-    ("reviewer_legacy.md", "f3acb14375586573252093a958e063339fca4387",
-     "reviewer", "legacy", "default"),
-    ("review_debate.md", "0fb30eee4e520c4d9a7292101eaa5bcc18b55d45",
-     "review_debate", "default", "default"),
-)
-
-
 def _migrate_review_core_idea(conn: sqlite3.Connection) -> None:
-    """评审与参考缓存各加一列「核心思路」，并把相关提示词升级到带该字段的版本。
+    """评审补一列「核心思路」（标准回答的速记骨架）。
 
-    列：老库补齐空字符串即可——核心思路为空时详情页不渲染这一块，历史评审不受影响。
-
-    提示词：核心思路由模型在参考生成时一起给出，所以提示词必须带上这个字段。
-    按指纹判断数据库里的内容是否还是旧种子：是就换成新种子，用户自定义过的内容
-    保持原样（parser 允许 core_idea 缺失，只退化成一个没有速记的评审，不会报错）。
+    老库补齐空字符串即可——核心思路为空时详情页不渲染这一块，历史评审不受影响；
+    AI 没给或用户自定义提示词没要求这个字段时也允许为空，只退化成一个没有速记的评审。
     """
-    for table in ("reviews", "review_references"):
-        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-        if cols and "core_idea" not in cols:
-            conn.execute(
-                f"ALTER TABLE {table} ADD COLUMN core_idea TEXT NOT NULL DEFAULT ''"
-            )
-
-    prompts_dir = ROOT / "app" / "prompts"
-    for filename, old_sha1, capability, scheme, role in _CORE_IDEA_OLD_SEEDS:
-        path = prompts_dir / filename
-        try:
-            seed = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
-        if not seed:
-            continue
-        rows = conn.execute(
-            "SELECT id, content FROM ai_prompts "
-            "WHERE capability = ? AND scheme = ? AND role = ? AND is_active = 1",
-            (capability, scheme, role),
-        ).fetchall()
-        for row in rows:
-            content = (row["content"] or "").strip()
-            if hashlib.sha1(content.encode("utf-8")).hexdigest() != old_sha1:
-                continue
-            conn.execute(
-                "UPDATE ai_prompts SET content = ?, updated_at = ? WHERE id = ?",
-                (seed, now(), row["id"]),
-            )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
+    if cols and "core_idea" not in cols:
+        conn.execute("ALTER TABLE reviews ADD COLUMN core_idea TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_chat_usage(conn: sqlite3.Connection) -> None:

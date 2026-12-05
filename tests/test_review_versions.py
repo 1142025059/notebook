@@ -145,28 +145,24 @@ class ReviewVersionTest(unittest.TestCase):
             self.assertEqual(
                 apply_review_version(conn, self.question_id, version_id), "same")
 
-    def test_apply_keeps_evidence_consistent_with_score(self):
-        """版本连 AI 逐点判定一起存，覆盖回来时分数和依据不会互相矛盾。"""
+    def test_apply_restores_reasoning_with_the_snapshot(self):
+        """版本连思考过程一起存，覆盖回来时整份评审和快照那一刻完全一致。"""
         with db.db() as conn:
             conn.execute(
-                "UPDATE reviews SET key_points = ?, judgments = ?, score_reason = ? "
-                "WHERE question_id = ?",
-                ('[{"id": "p1", "point": "要点一"}]',
-                 '[{"point_id": "p1", "status": "covered"}]',
-                 "按规则算分", self.question_id),
+                "UPDATE reviews SET reasoning = ? WHERE question_id = ?",
+                ("先看要点再判定", self.question_id),
             )
             create_review_version(conn, self.question_id)
             version_id = list_review_versions(conn, self.question_id)[0]["id"]
-        # 人工把分数改掉：按现有口径会清掉证据
+        # 人工把分数改掉：按现有口径会清掉 AI 的思考过程
         self.save_review(score=5, comment="人工改成 5 分")
-        self.assertEqual(self.current_review()["key_points"], "")
+        self.assertEqual(self.current_review()["reasoning"], "")
 
         with db.db() as conn:
             apply_review_version(conn, self.question_id, version_id)
         current = self.current_review()
         self.assertEqual(current["score"], 3)
-        self.assertIn("要点一", current["key_points"])
-        self.assertEqual(current["score_reason"], "按规则算分")
+        self.assertEqual(current["reasoning"], "先看要点再判定")
 
     def test_delete_version_keeps_review(self):
         with db.db() as conn:

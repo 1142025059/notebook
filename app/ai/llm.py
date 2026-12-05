@@ -257,14 +257,7 @@ def get_context_window(capability: str, scheme: str | None = None) -> int:
 
 
 def _prompt_file(capability: str, scheme: str, role: str) -> Path:
-    """方案角色 → 兜底提示词文件。"""
-    if capability == "reviewer":
-        if scheme == "point":
-            return PROMPTS_DIR / (
-                "reviewer_reference.md" if role == "reference" else "reviewer.md"
-            )
-        if scheme == "legacy":
-            return PROMPTS_DIR / "reviewer_legacy.md"
+    """方案角色 → 兜底提示词文件（每个能力一份，文件名即 capability）。"""
     return PROMPTS_DIR / f"{capability}.md"
 
 

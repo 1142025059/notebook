@@ -54,8 +54,7 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
                                  prepare_history, run as run_knowledge_agent)
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.summary_ask import build_messages as build_summary_ask_messages
-from .ai.reviewer import (STATUS_LABELS as REVIEW_STATUS_LABELS, review_answer,
-                          stream_review)
+from .ai.reviewer import review_answer, stream_review
 from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                VERDICT_LABELS as DEBATE_VERDICT_LABELS,
                                build_messages as build_debate_messages,
@@ -129,7 +128,7 @@ templates.env.filters["fromjson"] = _fromjson
 STATUS_LABELS = {"normal": "待解决", "mastered": "已掌握", "wrong": "错题"}
 TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
-# 评审评分档位；AI 评分由 ai/reviewer.py 的逐点判定规则计算，人工可改
+# 评审评分档位；AI 给出初始分数，人工可改
 SCORE_LABELS = {
     0: "0 · 完全错误",
     1: "1 · 明显错误，但部分正确",
@@ -138,14 +137,6 @@ SCORE_LABELS = {
     4: "4 · 基本正确，表达有所欠缺",
     5: "5 · 完全正确且表达良好",
 }
-
-REVIEW_STATUS_BADGES = {
-    "covered": "badge-mastered",
-    "partial": "badge-mid",
-    "wrong": "badge-wrong",
-    "missing": "badge-wrong",
-}
-
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -1184,7 +1175,7 @@ def set_detail_page(request: Request, set_id: int, status: str = ""):
 @app.post("/lists/{set_id}/delete")
 def set_delete(set_id: int, cascade: str = Form("")):
     """删除清单。默认只解除关联（FK ON DELETE SET NULL），题目保留；
-    勾选级联时先把清单下的题目删掉（回答/评审随 FK 级联删除）。"""
+    勾选级联时清单下的题目逐道删除——先进垃圾箱，垃圾箱满了的直接彻底删除。"""
     with db() as conn:
         if conn.execute("SELECT id FROM question_sets WHERE id = ?", (set_id,)).fetchone() is None:
             return redirect("/lists")
@@ -1313,6 +1304,7 @@ def summary_update(summary_id: int, category_id: int = Form(...),
 
 @app.post("/summaries/{summary_id}/delete")
 def summary_delete(summary_id: int, back: str = Form("")):
+    """删知识总结同样先进垃圾箱；垃圾箱满了就直接彻底删除。"""
     back = safe_back(back, "/summaries")
     with db() as conn:
         result = trash_service.move_summary(conn, summary_id)
@@ -1670,6 +1662,7 @@ def question_status(question_id: int, status: str = Form(...), back: str = Form(
 
 @app.post("/questions/{question_id}/delete")
 def question_delete(question_id: int, back: str = Form("")):
+    """删题先进垃圾箱（可恢复）；垃圾箱满了就直接彻底删除，回执里说明。"""
     with db() as conn:
         question = get_question(conn, question_id)
         if question is None:
@@ -1705,38 +1698,6 @@ def question_origin(request: Request) -> tuple[str, str]:
     return origin, safe_back(request.query_params.get("back", ""), "")
 
 
-def _review_evidence(review) -> list[dict]:
-    """把评审里存的要点清单和逐点判定合并成模板可遍历的证据列表。"""
-    if review is None:
-        return []
-    key_points = _fromjson(review["key_points"])
-    judgments = _fromjson(review["judgments"])
-    if not isinstance(key_points, list) or not isinstance(judgments, list):
-        return []
-    judged = {
-        str(item.get("point_id") or ""): item
-        for item in judgments
-        if isinstance(item, dict)
-    }
-    evidence = []
-    for item in key_points:
-        if not isinstance(item, dict):
-            continue
-        point_id = str(item.get("id") or "")
-        judgment = judged.get(point_id, {})
-        status = str(judgment.get("status") or "")
-        evidence.append({
-            "id": point_id,
-            "point": item.get("point") or "",
-            "weight": item.get("weight") or "",
-            "criteria": item.get("criteria") or "",
-            "status": status if status in REVIEW_STATUS_LABELS else "",
-            "quote": judgment.get("quote") or "",
-            "reason": judgment.get("reason") or "",
-        })
-    return evidence
-
-
 @app.get("/questions/{question_id}")
 def question_detail(request: Request, question_id: int):
     origin, from_back = question_origin(request)
@@ -1756,7 +1717,7 @@ def question_detail(request: Request, question_id: int):
         # 持久化版本：与回答解耦的只读快照，最新在前
         versions = list_answer_versions(conn, question_id)
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
-        # 评审的持久化版本：同样是只读快照，整份评审一起存（含评分依据、思考过程）
+        # 评审的持久化版本：同样是只读快照，整份评审一起存（含思考过程）
         review_versions = list_review_versions(conn, question_id)
         debates = [dict(row) for row in conn.execute(
             "SELECT id, role, content, verdict, changed, model, reasoning, created_at "
@@ -1777,16 +1738,6 @@ def question_detail(request: Request, question_id: int):
     detail_url = question_url(question_id, origin, from_back)
     sep = "&" if "?" in detail_url else "?"
 
-    review_scheme = (review["scheme"] or "").strip() if review is not None else ""
-    review_scheme_info = get_scheme("reviewer", review_scheme) if review_scheme else None
-    active_scheme = get_active_scheme("reviewer")
-    active_scheme_info = get_scheme("reviewer", active_scheme)
-    # 版本列表里的每条评审也要能展开看评分依据、标出方案名，字段与当前评审同一套
-    for item in review_versions:
-        scheme = (item["scheme"] or "").strip()
-        info = get_scheme("reviewer", scheme) if scheme else None
-        item["scheme_name"] = info["name"] if info else ""
-        item["evidence"] = _review_evidence(item)
     edit = request.query_params.get("edit", "")
     return page(request, "question_detail.html", question=question, category=category,
                 question_set=question_set, parent=parent, origin=origin,
@@ -1797,14 +1748,7 @@ def question_detail(request: Request, question_id: int):
                 versions=versions, review_versions=review_versions,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""),
-                review_evidence=_review_evidence(review),
-                review_status_labels=REVIEW_STATUS_LABELS,
-                review_status_badges=REVIEW_STATUS_BADGES,
-                review_scheme_name=review_scheme_info["name"] if review_scheme_info else "",
-                review_scheme=review_scheme,
                 debates=debates, debate_verdict_labels=DEBATE_VERDICT_LABELS,
-                active_scheme_name=active_scheme_info["name"] if active_scheme_info else "",
-                active_scheme=active_scheme,
                 thinking_available=supports_thinking("reviewer"),
                 debate_thinking_available=supports_thinking("review_debate"),
                 edit_answer=edit == "answer", edit_review=edit == "review",
@@ -1935,31 +1879,24 @@ def answer_version_delete(question_id: int, version_id: int, detail: str = Form(
 
 def _upsert_review(conn, question_id: int, score: int, comment: str, standard_answer: str,
                    reviewed_answer_updated_at: str, provider: str = "", model: str = "",
-                   key_points: str = "", judgments: str = "", score_reason: str = "",
-                   expression: str = "", scheme: str = "", reasoning: str = "",
-                   core_idea: str = "") -> None:
+                   reasoning: str = "", core_idea: str = "") -> None:
     conn.execute(
         """
         INSERT INTO reviews (question_id, score, comment, standard_answer, core_idea,
-                             key_points, judgments, score_reason, expression, scheme,
                              reasoning, reviewed_answer_updated_at, provider, model,
                              created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(question_id) DO UPDATE SET
             score = excluded.score, comment = excluded.comment,
             standard_answer = excluded.standard_answer,
             core_idea = excluded.core_idea,
-            key_points = excluded.key_points, judgments = excluded.judgments,
-            score_reason = excluded.score_reason, expression = excluded.expression,
-            scheme = excluded.scheme,
             reasoning = excluded.reasoning,
             reviewed_answer_updated_at = excluded.reviewed_answer_updated_at,
             provider = excluded.provider, model = excluded.model,
             created_at = excluded.created_at
         """,
-        (question_id, score, comment, standard_answer, core_idea, key_points, judgments,
-         score_reason, expression, scheme, reasoning, reviewed_answer_updated_at,
-         provider, model, now()),
+        (question_id, score, comment, standard_answer, core_idea, reasoning,
+         reviewed_answer_updated_at, provider, model, now()),
     )
 
 
@@ -1970,28 +1907,23 @@ def _get_answer(conn, answer_id: int):
 
 def _save_review_fields(conn, question_id: int, score: int, comment: str,
                         standard_answer: str, core_idea: str) -> None:
-    """人工保存评审的落库口径：分数没改则保留 AI 逐点判定，改了就清掉证据。
+    """人工保存评审的落库口径：分数没改就保留 AI 的思考过程，改了就清掉。
 
-    避免“人工给 5 分、评分依据却写着 AI 算出 3 分”的矛盾。
+    思考过程描述的是「AI 当时怎么想的」：结论没变时留着可回看；分数被人改了，
+    再挂一段和结论对不上的思考只会误导。
     """
     answer = conn.execute("SELECT updated_at FROM answers WHERE question_id = ?",
                           (question_id,)).fetchone()
     existing = conn.execute(
-        "SELECT score, key_points, judgments, score_reason, expression, scheme, reasoning "
-        "FROM reviews WHERE question_id = ?",
+        "SELECT score, reasoning FROM reviews WHERE question_id = ?",
         (question_id,),
     ).fetchone()
-    keep_evidence = bool(existing and existing["score"] == score)
+    keep_reasoning = bool(existing and existing["score"] == score)
     _upsert_review(
         conn, question_id, score, clean_empty_headings(comment.strip()),
         clean_empty_headings(standard_answer.strip()),
         answer["updated_at"] if answer else "",
-        key_points=existing["key_points"] if keep_evidence else "",
-        judgments=existing["judgments"] if keep_evidence else "",
-        score_reason=existing["score_reason"] if keep_evidence else "",
-        expression=existing["expression"] if keep_evidence else "",
-        scheme=existing["scheme"] if keep_evidence else "",
-        reasoning=existing["reasoning"] if keep_evidence else "",
+        reasoning=existing["reasoning"] if keep_reasoning else "",
         core_idea=core_idea.strip(),
     )
 
@@ -2089,7 +2021,7 @@ def _review_back(back: str, question_id: int, **params) -> str:
 
 @app.post("/answers/{answer_id}/review")
 def answer_review(answer_id: int, back: str = Form("")):
-    """AI 填入：调用评审智能体生成三项内容写入库，用户之后仍可手动修改。"""
+    """AI 填入：一次调用生成评分 / 评价 / 标准回答 / 核心思路写入库，之后仍可手动修改。"""
     with db() as conn:
         row = conn.execute(
             """
@@ -2104,8 +2036,7 @@ def answer_review(answer_id: int, back: str = Form("")):
         question_id = row["question_id"]
 
     try:
-        result = review_answer(question_id, row["title"], row["content"],
-                               row["category_name"])
+        result = review_answer(row["title"], row["content"], row["category_name"])
     except AIError as exc:
         # 失败原因带回页面顶部提示（未配置 AI、调用失败、返回不符合约定等），不再静默
         return redirect(_review_back(back, question_id, ai_error=str(exc)))
@@ -2114,11 +2045,6 @@ def answer_review(answer_id: int, back: str = Form("")):
         _upsert_review(
             conn, question_id, result.score, result.comment, result.standard_answer,
             row["updated_at"], result.provider, result.model,
-            key_points=result.key_points_json(),
-            judgments=result.judgments_json(),
-            score_reason=result.score_reason,
-            expression=result.expression,
-            scheme=result.scheme,
             reasoning=result.reasoning,
             core_idea=result.core_idea,
         )
@@ -2151,18 +2077,11 @@ def answer_review_stream(answer_id: int, back: str = Form(""), thinking: int = F
 
     def sse():
         try:
-            for event in stream_review(question_id, row["title"], row["content"],
+            for event in stream_review(row["title"], row["content"],
                                        row["category_name"], thinking=think):
                 kind = event["type"]
                 if kind == "status":
                     yield _sse_event("status", {"text": event["text"]})
-                elif kind == "meta":
-                    yield _sse_event("meta", {
-                        "standard_answer": event["standard_answer"],
-                        "core_idea": event["core_idea"],
-                        "key_points": event["key_points"],
-                        "cached": event["cached"],
-                    })
                 elif kind == "reasoning":
                     yield _sse_event("reasoning", {"t": event["text"]})
                 elif kind == "delta":
@@ -2174,18 +2093,12 @@ def answer_review_stream(answer_id: int, back: str = Form(""), thinking: int = F
                             conn, question_id, result.score, result.comment,
                             result.standard_answer, row["updated_at"],
                             result.provider, result.model,
-                            key_points=result.key_points_json(),
-                            judgments=result.judgments_json(),
-                            score_reason=result.score_reason,
-                            expression=result.expression,
-                            scheme=result.scheme,
                             reasoning=result.reasoning,
                             core_idea=result.core_idea,
                         )
                     yield _sse_event("done", {
                         "redirect": _review_back(back, question_id, ai_done="1"),
                         "score": result.score,
-                        "score_reason": result.score_reason,
                     })
         except AIError as exc:
             yield _sse_event("error", {"error": str(exc)})
@@ -2201,9 +2114,9 @@ def answer_review_stream(answer_id: int, back: str = Form(""), thinking: int = F
 def _apply_debate_review(conn, question_id: int, result) -> bool:
     """把「质疑成立」的修订评审写回 reviews，返回是否真的动了内容。
 
-    有逐点判定时连判定、算分依据一起覆盖（分数由规则重算）；没有判定时
-    与人工保存同一口径：分数没变保留原有证据，分数变了清掉，避免「分数和
-    依据不一致」。评审针对的回答版本、模型、方案都不动——改的是结论本身。
+    分数、评价、标准回答、核心思路一起覆盖；评审针对的回答版本、模型都不动——
+    改的是结论本身。思考过程只解释「上一次 AI 评审怎么想的」，评审被改了
+    就清掉，否则页面上会挂一段和当前结论对不上的思考。
     """
     row = conn.execute("SELECT * FROM reviews WHERE question_id = ?",
                        (question_id,)).fetchone()
@@ -2212,36 +2125,20 @@ def _apply_debate_review(conn, question_id: int, result) -> bool:
     comment = clean_empty_headings(result.comment.strip())
     standard_answer = clean_empty_headings(result.standard_answer.strip())
     core_idea = (result.core_idea or "").strip() or (row["core_idea"] or "")
-    if result.judgments:
-        key_points = result.key_points_json()
-        judgments = result.judgments_json()
-        score_reason = result.score_reason
-        expression = result.expression
-    else:
-        keep = row["score"] == result.score
-        key_points = row["key_points"] if keep else ""
-        judgments = row["judgments"] if keep else ""
-        score_reason = row["score_reason"] if keep else ""
-        expression = row["expression"] if keep else ""
     changed = (
         row["score"] != result.score
         or (row["comment"] or "") != comment
         or (row["standard_answer"] or "") != standard_answer
         or (row["core_idea"] or "") != core_idea
-        or (row["judgments"] or "") != judgments
     )
-    # 思考过程只解释「上一次 AI 评审怎么想的」：评审被辩论改了就清掉，
-    # 否则页面上会挂一段和当前结论对不上的思考
     reasoning = "" if changed else (row["reasoning"] or "")
     conn.execute(
         """
         UPDATE reviews SET score = ?, comment = ?, standard_answer = ?, core_idea = ?,
-                           key_points = ?, judgments = ?, score_reason = ?,
-                           expression = ?, reasoning = ?
+                           reasoning = ?
         WHERE question_id = ?
         """,
-        (result.score, comment, standard_answer, core_idea, key_points, judgments,
-         score_reason, expression, reasoning, question_id),
+        (result.score, comment, standard_answer, core_idea, reasoning, question_id),
     )
     return changed
 
@@ -2274,8 +2171,7 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
         row = conn.execute(
             """
             SELECT q.id, q.title, m.name AS category_name, a.content AS answer_content,
-                   r.score, r.comment, r.standard_answer, r.core_idea, r.key_points,
-                   r.judgments, r.score_reason, r.expression, r.scheme
+                   r.score, r.comment, r.standard_answer, r.core_idea
             FROM questions q JOIN modules m ON m.id = q.module_id
             LEFT JOIN answers a ON a.question_id = q.id
             LEFT JOIN reviews r ON r.question_id = q.id
@@ -2305,9 +2201,6 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
     review = {
         "score": row["score"], "comment": row["comment"],
         "standard_answer": row["standard_answer"], "core_idea": row["core_idea"],
-        "key_points": row["key_points"],
-        "judgments": row["judgments"], "score_reason": row["score_reason"],
-        "expression": row["expression"],
     }
     answer_content = row["answer_content"] or ""
 
@@ -2330,8 +2223,7 @@ def review_debate_stream(question_id: int, body: DebateSendIn):
 
             gen = None
             try:
-                gen = stream_debate_turn(messages, cfgs, review, answer_content,
-                                         thinking=think)
+                gen = stream_debate_turn(messages, cfgs, review, thinking=think)
                 while True:
                     try:
                         event = next(gen)

@@ -13,32 +13,19 @@ from app.ai.review_debate import (DebateResult, ReplyExtractor, build_messages,
                                   parse_reply, stream_turn)
 from app.main import app
 
-KEY_POINTS = [
-    {"id": "kp1", "point": "要点一", "weight": "core", "criteria": "讲清一"},
-    {"id": "kp2", "point": "要点二", "weight": "core", "criteria": "讲清二"},
-    {"id": "kp3", "point": "要点三", "weight": "minor", "criteria": ""},
-]
 ANSWER = "我讲了要点一，也讲了要点二。"
 
 
-def make_review(with_points: bool = True) -> dict:
-    review = {
+def make_review() -> dict:
+    return {
         "score": 2,
         "comment": "缺了要点三",
         "standard_answer": "标准回答",
-        "key_points": json.dumps(KEY_POINTS, ensure_ascii=False) if with_points else "",
-        "judgments": json.dumps([
-            {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": "讲清了"},
-            {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": "讲清了"},
-            {"point_id": "kp3", "status": "missing", "quote": "", "reason": "没提"},
-        ], ensure_ascii=False) if with_points else "",
-        "score_reason": "旧依据",
-        "expression": "good",
+        "core_idea": "1. 要点一\n2. 要点二\n3. 要点三",
     }
-    return review
 
 
-def accept_payload(judgments, score: int = 4) -> dict:
+def accept_payload(score: int = 4) -> dict:
     return {
         "verdict": "accept",
         "reply": "你说得对，要点三其实讲到了。",
@@ -46,8 +33,7 @@ def accept_payload(judgments, score: int = 4) -> dict:
             "score": score,
             "comment": "三个要点都讲到了",
             "standard_answer": "标准回答",
-            "judgments": judgments,
-            "expression": "good",
+            "core_idea": "1. 要点一\n2. 要点二\n3. 要点三",
         },
     }
 
@@ -56,7 +42,7 @@ class ParseReplyTest(unittest.TestCase):
     def test_explain_keeps_review_untouched(self):
         raw = json.dumps({"verdict": "explain", "reply": "这里的判定标准是……", "review": None},
                          ensure_ascii=False)
-        result = parse_reply(raw, make_review(), ANSWER)
+        result = parse_reply(raw, make_review())
         self.assertEqual(result.verdict, "explain")
         self.assertFalse(result.changed)
         self.assertIsNone(result.score)
@@ -64,65 +50,36 @@ class ParseReplyTest(unittest.TestCase):
     def test_reject_keeps_review_untouched(self):
         raw = json.dumps({"verdict": "reject", "reply": "原判定成立，因为……", "review": None},
                          ensure_ascii=False)
-        result = parse_reply(raw, make_review(), ANSWER)
+        result = parse_reply(raw, make_review())
         self.assertEqual(result.verdict, "reject")
         self.assertFalse(result.changed)
 
     def test_unknown_verdict_is_rejected(self):
         raw = json.dumps({"verdict": "随便改", "reply": "……"}, ensure_ascii=False)
         with self.assertRaises(AIError):
-            parse_reply(raw, make_review(), ANSWER)
+            parse_reply(raw, make_review())
 
-    def test_accept_recomputes_score_from_judgments(self):
-        judgments = [
-            {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": "讲清了"},
-            {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": "讲清了"},
-            {"point_id": "kp3", "status": "covered", "quote": "我讲了要点一", "reason": "算讲到了"},
-        ]
-        result = parse_reply(json.dumps(accept_payload(judgments, score=1), ensure_ascii=False),
-                             make_review(), ANSWER)
+    def test_accept_uses_model_score(self):
+        result = parse_reply(json.dumps(accept_payload(score=4), ensure_ascii=False),
+                             make_review())
         self.assertEqual(result.verdict, "accept")
         self.assertTrue(result.changed)
-        # 分数由规则重算，不听模型给的 1 分
-        self.assertEqual(result.score, 5)
-        self.assertEqual(len(result.judgments), 3)
-        self.assertIn("最终 5 分", result.score_reason)
-
-    def test_accept_requires_quote_from_answer(self):
-        judgments = [
-            {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": ""},
-            {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": ""},
-            {"point_id": "kp3", "status": "covered", "quote": "回答里根本没有这句", "reason": ""},
-        ]
-        with self.assertRaises(AIError):
-            parse_reply(json.dumps(accept_payload(judgments), ensure_ascii=False),
-                        make_review(), ANSWER)
-
-    def test_accept_requires_every_point(self):
-        judgments = [
-            {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": ""},
-            {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": ""},
-        ]
-        with self.assertRaises(AIError):
-            parse_reply(json.dumps(accept_payload(judgments), ensure_ascii=False),
-                        make_review(), ANSWER)
+        self.assertEqual(result.score, 4)
+        self.assertEqual(result.comment, "三个要点都讲到了")
 
     def test_accept_without_review_payload_is_rejected(self):
         raw = json.dumps({"verdict": "accept", "reply": "你说得对", "review": None},
                          ensure_ascii=False)
         with self.assertRaises(AIError):
-            parse_reply(raw, make_review(), ANSWER)
+            parse_reply(raw, make_review())
 
-    def test_accept_on_legacy_review_uses_model_score(self):
+    def test_accept_with_empty_comment_is_rejected(self):
         raw = json.dumps({
-            "verdict": "accept",
-            "reply": "确实漏判了",
-            "review": {"score": 4, "comment": "改后的评价", "standard_answer": "改后的标准回答"},
+            "verdict": "accept", "reply": "你说得对",
+            "review": {"score": 4, "comment": " ", "standard_answer": "标准回答"},
         }, ensure_ascii=False)
-        result = parse_reply(raw, make_review(with_points=False), ANSWER)
-        self.assertEqual(result.score, 4)
-        self.assertEqual(result.comment, "改后的评价")
-        self.assertEqual(result.judgments, [])
+        with self.assertRaises(AIError):
+            parse_reply(raw, make_review())
 
     def test_accept_score_out_of_range_is_rejected(self):
         raw = json.dumps({
@@ -131,7 +88,15 @@ class ParseReplyTest(unittest.TestCase):
             "review": {"score": 9, "comment": "改后的评价", "standard_answer": ""},
         }, ensure_ascii=False)
         with self.assertRaises(AIError):
-            parse_reply(raw, make_review(with_points=False), ANSWER)
+            parse_reply(raw, make_review())
+
+    def test_accept_keeps_current_core_idea_when_missing(self):
+        raw = json.dumps({
+            "verdict": "accept", "reply": "确实漏判了",
+            "review": {"score": 4, "comment": "改后的评价", "standard_answer": "改后的标准回答"},
+        }, ensure_ascii=False)
+        result = parse_reply(raw, make_review())
+        self.assertEqual(result.core_idea, "1. 要点一\n2. 要点二\n3. 要点三")
 
 
 class BuildMessagesTest(unittest.TestCase):
@@ -169,7 +134,7 @@ class StreamTurnTest(unittest.TestCase):
     def _run(self, deltas, thinking: bool):
         with patch("app.ai.review_debate.chat_messages_stream",
                    return_value=iter(deltas)) as stream:
-            gen = stream_turn([], [("http://x", "k", "m")], make_review(), ANSWER,
+            gen = stream_turn([], [("http://x", "k", "m")], make_review(),
                               thinking=thinking)
             events = []
             while True:
@@ -203,14 +168,16 @@ class StreamTurnTest(unittest.TestCase):
         self.assertEqual([e["type"] for e in events], ["delta"])
         self.assertEqual(result.reasoning, "")
 
-    def test_schema_enumerates_current_point_ids(self):
-        # 结构化输出把 point_id 枚举成当前评审的要点，模型编不出清单外的 id
+    def test_schema_has_no_point_judgments(self):
+        # 逐点判定下线后，辩论的修订评审只剩分数 / 评价 / 标准回答
         _events, _result, stream = self._run(
             ['{"verdict": "explain", "reply": "解释"}'], thinking=False)
         schema = stream.call_args.kwargs["schema"]
-        item = (schema["properties"]["review"]["anyOf"][1]
-                ["properties"]["judgments"]["items"])
-        self.assertEqual(item["properties"]["point_id"]["enum"], ["kp1", "kp2", "kp3"])
+        review = schema["properties"]["review"]["anyOf"][1]
+        self.assertEqual(set(review["properties"]),
+                         {"score", "comment", "standard_answer"})
+        self.assertEqual(set(review["required"]),
+                         {"score", "comment", "standard_answer"})
 
 
 class DebateRouteTest(unittest.TestCase):
@@ -238,14 +205,9 @@ class DebateRouteTest(unittest.TestCase):
             )
             conn.execute(
                 "INSERT INTO reviews (question_id, score, comment, standard_answer, "
-                "key_points, judgments, score_reason, expression, scheme, created_at) "
-                "VALUES (?, 2, '缺了要点三', '标准回答', ?, ?, '旧依据', 'good', 'point', ?)",
-                (self.question_id, json.dumps(KEY_POINTS, ensure_ascii=False),
-                 json.dumps([
-                     {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": ""},
-                     {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": ""},
-                     {"point_id": "kp3", "status": "missing", "quote": "", "reason": ""},
-                 ], ensure_ascii=False), ts),
+                "core_idea, created_at) VALUES (?, 2, '缺了要点三', '标准回答', "
+                "'1. 要点一\n2. 要点二\n3. 要点三', ?)",
+                (self.question_id, ts),
             )
 
     def tearDown(self):
@@ -282,7 +244,7 @@ class DebateRouteTest(unittest.TestCase):
                                 (self.question_id,)).fetchone()
 
     def test_explain_does_not_touch_review(self):
-        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+        def fake_stream(messages, cfgs, review, thinking=False):
             yield {"type": "delta", "text": "因为要点三"}
             return DebateResult(verdict="explain", reply="因为要点三没提到", model="m")
 
@@ -301,15 +263,10 @@ class DebateRouteTest(unittest.TestCase):
                          [("user", ""), ("assistant", "explain")])
 
     def test_accept_updates_review(self):
-        judgments = [
-            {"point_id": "kp1", "status": "covered", "quote": "我讲了要点一", "reason": ""},
-            {"point_id": "kp2", "status": "covered", "quote": "也讲了要点二", "reason": ""},
-            {"point_id": "kp3", "status": "covered", "quote": "我讲了要点一", "reason": ""},
-        ]
-        result = parse_reply(json.dumps(accept_payload(judgments, score=1), ensure_ascii=False),
-                             make_review(), ANSWER)
+        result = parse_reply(json.dumps(accept_payload(score=5), ensure_ascii=False),
+                             make_review())
 
-        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+        def fake_stream(messages, cfgs, review, thinking=False):
             yield {"type": "delta", "text": "你说得对"}
             return result
 
@@ -320,11 +277,11 @@ class DebateRouteTest(unittest.TestCase):
         review = self._review()
         self.assertEqual(review["score"], 5)
         self.assertEqual(review["comment"], "三个要点都讲到了")
-        self.assertIn("最终 5 分", review["score_reason"])
-        self.assertEqual(review["scheme"], "point")
+        self.assertEqual(review["standard_answer"], "标准回答")
+        self.assertEqual(review["core_idea"], "1. 要点一\n2. 要点二\n3. 要点三")
 
     def test_failed_turn_rolls_back_user_message(self):
-        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+        def fake_stream(messages, cfgs, review, thinking=False):
             raise AIError("模型没有返回有效回复")
             yield  # pragma: no cover - 生成器占位
 
@@ -379,7 +336,7 @@ class DebateRouteTest(unittest.TestCase):
         self.assertIn('id="debate-count">0</span> 条）', html)
 
     def test_done_event_carries_record_fields_for_live_append(self):
-        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+        def fake_stream(messages, cfgs, review, thinking=False):
             yield {"type": "delta", "text": "因为要点三"}
             return DebateResult(verdict="explain", reply="因为要点三没提到", model="m-x")
 
@@ -393,7 +350,7 @@ class DebateRouteTest(unittest.TestCase):
     def test_thinking_streams_reasoning_and_stores_it(self):
         seen = {}
 
-        def fake_stream(messages, cfgs, review, answer_content, thinking=False):
+        def fake_stream(messages, cfgs, review, thinking=False):
             seen["thinking"] = thinking
             yield {"type": "reasoning", "text": "先看要点三的判定依据"}
             yield {"type": "delta", "text": "因为要点三"}

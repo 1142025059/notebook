@@ -175,7 +175,7 @@
       <textarea name="core_idea" rows="4" data-md placeholder="1. 先答什么&#10;2. 再答什么&#10;3. 关键结论 / 判断">{{ review.core_idea if review else '' }}</textarea>
     </label>
     <div class="form-actions">
-      {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}{% if review_scheme_name %} · {{ review_scheme_name }}{% endif %}</span>{% endif %}
+      {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>{% endif %}
       <div class="btn-group">
         {# 持久化：把当前内容存成一个只读版本，不影响正在编辑的评审；存完回编辑态继续写 #}
         <button class="btn small" type="submit"
@@ -184,12 +184,12 @@
         {% if answer and thinking_available %}
         {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
         <button class="btn toggle" type="button" data-review-think aria-pressed="false"
-                title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+                title="开启后这一次评审先深度思考再打分（更慢、更费 token）；思考过程默认折叠">思考模式</button>
         {% endif %}
         {% if answer %}<button class="btn ai solid" type="submit" formaction="/answers/{{ answer.id }}/review"
                 data-ai-review="{{ answer.id }}"
-                title="当前方案：{{ active_scheme_name }}"
-                onclick="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
+                title="生成评分、评价、标准回答和核心思路，覆盖当前内容"
+                onclick="return confirm('将调用 AI 生成评分、评价、标准回答和核心思路，覆盖当前内容，会产生模型费用。继续吗？')">AI 填入</button>{% endif %}
         <a class="btn" href="{{ detail_url }}">取消</a>
         <button class="btn primary" type="submit">保存评审</button>
       </div>
@@ -201,63 +201,44 @@
     {% if review %}
     <div class="review-head">
       {{ ui.score(review.score) }}
-      {% if review_scheme_name %}<span class="badge badge-mid">{{ review_scheme_name }}</span>{% endif %}
       <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
     </div>
     {% if review.reasoning %}
-    {# 思考模式的思考过程：默认折叠，挂在结论上方，点开才看正文 #}
+    {# 思考模式的思考过程：唯一默认折叠的一块（诊断信息，不占阅读版面） #}
     <details class="fold">
       <summary>
         <span class="fold-label">思考过程</span>
-        <span class="fold-meta">{{ review.reasoning|length }} 字 · 点击展开</span>
+        <span class="fold-meta">{{ review.reasoning|length }} 字 · <span class="fold-hint"></span></span>
       </summary>
       <div class="think-body">{{ review.reasoning }}</div>
     </details>
     {% endif %}
     {% if review.comment %}
-    {# 评价 / 标准回答同样默认折叠：页面先给结论和入口，正文点开再看 #}
-    <details class="fold">
+    {# 评价 / 标准回答 / 核心思路都默认展开：这里是拿来读的正文，别让人挨个点开；
+       生成过程中的流式弹层另有一套折叠（全部收起），见下方 stream-sec #}
+    <details class="fold" open>
       <summary>
         <span class="fold-label">评价</span>
-        <span class="fold-meta">{{ review.comment|length }} 字 · 点击展开</span>
+        <span class="fold-meta">{{ review.comment|length }} 字 · <span class="fold-hint"></span></span>
       </summary>
       <div class="md">{{ review.comment|md }}</div>
     </details>
     {% endif %}
-    {% if review_evidence %}
-    <details class="review-evidence">
-      <summary>评分依据（AI 逐点判定）</summary>
-      {% if review.score_reason %}<p class="muted kp-reason">{{ review.score_reason }}</p>{% endif %}
-      <ul class="kp-list">
-        {% for e in review_evidence %}
-        <li class="kp-item">
-          <div class="kp-head">
-            {% if e.status %}<span class="badge {{ review_status_badges.get(e.status, '') }}">{{ review_status_labels.get(e.status, e.status) }}</span>{% endif %}
-            {% if e.weight %}<span class="kp-weight">{{ '核心' if e.weight == 'core' else '次要' }}</span>{% endif %}
-            <span class="kp-point"{% if e.criteria %} title="{{ e.criteria }}"{% endif %}>{{ e.point }}</span>
-          </div>
-          {% if e.quote %}<blockquote class="kp-quote">{{ e.quote }}</blockquote>{% endif %}
-          {% if e.reason %}<div class="kp-reason muted">{{ e.reason }}</div>{% endif %}
-        </li>
-        {% endfor %}
-      </ul>
-    </details>
-    {% endif %}
     {% if review.standard_answer %}
-    <details class="fold">
+    <details class="fold" open>
       <summary>
         <span class="fold-label">标准回答</span>
-        <span class="fold-meta">{{ review.standard_answer|length }} 字 · 点击展开</span>
+        <span class="fold-meta">{{ review.standard_answer|length }} 字 · <span class="fold-hint"></span></span>
       </summary>
       <div class="md">{{ review.standard_answer|md }}</div>
     </details>
     {% endif %}
     {% if review.core_idea %}
     {# 核心思路是标准回答的速记骨架：挂在标准回答后面，和评价同一种折叠块 #}
-    <details class="fold">
+    <details class="fold" open>
       <summary>
         <span class="fold-label">核心思路</span>
-        <span class="fold-meta">{{ review.core_idea|length }} 字 · 点击展开</span>
+        <span class="fold-meta">{{ review.core_idea|length }} 字 · <span class="fold-hint"></span></span>
       </summary>
       <div class="md">{{ review.core_idea|md }}</div>
     </details>
@@ -300,12 +281,7 @@
       <button class="btn small ghost" type="submit">清空辩论记录</button>
     </form>
   </details>
-  <div class="form-actions">
-    {% if active_scheme == 'legacy' %}
-    <span class="muted">评分 0-5 · 当前方案：先生成答案再打分（模型综合评分），可人工修改</span>
-    {% else %}
-    <span class="muted">评分 0-5 · 当前方案：两步逐点评分（规则算分），可人工修改</span>
-    {% endif %}
+  <div class="form-actions end">
     <div class="btn-group">
       {% if review %}
       {# 辩论：只对已有评审有意义，放在「AI 填入」左边 #}
@@ -316,14 +292,14 @@
       {% endif %}
       {% if answer %}
       <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
-            onsubmit="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">
+            onsubmit="return confirm('将调用 AI 生成评分、评价、标准回答和核心思路，覆盖当前内容，会产生模型费用。继续吗？')">
         {% if thinking_available %}
         {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
         <button class="btn toggle" type="button" data-review-think aria-pressed="false"
-                title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+                title="开启后这一次评审先深度思考再打分（更慢、更费 token）；思考过程默认折叠">思考模式</button>
         {% endif %}
         <button class="btn ai solid" type="submit" data-ai-review="{{ answer.id }}"
-                title="当前方案：{{ active_scheme_name }}">AI 填入</button>
+                title="生成评分、评价、标准回答和核心思路，覆盖当前内容">AI 填入</button>
       </form>
       {% endif %}
       <a class="draft-hint" data-draft-hint="question-{{ question.id }}-review"
@@ -375,25 +351,6 @@
               <span class="fold-meta">{{ v.comment|length }} 字 · 点击展开</span>
             </summary>
             <div class="md">{{ v.comment|md }}</div>
-          </details>
-          {% endif %}
-          {% if v.evidence %}
-          <details class="review-evidence">
-            <summary>评分依据（AI 逐点判定）</summary>
-            {% if v.score_reason %}<p class="muted kp-reason">{{ v.score_reason }}</p>{% endif %}
-            <ul class="kp-list">
-              {% for e in v.evidence %}
-              <li class="kp-item">
-                <div class="kp-head">
-                  {% if e.status %}<span class="badge {{ review_status_badges.get(e.status, '') }}">{{ review_status_labels.get(e.status, e.status) }}</span>{% endif %}
-                  {% if e.weight %}<span class="kp-weight">{{ '核心' if e.weight == 'core' else '次要' }}</span>{% endif %}
-                  <span class="kp-point"{% if e.criteria %} title="{{ e.criteria }}"{% endif %}>{{ e.point }}</span>
-                </div>
-                {% if e.quote %}<blockquote class="kp-quote">{{ e.quote }}</blockquote>{% endif %}
-                {% if e.reason %}<div class="kp-reason muted">{{ e.reason }}</div>{% endif %}
-              </li>
-              {% endfor %}
-            </ul>
           </details>
           {% endif %}
           {% if v.standard_answer %}
@@ -456,8 +413,8 @@
       btn.classList.toggle('on', thinkOn);
       btn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
       btn.title = thinkOn
-        ? '这一次评审会先深度思考再逐点判定（点击关闭）；思考过程在弹层里折叠展示'
-        : '开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠';
+        ? '这一次评审会先深度思考再打分（点击关闭）；思考过程在弹层里折叠展示'
+        : '开启后这一次评审先深度思考再打分（更慢、更费 token）；思考过程默认折叠';
     });
   }
   thinkBtns.forEach(function (btn) {
@@ -501,7 +458,6 @@
         '<summary><span class="think-label">思考中</span><span class="think-meta"></span></summary>' +
         '<div class="think-body"></div>' +
       '</details>' +
-      '<div class="stream-sec" data-sec="judgments" hidden><h4>逐点判定</h4><div class="stream-judgments"></div></div>' +
       '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
       // 评价 / 标准回答是长文本：和思考过程一样默认折叠，只留「名称 + 字数」一行，
       // 边生成边更新字数，不把弹层顶得老长
@@ -571,35 +527,12 @@
         if (thinkBox.open) thinkBody.scrollTop = thinkBody.scrollHeight;
         else panel.scrollTop = panel.scrollHeight;
       },
-      meta: function (data) {
-        var points = data.key_points || [];
-        var box = sec('judgments');
-        box.hidden = false;
-        box.querySelector('.stream-judgments').textContent =
-          '参考要点 ' + points.length + ' 条' +
-          (data.cached ? '（已缓存）' : '') + '，正在逐点判定…';
-        if (data.standard_answer) {
-          fill('answer', data.standard_answer);
-        }
-        // 核心思路是速记骨架，比标准回答先给出来，生成完就能开始记
-        if (data.core_idea) {
-          fill('core', data.core_idea);
-        }
-        panel.scrollTop = panel.scrollHeight;
-      },
       update: function (text) {
         raw = text;
         // 正文已经开始输出：思考段封口，标题回到「生成中」
         title.textContent = 'AI 评审生成中…';
         if (!thinkBox.hidden) thinkLabel.textContent = '思考过程';
-        var count = (raw.match(/"point_id"\s*:/g) || []).length;
-        if (count) {
-          var judgments = sec('judgments');
-          judgments.hidden = false;
-          judgments.querySelector('.stream-judgments').textContent =
-            '已判定 ' + count + ' 个要点…';
-        }
-        // 旧方案是单次调用，标准回答和分数都在同一条流里；point 方案不会命中。
+        // 单次调用：标准回答、核心思路、分数、评价都在同一条流里
         if (hasField(raw, 'core_idea')) {
           fill('core', fieldOf(raw, 'core_idea'));
         }
@@ -679,9 +612,6 @@
           if (ev === 'status') {
             if (first) { panel.live(); first = false; }
             panel.status(data.text);
-          } else if (ev === 'meta') {
-            if (first) { panel.live(); first = false; }
-            panel.meta(data);
           } else if (ev === 'reasoning') {
             if (first) { panel.live(); first = false; }
             panel.reason(data.t);

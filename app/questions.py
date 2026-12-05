@@ -296,14 +296,12 @@ def apply_answer_version(conn, question_id: int, version_id: int) -> str:
 # 与 reviews 完全解耦：评审随时可改（人工编辑 / AI 重新填入 / 辩论修订），
 # 版本只在用户点「持久化评审」时新增一条，之后既不会被任何写入流程碰到，
 # 也不会随评审一起变化；只能删除，或拿来覆盖当前评审。
-# 快照连 AI 逐点判定、算分依据、思考过程一起存，覆盖回来时评分和依据不会互相矛盾。
+# 快照连思考过程一起存，覆盖回来时和快照那一刻完全一致。
 
 # 快照要存的评审字段（不含 created_at：版本自己的 created_at 才是「什么时候存的」）
 REVIEW_FIELDS = (
-    "score", "comment", "standard_answer", "core_idea",
-    "key_points", "judgments", "score_reason", "expression",
-    "scheme", "reasoning", "reviewed_answer_updated_at",
-    "provider", "model",
+    "score", "comment", "standard_answer", "core_idea", "reasoning",
+    "reviewed_answer_updated_at", "provider", "model",
 )
 
 
@@ -358,7 +356,7 @@ def apply_review_version(conn, question_id: int, version_id: int) -> str:
     """用版本内容覆盖当前评审，返回 missing / same / applied。
 
     只写 reviews：版本本身原样保留，之后还能再覆盖回来。整份评审一起覆盖
-    （含评分依据与思考过程），不会出现「分数是旧的、依据是新的」这种矛盾；
+    （连思考过程），不会出现「分数是旧的、内容是新的」这种矛盾；
     题目当前没有评审时按版本新建一份。
     """
     row = conn.execute(

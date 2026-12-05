@@ -285,7 +285,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .ver-body { padding: 10px 12px; background: var(--surface); }
 /* 版本里的折叠块不在 .review 面板内，摘要按正文色显示，与评审面板保持一致 */
 .ver-body .fold > summary { color: var(--text); }
-.ver-body .review-evidence { margin-top: 12px; }
 .ver-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px dashed var(--border); }
 .ver-actions .muted { font-size: 12px; }
 .ver-actions .btn-group { gap: 8px; }
@@ -440,8 +439,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review-head .score { font-size: 15px; }
 .review h4:first-of-type { margin-top: 10px; }
 .review h4 { color: var(--ai); }
-.review-evidence { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border); }
-.review-evidence > summary { cursor: pointer; font-size: 14px; color: var(--muted); }
 
 /* 可折叠的长文本块（思考过程 / 评价 / 标准回答）：默认收起，
    摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感。
@@ -465,16 +462,12 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 /* 评审面板里摘要整体被 .review .fold > summary 提成正文色，
    字数这类元信息要单独退回灰，才分得清主标题和说明 */
 .fold-meta { font-size: 13px; color: var(--muted); }
+/* 展开提示跟着 details 的状态走：评审展示页默认展开的块显示「点击收起」 */
+.fold-hint::after { content: '点击展开'; }
+.fold[open] .fold-hint::after { content: '点击收起'; }
 .fold > .md, .fold > .think-body { margin-top: 8px; }
 /* 评审面板底色偏紫，摘要文字加深一档才看得出来 */
 .review .fold > summary { color: var(--text); }
-.kp-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.kp-item { padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
-.kp-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.kp-weight { font-size: 12px; color: var(--muted); }
-.kp-point { font-size: 13.5px; }
-.kp-quote { margin: 6px 0 0; padding: 5px 10px; border-left: 2px solid var(--border); background: var(--bg); border-radius: 0 6px 6px 0; color: var(--muted); font-size: 13px; }
-.kp-reason { margin: 6px 0 0; font-size: 13px; }
 .stale-note { margin: 0 0 12px; padding: 8px 12px; font-size: 13px; color: var(--mid); background: var(--mid-soft); border-radius: var(--radius); }
 .models-bar {
   display: flex;
@@ -1542,7 +1535,6 @@ details.aicap { padding: 0; }
 .stream-panel .fold.stream-sec { margin: 0; }
 .stream-panel .fold > .stream-text { margin-top: 8px; }
 .stream-score { font-weight: 600; color: var(--ai); }
-.stream-judgments { font-size: 13px; color: var(--muted); }
 .stream-text {
   margin: 0;
   font: inherit;

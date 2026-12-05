@@ -78,13 +78,13 @@ class ToolSettingsStoreTest(unittest.TestCase):
             # 保存工具/轮数只写这两列，不能把当前方案冲掉
             conn.execute(
                 "INSERT INTO ai_capability_settings (capability, active_scheme, updated_at) "
-                "VALUES ('reviewer', 'point', ?) "
-                "ON CONFLICT(capability) DO UPDATE SET active_scheme = 'point'", (db.now(),))
+                "VALUES ('reviewer', 'default', ?) "
+                "ON CONFLICT(capability) DO UPDATE SET active_scheme = 'default'", (db.now(),))
             save_agent_settings(conn, "reviewer", ["grep"], 3, knowledge_agent.MAX_STEPS)
             row = conn.execute(
                 "SELECT active_scheme FROM ai_capability_settings WHERE capability = 'reviewer'"
             ).fetchone()
-            self.assertEqual(row["active_scheme"], "point")
+            self.assertEqual(row["active_scheme"], "default")
 
 
 class StepClampTest(unittest.TestCase):

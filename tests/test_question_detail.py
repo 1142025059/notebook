@@ -135,5 +135,63 @@ class ReviewCoreIdeaTest(unittest.TestCase):
         self.assertEqual(row["core_idea"], "1. 只有一句")
 
 
+class ReviewFoldDefaultTest(unittest.TestCase):
+    """评审展示页：只有思考过程默认折叠，评价 / 标准回答 / 核心思路默认展开。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            module_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('网络', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            ts = db.now()
+            self.question_id = conn.execute(
+                "INSERT INTO questions (module_id, title, created_at, updated_at) "
+                "VALUES (?, 'TCP 拥塞控制怎么走？', ?, ?)",
+                (module_id, ts, ts),
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO reviews (question_id, score, comment, standard_answer, "
+                "core_idea, reasoning, created_at) "
+                "VALUES (?, 4, '评价正文', '标准回答正文', '核心思路正文', '先看题再打分', ?)",
+                (self.question_id, ts),
+            )
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def _details_tag_before(self, html: str, marker: str) -> str:
+        """取某个摘要标题之前最近的那个 <details 开标签。"""
+        return html[:html.index(marker)].rsplit("<details", 1)[1]
+
+    def test_only_reasoning_is_collapsed(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+
+        for label in ("评价", "标准回答", "核心思路"):
+            tag = self._details_tag_before(html, f"{label}</span>")
+            self.assertIn("open", tag, f"{label} 应默认展开")
+
+        think = self._details_tag_before(html, "思考过程</span>")
+        self.assertNotIn("open", think, "思考过程应保持折叠")
+
+    def test_fold_hint_follows_open_state(self):
+        html = self.client.get(f"/questions/{self.question_id}").text
+        # 提示文案由 CSS 按 [open] 切换，模板里只留一个空 span
+        self.assertIn('<span class="fold-hint"></span>', html)
+        self.assertNotIn("点击展开</span>", html)
+
+    def test_evidence_block_is_gone(self):
+        # 逐点判定已下线：页面上不该再有「评分依据」
+        html = self.client.get(f"/questions/{self.question_id}").text
+        self.assertNotIn("评分依据", html)
+
+
 if __name__ == "__main__":
     unittest.main()
