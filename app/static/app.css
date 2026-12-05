@@ -819,6 +819,28 @@ details.aicap { padding: 0; }
 .md h2 { font-size: 17px; }
 .md h3 { font-size: 15px; }
 
+/* 正文配图：按原始比例缩到「刚好能看清」的大小——不撑破容器、不铺满整栏、
+   也不占掉一整屏；width/height 留 auto，由 max-width / max-height 一起约束，
+   浏览器会保持宽高比，所以只是等比缩小，不会拉伸变形。
+   想看细节就点图片进全屏预览（见 static/gallery.js）。 */
+.md img,
+.md-preview-body img {
+  max-width: min(100%, 760px);
+  max-height: 380px;
+  width: auto;
+  height: auto;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  cursor: zoom-in;
+}
+/* 独占一行的图居中并上下留白；和文字混排的图保持行内，跟着基线走 */
+.md p > img:only-child,
+.md-preview-body p > img:only-child { display: block; margin: 14px auto; }
+.md img:hover,
+.md-preview-body img:hover { border-color: var(--muted); }
+
 /* KaTeX 公式（客户端渲染，见 static/math.js）：块级公式比正文宽时横向滚动，
    别把中文长段落撑出横向滚动条；行内公式跟随正文基线即可 */
 .md .katex-display,
@@ -1453,6 +1475,18 @@ details.aicap { padding: 0; }
 .chat-msg.md-bubble table { border-collapse: collapse; }
 .chat-msg.md-bubble th,
 .chat-msg.md-bubble td { border: 1px solid var(--border); padding: 5px 10px; }
+/* AI 回答里的图：气泡本身就窄，再小一号，别把对话顶出一屏 */
+.chat-msg.md-bubble img {
+  max-width: 100%;
+  max-height: 260px;
+  width: auto;
+  height: auto;
+  vertical-align: middle;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: zoom-in;
+}
+.chat-msg.md-bubble p > img:only-child { display: block; margin: 8px auto; }
 
 @media (max-width: 760px) {
   .shell { flex-direction: column; }

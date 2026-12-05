@@ -103,8 +103,22 @@
     currentTrigger = null;
   }
 
+  // 触发源：显式标了 data-lightbox 的元素（图库缩略图等），以及正文里的图片
+  // （知识总结 / 题目 / AI 回答 / 编辑器预览）。正文图用事件委托而不是逐个打标记，
+  // 流式输出的回答也能点开；包在链接里的图不拦截，仍然走链接。
+  function findTrigger(e) {
+    if (!e.target || !e.target.closest) return null;
+    var marked = e.target.closest('[data-lightbox]');
+    if (marked) return marked;
+    var img = e.target.closest('.md img, .md-bubble img, .md-preview-body img');
+    if (!img || !img.getAttribute('src')) return null;
+    if (img.closest('a')) return null;
+    if (img.closest('#image-lightbox')) return null;
+    return img;
+  }
+
   document.addEventListener('click', function (e) {
-    var trigger = e.target.closest ? e.target.closest('[data-lightbox]') : null;
+    var trigger = findTrigger(e);
     if (!trigger) return;
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();

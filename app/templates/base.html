@@ -31,6 +31,8 @@
   </main>
   {% block rail %}{% endblock %}
 </div>
+{# 图片全屏预览：全局只有一份，图库缩略图和正文配图共用（见 static/gallery.js） #}
+{% include "_image_lightbox.html" %}
 <script src="/static/marked.min.js?v={{ static_v('marked.min.js') }}" defer></script>
 <script src="/static/katex/katex.min.js?v={{ static_v('katex/katex.min.js') }}" defer></script>
 <script src="/static/katex/auto-render.min.js?v={{ static_v('katex/auto-render.min.js') }}" defer></script>
