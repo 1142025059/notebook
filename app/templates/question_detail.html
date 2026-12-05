@@ -6,6 +6,9 @@
 {# AI 填入评审的结果提示：失败原因 / 成功回执，由 POST 重定向查询参数带回 #}
 {% if ai_error %}<div class="flash err">{{ ai_error }}</div>{% endif %}
 {% if ai_done %}<div class="flash">AI 评审已填入并保存，可继续手动修改。</div>{% endif %}
+{# 回答版本操作的提示：持久化 / 覆盖 / 删除的结果 #}
+{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{% if note %}<div class="flash">{{ note }}</div>{% endif %}
 
 {# 面包屑与返回只走一条链：从题库进就 题库/分类/题目，从清单进就 题库/清单/题目 #}
 <div class="crumb-row">
@@ -74,6 +77,10 @@
     <div class="form-actions">
       <span class="muted save-state" data-save-status>{% if answer %}已保存 · 最新修改 {{ answer.updated_at[:16] }}{% else %}输入即自动保存，不调用 AI{% endif %}</span>
       <div class="btn-group">
+        {# 持久化：把当前内容存成一个只读版本，不影响正在编辑的回答；存完回编辑态继续写 #}
+        <button class="btn small" type="submit"
+                formaction="/questions/{{ question.id }}/answer/versions?stay=1"
+                title="把当前内容存成一个只读版本，之后继续修改回答不会影响它">持久化回答</button>
         <a class="btn small ghost" href="{{ detail_url }}">返回</a>
         <button class="btn primary" type="submit">完成</button>
       </div>
@@ -85,8 +92,56 @@
   </div>
   <div class="form-actions">
     <span class="muted">{% if answer %}最新修改 {{ answer.updated_at[:16] }}{% endif %}</span>
-    <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
+    <div class="btn-group">
+      {% if answer %}
+      {# 只有用户主动点才记录：一次点击 = 一个版本，之后编辑回答不影响它 #}
+      <form method="post" action="/questions/{{ question.id }}/answer/versions">
+        <input type="hidden" name="detail" value="{{ detail_url }}">
+        <button class="btn small" type="submit"
+                title="把当前回答存成一个只读版本，之后继续修改回答不会影响它">持久化回答</button>
+      </form>
+      {% endif %}
+      <a class="btn small" href="{{ edit_answer_url }}">{{ '编辑回答' if answer else '写回答' }}</a>
+    </div>
   </div>
+
+  {# 持久化版本：只读快照，可展开看原文、覆盖当前回答或删除；没有版本时整块不显示 #}
+  {% if versions %}
+  <div class="answer-versions">
+    <div class="ver-head">
+      <span>持久化版本</span>
+      <span class="muted">{{ versions|length }} 个 · 只读，可覆盖当前回答或删除</span>
+    </div>
+    <div class="ver-list">
+      {% for v in versions %}
+      <details class="ver-item">
+        <summary>
+          <span class="ver-no">v{{ v.no }}</span>
+          <span class="ver-time">{{ v.created_at[:16] }}</span>
+          <span class="ver-size muted">{{ v.content|length }} 字符</span>
+          <span class="ver-peek">{{ v.content|first_line }}</span>
+        </summary>
+        <div class="md ver-body">{{ v.content|md }}</div>
+        <div class="ver-actions">
+          <span class="muted">快照不会被修改</span>
+          <div class="btn-group">
+            <form method="post" action="/questions/{{ question.id }}/answer/versions/{{ v.id }}/apply"
+                  onsubmit="return confirm('用 v{{ v.no }} 覆盖当前回答？当前内容会被替换，这个版本本身保持不变。')">
+              <input type="hidden" name="detail" value="{{ detail_url }}">
+              <button class="btn small" type="submit">覆盖当前回答</button>
+            </form>
+            <form method="post" action="/questions/{{ question.id }}/answer/versions/{{ v.id }}/delete"
+                  onsubmit="return confirm('删除版本 v{{ v.no }}？删除后不能恢复，当前回答不受影响。')">
+              <input type="hidden" name="detail" value="{{ detail_url }}">
+              <button class="btn small danger" type="submit">删除</button>
+            </form>
+          </div>
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
   {% endif %}
 </section>
 

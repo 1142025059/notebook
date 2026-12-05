@@ -213,6 +213,85 @@ def save_answer(conn, question_id: int, content: str) -> str:
     return "saved"
 
 
+# ---------- 回答版本：用户主动持久化的只读快照 ----------
+# 与 answers 完全解耦：回答随时可改，版本只在用户点「持久化回答」时新增一条，
+# 之后既不会被编辑流程碰到，也不会随回答一起变化；只能删除，或拿来覆盖当前回答。
+
+def list_answer_versions(conn, question_id: int) -> list:
+    """这道题的持久化版本，最新的在前，并补上从 1 开始的版本号（v1 是最早的）。"""
+    rows = conn.execute(
+        "SELECT id, content, created_at FROM answer_versions "
+        "WHERE question_id = ? ORDER BY id DESC",
+        (question_id,),
+    ).fetchall()
+    total = len(rows)
+    return [dict(row, no=total - i) for i, row in enumerate(rows)]
+
+
+def create_answer_version(conn, question_id: int, content: str | None = None) -> str:
+    """把当前回答存成一个版本，返回 missing / empty / same / saved。
+
+    content 为 None 表示「按库里已保存的回答快照」（详情页点按钮）；
+    传字符串表示「按编辑器里的内容快照」（编辑页点按钮，先落库再存版本）。
+    编辑器里是空的就返回 empty，不拿库里的旧内容冒充当前回答；
+    与最新版本内容一致时不重复记录，连点两次不会堆出两个一样的版本。
+    """
+    if get_question(conn, question_id) is None:
+        return "missing"
+    if content is not None:
+        content = clean_empty_headings(content.strip())
+        if not content:
+            return "empty"
+        save_answer(conn, question_id, content)
+    answer = conn.execute(
+        "SELECT content FROM answers WHERE question_id = ?", (question_id,)
+    ).fetchone()
+    if answer is None or not (answer["content"] or "").strip():
+        return "empty"
+    content = answer["content"]
+    latest = conn.execute(
+        "SELECT content FROM answer_versions WHERE question_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (question_id,),
+    ).fetchone()
+    if latest is not None and latest["content"] == content:
+        return "same"
+    conn.execute(
+        "INSERT INTO answer_versions (question_id, content, created_at) VALUES (?, ?, ?)",
+        (question_id, content, now()),
+    )
+    return "saved"
+
+
+def delete_answer_version(conn, question_id: int, version_id: int) -> bool:
+    """删掉一个版本；当前回答不受影响。版本不属于这道题时不删，返回 False。"""
+    cur = conn.execute(
+        "DELETE FROM answer_versions WHERE id = ? AND question_id = ?",
+        (version_id, question_id),
+    )
+    return bool(cur.rowcount)
+
+
+def apply_answer_version(conn, question_id: int, version_id: int) -> str:
+    """用版本内容覆盖当前回答，返回 missing / same / applied。
+
+    只覆盖 answers.content：版本本身原样保留，之后还能再覆盖回来。
+    """
+    row = conn.execute(
+        "SELECT content FROM answer_versions WHERE id = ? AND question_id = ?",
+        (version_id, question_id),
+    ).fetchone()
+    if row is None:
+        return "missing"
+    current = conn.execute(
+        "SELECT content FROM answers WHERE question_id = ?", (question_id,)
+    ).fetchone()
+    if current is not None and current["content"] == row["content"]:
+        return "same"
+    result = save_answer(conn, question_id, row["content"])
+    return "applied" if result == "saved" else result
+
+
 def search_questions(conn, q: str = "", category_id: int = 0,
                      status: str = "", limit: int = 50, offset: int = 0) -> list:
     """按题干/分类/状态检索题目，供 API 和 MCP 使用。"""

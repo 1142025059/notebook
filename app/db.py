@@ -121,6 +121,17 @@ CREATE TABLE IF NOT EXISTS answers (
     updated_at  TEXT NOT NULL
 );
 
+-- 回答版本：用户主动点「持久化回答」时把当时的内容整段存下来的只读快照。
+-- 一题可以有多条，与 answers 完全解耦：之后继续编辑回答不影响已存的版本，
+-- 版本本身也不可修改，只能删除或用它覆盖当前回答（覆盖后版本原样保留）。
+CREATE TABLE IF NOT EXISTS answer_versions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    content     TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_answer_versions_question ON answer_versions(question_id, id DESC);
+
 -- 一题至多一份评审（AI 填入或人工填写，均可再编辑），不依赖回答存在，可以先填标准回答。
 -- reviewed_answer_updated_at 记录评审针对的回答版本（answers.updated_at）：
 -- 与回答 updated_at 不一致说明回答在评审后有修改，评审可能过时；为空表示评审未针对任何回答。

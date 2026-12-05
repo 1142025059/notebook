@@ -206,6 +206,27 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 /* 自动保存状态行：失败时标红，正常时沿用 .muted */
 .save-state.err { color: var(--bad); }
 
+/* ---------- 回答版本：用户主动持久化的只读快照 ---------- */
+.answer-versions { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.ver-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; font-weight: 500; }
+.ver-head .muted { font-size: 12px; font-weight: 400; }
+.ver-list { display: flex; flex-direction: column; gap: 8px; }
+.ver-item { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+.ver-item > summary { display: flex; align-items: center; gap: 10px; padding: 7px 10px; font-size: 13px; cursor: pointer; list-style: none; }
+.ver-item > summary::-webkit-details-marker { display: none; }
+.ver-item > summary::before { content: '▸'; font-size: 10px; color: var(--muted); }
+.ver-item[open] > summary::before { content: '▾'; }
+.ver-item[open] > summary { border-bottom: 1px solid var(--border); }
+.ver-no { flex: none; font-weight: 600; color: var(--primary); }
+.ver-time { flex: none; color: var(--muted); }
+.ver-size { flex: none; font-size: 12px; }
+.ver-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.ver-body { padding: 10px 12px; background: var(--surface); }
+.ver-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 8px 12px; border-top: 1px dashed var(--border); }
+.ver-actions .muted { font-size: 12px; }
+.ver-actions .btn-group { gap: 8px; }
+.ver-actions form { display: contents; }
+
 /* ---------- Markdown 分屏编辑器（参考 notebox：左原生 textarea，右服务端同款渲染） ---------- */
 .md-split {
   display: flex;

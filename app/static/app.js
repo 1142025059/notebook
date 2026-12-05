@@ -465,9 +465,29 @@
       })();
     }
 
+    // 提交前先把最后一段内容落库，再按「点下去的那个按钮」提交：
+    // 按钮可以带自己的 formaction（如「持久化回答」），不能一律 form.submit()
+    // 打到表单默认地址，否则点了会变成保存而不是记版本。
+    var bypass = false;
     form.addEventListener('submit', function (e) {
+      if (bypass) return;                  // 第二次进来是脚本自己触发的，正常提交
       e.preventDefault();
-      flushThen(function () { form.submit(); });
+      var submitter = e.submitter || null;
+      flushThen(function () {
+        if (!submitter) { form.submit(); return; }
+        if (form.requestSubmit) {
+          bypass = true;
+          form.requestSubmit(submitter);
+          bypass = false;
+          return;
+        }
+        // 老浏览器没有 requestSubmit：临时换成按钮的 formaction 再提交
+        var action = submitter.getAttribute('formaction');
+        var original = form.getAttribute('action');
+        if (action) form.setAttribute('action', action);
+        form.submit();
+        if (action) form.setAttribute('action', original || '');
+      });
     }, true);
 
     form.addEventListener('click', function (e) {

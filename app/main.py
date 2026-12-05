@@ -78,9 +78,11 @@ from .knowledge import (
     fetch_url,
     source_dir,
 )
-from .questions import (bulk_create_questions, clear_answer, clear_views,
+from .questions import (apply_answer_version, bulk_create_questions, clear_answer,
+                        clear_views, create_answer_version, delete_answer_version,
                         ensure_question_set, get_category, get_question,
-                        list_recent_views, load_categories, record_view, save_answer)
+                        list_answer_versions, list_recent_views, load_categories,
+                        record_view, save_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1660,6 +1662,8 @@ def question_detail(request: Request, question_id: int):
                 "SELECT id, name FROM question_sets WHERE id = ?", (question["set_id"],)
             ).fetchone()
         answer = conn.execute("SELECT * FROM answers WHERE question_id = ?", (question_id,)).fetchone()
+        # 持久化版本：与回答解耦的只读快照，最新在前
+        versions = list_answer_versions(conn, question_id)
         review = conn.execute("SELECT * FROM reviews WHERE question_id = ?", (question_id,)).fetchone()
         debates = [dict(row) for row in conn.execute(
             "SELECT id, role, content, verdict, changed, model, created_at "
@@ -1690,6 +1694,9 @@ def question_detail(request: Request, question_id: int):
                 edit_answer_url=f"{detail_url}{sep}edit=answer",
                 edit_review_url=f"{detail_url}{sep}edit=review",
                 answer=answer, review=review,
+                versions=versions,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""),
                 review_evidence=_review_evidence(review),
                 review_status_labels=REVIEW_STATUS_LABELS,
                 review_status_badges=REVIEW_STATUS_BADGES,
@@ -1748,6 +1755,75 @@ def answer_autosave(question_id: int, body: AnswerAutosaveIn):
         if result == "empty":
             clear_answer(conn, question_id)
     return {"ok": True, "saved_at": now()}
+
+
+# ---------- 回答版本：用户主动持久化，只读快照 ----------
+# 回答是「随时可改的一份」，版本是「用户主动留下的若干份」：只有点「持久化回答」
+# 才新增，之后编辑回答不影响它，它本身也不能被编辑，只能删除或拿来覆盖当前回答。
+
+def _version_back(detail: str, question_id: int, stay: int = 0, **params) -> str:
+    """版本操作后跳回原页面；params 作为查询参数带回，供页面顶部显示结果提示。
+
+    stay=1 表示从编辑页点的按钮，回到编辑态继续写，而不是跳回展示态。
+    """
+    url = safe_back(detail, f"/questions/{question_id}")
+    if stay:
+        params["edit"] = "answer"
+    if params:
+        url += ("&" if "?" in url else "?") + urlencode(params)
+    return url
+
+
+@app.post("/questions/{question_id}/answer/versions")
+def answer_version_create(question_id: int, content: str | None = Form(None),
+                          detail: str = Form(""), stay: int = 0):
+    """把当前回答存成一个版本；编辑页提交时带上正在编辑的内容，先落库再快照。"""
+    with db() as conn:
+        result = create_answer_version(conn, question_id, content)
+        total = len(list_answer_versions(conn, question_id))
+    if result == "missing":
+        return redirect("/")
+    if result == "empty":
+        return redirect(_version_back(
+            detail, question_id, stay, error="还没有回答内容，先写点东西再持久化。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, note="当前回答与最新版本一致，没有重复记录。"))
+    return redirect(_version_back(
+        detail, question_id, stay,
+        note=f"已持久化为 v{total}，之后修改回答不会影响这个版本。"))
+
+
+@app.post("/questions/{question_id}/answer/versions/{version_id}/apply")
+def answer_version_apply(question_id: int, version_id: int, detail: str = Form(""),
+                         stay: int = 0):
+    """用版本内容覆盖当前回答；版本本身原样保留，之后还能再覆盖回来。"""
+    with db() as conn:
+        result = apply_answer_version(conn, question_id, version_id)
+    if result == "missing":
+        return redirect(_version_back(
+            detail, question_id, stay, error="这个版本不存在或已被删除。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, note="当前回答已经是这个版本的内容，没有改动。"))
+    if result == "empty":
+        return redirect(_version_back(
+            detail, question_id, stay, error="这个版本没有内容，无法覆盖当前回答。"))
+    return redirect(_version_back(
+        detail, question_id, stay, note="已用该版本覆盖当前回答，版本本身保持不变。"))
+
+
+@app.post("/questions/{question_id}/answer/versions/{version_id}/delete")
+def answer_version_delete(question_id: int, version_id: int, detail: str = Form(""),
+                          stay: int = 0):
+    """删掉一个版本；当前回答不受影响。"""
+    with db() as conn:
+        deleted = delete_answer_version(conn, question_id, version_id)
+    if not deleted:
+        return redirect(_version_back(
+            detail, question_id, stay, error="这个版本不存在或已被删除。"))
+    return redirect(_version_back(
+        detail, question_id, stay, note="已删除该版本，当前回答不受影响。"))
 
 
 # ---------- 评审：AI 只负责填入，人工可随时修改 ----------
