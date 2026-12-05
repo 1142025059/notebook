@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}AI 一键导入 · Notebook{% endblock %}
 {% block content %}
@@ -16,7 +17,8 @@
   <a class="btn" href="/">返回</a>
 </div>
 
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('err', error)]) }}
 
 <form class="ai-form" method="post" action="/questions/ai-import" enctype="multipart/form-data">
   <section class="panel">

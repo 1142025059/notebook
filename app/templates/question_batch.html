@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}新建题目 · Notebook{% endblock %}
 {% block content %}
@@ -13,8 +14,8 @@
   <a class="btn ghost" href="{{ '/categories/%d' % fixed_category.id if fixed_category else '/' }}">返回</a>
 </div>
 
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
-{% if ai_warning %}<div class="flash err">{{ ai_warning }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('err', error), ('err', ai_warning)]) }}
 
 {% if ai_count %}
 <div class="ai-note">AI 已解析出 {{ ai_count }} 道题目（已按现有分类归属），请人工检查分类与题干、删掉不想要的行，再批量创建。</div>

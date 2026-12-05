@@ -3,12 +3,10 @@
 
 {% block title %}{{ question.title|first_line }} · Notebook{% endblock %}
 {% block content %}
-{# AI 填入评审的结果提示：失败原因 / 成功回执，由 POST 重定向查询参数带回 #}
-{% if ai_error %}<div class="flash err">{{ ai_error }}</div>{% endif %}
-{% if ai_done %}<div class="flash">AI 评审已填入并保存，可继续手动修改。</div>{% endif %}
-{# 回答版本操作的提示：持久化 / 覆盖 / 删除的结果 #}
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
-{% if note %}<div class="flash">{{ note }}</div>{% endif %}
+{# 操作回执（AI 填入评审 / 回答与评审版本的持久化、覆盖、删除）统一走右下角浮动栏：
+   fixed 定位不占文档流，页面内容和滚动位置都不动，只在角落提示几秒 #}
+{% set ai_done_note = 'AI 评审已填入并保存，可继续手动修改。' if ai_done else '' %}
+{{ ui.toasts([('err', ai_error), ('ok', ai_done_note), ('err', error), ('ok', note)]) }}
 
 {# 面包屑与返回只走一条链：从题库进就 题库/分类/题目，从清单进就 题库/清单/题目 #}
 <div class="crumb-row">

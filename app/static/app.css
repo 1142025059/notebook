@@ -78,8 +78,44 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .sort-picker select { padding: 4px 8px; font-size: 13px; }
 .sort-hint { margin: 10px 0 0; font-size: 12px; }
 
+/* 常驻/上下文相关的说明条：跟着内容排版走（解析失败、上下文截断这类不是「操作回执」） */
 .flash { padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--good-soft); color: var(--good); }
 .flash.err { background: var(--bad-soft); color: var(--bad); }
+
+/* 操作回执：右下角浮动的提示栏。fixed 不进文档流——点完按钮，正文内容和
+   滚动位置都不动，只在角落里多出一条提示，几秒后自己消失 */
+.toast-host {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(420px, calc(100vw - 48px));
+  pointer-events: none;      /* 空白区域不挡下面内容的点击 */
+}
+.toast {
+  pointer-events: auto;
+  max-width: 100%;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--good);
+  background: var(--good-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 24px rgba(20, 28, 45, .14);
+  cursor: pointer;
+  animation: toast-in .18s ease-out;
+}
+.toast-err { color: var(--bad); background: var(--bad-soft); }
+.toast-out { opacity: 0; transform: translateY(4px); transition: opacity .16s ease, transform .16s ease; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
 
 .cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 14px; }
 .cat-card {

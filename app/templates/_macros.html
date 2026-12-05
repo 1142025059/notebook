@@ -1,3 +1,19 @@
+{# 操作回执：浮动在右下角的提示栏，不占文档流。
+   用法：ui.toasts([('ok', note), ('err', error)])，每项是 (kind, text)，
+   text 为空的那项自动跳过，所以可以直接把可能不存在的变量传进来。
+   （Jinja 的宏不支持 *args，所以统一传一个列表） #}
+{% macro toasts(msgs) -%}
+{% set ns = namespace(any=false) -%}
+{% for kind, text in msgs %}{% if text %}{% set ns.any = true %}{% endif %}{% endfor -%}
+{% if ns.any %}
+<div class="toast-host">
+  {% for kind, text in msgs %}{% if text %}
+  <div class="toast toast-{{ kind }}" data-toast role="{{ 'alert' if kind == 'err' else 'status' }}">{{ text }}</div>
+  {% endif %}{% endfor %}
+</div>
+{% endif -%}
+{%- endmacro %}
+
 {% macro badge(status, labels) -%}
 <span class="badge badge-{{ status }}">{{ labels[status] }}</span>
 {%- endmacro %}

@@ -970,3 +970,78 @@ window.nbFolderPicker = function (openBtn, inputEl) {
     });
   });
 })();
+
+// ---------- 操作回执：右下角浮动提示 + 操作后保持原位 ----------
+// 回执不再插在内容顶部（那样会把正文顶开一段，滚动位置也被顶回页面顶部），
+// 改成 fixed 浮动栏（见 app.css 的 .toast-host）；这里再把操作前的滚动位置还回去，
+// 这样「点一下 → 看到回执」整个过程视觉上是原地完成的。
+(function () {
+  var KEY = 'nb:scroll';
+
+  function snapshot(kind) {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify({
+        p: location.pathname,
+        y: Math.round(window.scrollY || 0),
+        t: Date.now(),
+        kind: kind
+      }));
+    } catch (e) { /* 隐私模式下 sessionStorage 不可用，退化成原来的行为 */ }
+  }
+
+  // 站内操作基本都是 POST → 303 回原页，浏览器会从顶部重新开始，先记下当前位置
+  document.addEventListener('submit', function () { snapshot('submit'); }, true);
+
+  // 少数流程是 JS 跳转（例如 AI 评审跑完 location.href = redirect），离开前再记一次；
+  // 已经由 submit 记过的（kind=submit）不要覆盖，那份语义更明确
+  function snapshotOnLeave() {
+    try {
+      var prev = JSON.parse(sessionStorage.getItem(KEY) || 'null');
+      if (prev && prev.p === location.pathname && prev.kind === 'submit'
+          && Date.now() - (prev.t || 0) < 5000) return;
+    } catch (e) { /* 读不到就照常记 */ }
+    snapshot('leave');
+  }
+  window.addEventListener('beforeunload', snapshotOnLeave);
+  window.addEventListener('pagehide', snapshotOnLeave);
+
+  var toasts = document.querySelectorAll('.toast[data-toast]');
+
+  // 还原位置：只对「同一个路径 + 刚发生的操作/带回了回执」生效，普通跳转不受影响
+  var saved = null;
+  try {
+    var raw = sessionStorage.getItem(KEY);
+    sessionStorage.removeItem(KEY);
+    saved = raw ? JSON.parse(raw) : null;
+  } catch (e) { saved = null; }
+  if (saved && saved.p === location.pathname && Date.now() - (saved.t || 0) < 60000
+      && (saved.kind === 'submit' || toasts.length) && saved.y > 0) {
+    var target = saved.y;
+    var restore = function () { window.scrollTo(0, target); };
+    // 首帧先落位，再在布局长出来（图片 / 公式渲染完）之后补两次，避免停在半路
+    restore();
+    requestAnimationFrame(restore);
+    window.addEventListener('load', function () { restore(); setTimeout(restore, 100); });
+  }
+
+  // 回执不打断操作：几秒后自动淡出，鼠标悬停时不收走，点一下也能立刻关掉
+  toasts.forEach(function (el) {
+    var isErr = el.classList.contains('toast-err');
+    var life = (isErr ? 6000 : 3200) + Math.min(2600, (el.textContent || '').length * 40);
+    var timer = null;
+    var leaving = false;
+
+    function dismiss() {
+      if (leaving) return;
+      leaving = true;
+      el.classList.add('toast-out');
+      setTimeout(function () { el.remove(); }, 200);
+    }
+    function start() { timer = setTimeout(dismiss, life); }
+
+    el.addEventListener('click', function () { clearTimeout(timer); dismiss(); });
+    el.addEventListener('mouseenter', function () { clearTimeout(timer); });
+    el.addEventListener('mouseleave', function () { clearTimeout(timer); start(); });
+    start();
+  });
+})();

@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% macro cfg_row(c, providers, cap) -%}
 <div class="cfg-row">
@@ -58,8 +59,8 @@
   <a class="btn" href="/ai-config">返回</a>
 </div>
 
-{% if saved_note %}<div class="flash">{{ saved_note }}</div>{% endif %}
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('ok', saved_note), ('err', error)]) }}
 
 {# 评审方案：同一能力可有多套方案，API 配置和提示词互相独立 #}
 {% if schemes|length > 1 %}

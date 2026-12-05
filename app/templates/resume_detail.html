@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ current.name }} · 简历问答{% endblock %}
 {% block content %}
@@ -36,7 +37,8 @@
   </div>
 </div>
 
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('err', error)]) }}
 {% if current.status == 'failed' %}
 <div class="flash err">简历解析失败：{{ current.error }}。点击右上角「重新解析」重试；原始文件已保留。</div>
 {% endif %}

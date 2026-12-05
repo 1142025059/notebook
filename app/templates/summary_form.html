@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ '编辑' if summary else '新建' }}知识总结 · Notebook{% endblock %}
 {% block content %}
@@ -10,7 +11,8 @@
   <a class="btn ghost" href="{{ back }}">返回</a>
 </div>
 
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('err', error)]) }}
 
 {% if categories %}
 {% if summary %}{% set form_action = '/summaries/' ~ summary.id ~ '/update' %}{% else %}{% set form_action = '/summaries' %}{% endif %}

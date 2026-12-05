@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}审批 · Notebook{% endblock %}
 {% block content %}
@@ -42,8 +43,8 @@
   </div>
 </div>
 
-{% if note %}<div class="flash">{{ note }}</div>{% endif %}
-{% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('ok', note), ('err', error)]) }}
 
 <div class="card">
   <div class="summary-meta">
