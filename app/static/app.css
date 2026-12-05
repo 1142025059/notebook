@@ -400,22 +400,6 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .review-evidence { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--border); }
 .review-evidence > summary { cursor: pointer; font-size: 13px; color: var(--muted); }
 
-/* 核心思路：标准回答的速记骨架。短、常看，所以不折叠，直接摆在评分下面 */
-.core-idea {
-  margin: 0 0 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--ai);
-  border-radius: 8px;
-  background: var(--surface);
-}
-.core-idea-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
-.core-idea-label { font-size: 13px; font-weight: 600; color: var(--ai); }
-.core-idea-hint { font-size: 12px; color: var(--muted); }
-.core-idea .md { font-size: 13.5px; line-height: 1.7; }
-.core-idea .md > :first-child { margin-top: 0; }
-.core-idea .md > :last-child { margin-bottom: 0; }
-.core-idea .md ol, .core-idea .md ul { margin: 0; padding-left: 20px; }
-
 /* 可折叠的长文本块（思考过程 / 评价 / 标准回答）：默认收起，
    摘要一行放「名称 + 字数」，和「评分依据」「辩论记录」同一套观感 */
 .fold { margin-top: 12px; }

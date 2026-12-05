@@ -77,7 +77,7 @@ class QuestionDeleteTest(unittest.TestCase):
 
 
 class ReviewCoreIdeaTest(unittest.TestCase):
-    """核心思路：详情页直接展示（不折叠），也能人工改。"""
+    """核心思路：和评价 / 标准回答同一套折叠块，挂在标准回答之后，也能人工改。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -112,6 +112,10 @@ class ReviewCoreIdeaTest(unittest.TestCase):
         html = self.client.get(f"/questions/{self.question_id}").text
         self.assertIn("核心思路", html)
         self.assertIn("cwnd 指数增长", html)
+        # 和评价 / 标准回答同一套折叠块，且排在标准回答之后
+        self.assertLess(html.index("标准回答</span>"), html.index("核心思路</span>"))
+        label = html.index('核心思路</span>')
+        self.assertIn('class="fold"', html[label - 200:label])
 
     def test_core_idea_can_be_edited_manually(self):
         res = self.client.post(
