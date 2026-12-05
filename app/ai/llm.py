@@ -28,21 +28,40 @@ class AIError(Exception):
     """AI 调用失败的基类（配置缺失、请求失败、返回不符合约定）。"""
 
 
-# 扩展参数：部分 OpenAI 兼容接口不认这些字段，会直接 400。
-_EXTRA_PARAM_NAMES = ("enable_thinking", "stream_options", "include_usage",
-                      "response_format")
+# 关闭思考要一起带三家的写法：
+#   enable_thinking=false —— DashScope / qwen 兼容模式
+#   thinking.type=disabled —— DeepSeek 官方、Anthropic 风格
+#   reasoning_effort=none —— OpenAI 风格
+# 这三家对不认识的字段都是静默忽略（实测返回 200），所以一次带全，不用按渠道猜；
+# DeepSeek 官方就不认 enable_thinking：只带它等于没关，模型照样思考、照样计费。
+_THINKING_OFF: dict = {
+    "enable_thinking": False,
+    "thinking": {"type": "disabled"},
+    "reasoning_effort": "none",
+}
 
-# 非流式请求的扩展参数候选：优先关掉深度思考，服务端不认就退回裸请求。
+# 非流式请求的扩展参数候选：先关掉深度思考，服务端不认就逐个摘掉字段重试。
 # qwen3 系模型默认开思考，一次拆题能烧掉上万 reasoning token，时间几乎
 # 全花在思考上；关掉后同样的输出只要几秒。
-_NONSTREAM_EXTRAS: list[dict] = [{"enable_thinking": False}, {}]
+# 后面几条只为「严格校验字段名、真会 400」的网关准备：被点名的字段摘掉后，
+# 还剩哪个就带哪个，别因为一个字段把「关思考」整个丢掉。
+_NONSTREAM_EXTRAS: list[dict] = [
+    dict(_THINKING_OFF),
+    {"thinking": {"type": "disabled"}},
+    {"enable_thinking": False},
+    {"reasoning_effort": "none"},
+    {},
+]
 
-# 流式请求的扩展参数候选：先关思考 + 要 token 用量，再逐项退。
+# 流式请求的扩展参数候选：关思考 + 要 token 用量，再逐项退。
 # DashScope 兼容渠道对 qwen3 系模型流式默认开思考（思考段走 reasoning_content），
 # 拖慢首字延迟且白耗 token；stream_options.include_usage 让最后一个 chunk 带上用量。
 _STREAM_EXTRAS: list[dict] = [
+    {**_THINKING_OFF, "stream_options": {"include_usage": True}},
+    dict(_THINKING_OFF),
+    {"thinking": {"type": "disabled"}, "stream_options": {"include_usage": True}},
     {"enable_thinking": False, "stream_options": {"include_usage": True}},
-    {"enable_thinking": False},
+    {"reasoning_effort": "none", "stream_options": {"include_usage": True}},
     {"stream_options": {"include_usage": True}},
     {},
 ]
@@ -350,6 +369,27 @@ def _param_rejected(msg: str, name: str) -> bool:
     return "400" in msg and name in msg
 
 
+def _rejected_params(msg: str) -> set[str]:
+    """错误信息里点名的扩展参数。
+
+    enable_thinking 这个串里也含 thinking，先按更长的名字判一次：被拒的是
+    enable_thinking 就只记它，别顺手把 thinking 字段也当成不认——否则一条
+    配置上会因为一个字段把另一家的关思考写法一起丢掉。
+    """
+    hit: set[str] = set()
+    if _param_rejected(msg, "enable_thinking"):
+        hit.add("enable_thinking")
+    elif _param_rejected(msg, "thinking"):
+        hit.add("thinking")
+    if _param_rejected(msg, "stream_options") or _param_rejected(msg, "include_usage"):
+        hit.add("stream_options")
+    if _param_rejected(msg, "reasoning_effort"):
+        hit.add("reasoning_effort")
+    if _param_rejected(msg, "response_format") or _param_rejected(msg, "json_schema"):
+        hit.add("response_format")
+    return hit
+
+
 def _request_with_extras(base: str, key: str, path: str, body: dict,
                          extras: list[dict], timeout: int,
                          rejected: set[str] | None = None) -> dict:
@@ -371,10 +411,7 @@ def _request_with_extras(base: str, key: str, path: str, body: dict,
             return _request(base, key, path, payload, timeout)
         except AIError as exc:
             msg = str(exc)
-            hit = {n for n in _EXTRA_PARAM_NAMES if _param_rejected(msg, n)}
-            # 有的服务端点名的不是参数名，而是它支持的 schema 模式名
-            if _param_rejected(msg, "json_schema"):
-                hit.add("response_format")
+            hit = _rejected_params(msg)
             if not hit:
                 raise
             rejected.update(hit)
@@ -632,15 +669,11 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                         out_limit["value"] = 0
                         last_err = exc
                         continue
-                    if _param_rejected(msg, "response_format") or _param_rejected(msg, "json_schema"):
-                        bad_params.add("response_format")
+                    hit = _rejected_params(msg)
+                    if "response_format" in hit:
                         _mark_structured_unsupported(base, model)
-                        next_candidate = True
-                    elif "enable_thinking" in msg:
-                        bad_params.add("enable_thinking")
-                        next_candidate = True
-                    elif "stream_options" in msg or "include_usage" in msg:
-                        bad_params.add("stream_options")
+                    if hit:
+                        bad_params.update(hit)
                         next_candidate = True
                     last_err = exc
                     break
@@ -756,12 +789,9 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
                 break
             except AIError as exc:
                 msg = str(exc)
-                if "enable_thinking" in msg:
-                    bad_params.add("enable_thinking")
-                    last_err = exc
-                    continue
-                if "stream_options" in msg or "include_usage" in msg:
-                    bad_params.add("stream_options")
+                hit = _rejected_params(msg)
+                if hit:
+                    bad_params.update(hit)
                     last_err = exc
                     continue
                 if "tool_choice" in msg or "tools" in msg or "function" in msg:

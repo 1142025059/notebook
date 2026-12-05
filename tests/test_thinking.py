@@ -110,6 +110,60 @@ class ThinkingStreamTest(unittest.TestCase):
         self.assertEqual(result["content"], "回答")
 
 
+class ThinkingOffFieldsTest(unittest.TestCase):
+    """关思考必须三家的写法一起带：DeepSeek 官方不认 enable_thinking。"""
+
+    def test_nonstream_payload_carries_three_fields(self):
+        captured = []
+
+        def fake_request(base, key, path, payload, timeout):
+            captured.append(json.loads(payload.decode("utf-8")))
+            return {"choices": [{"message": {"content": "好"}}]}
+
+        with patch.object(llm, "_request", fake_request):
+            llm.chat_messages([{"role": "user", "content": "hi"}],
+                              [("http://fake", "key", "model-x")])
+
+        body = captured[0]
+        self.assertIs(body.get("enable_thinking"), False)
+        self.assertEqual(body.get("thinking"), {"type": "disabled"})
+        self.assertEqual(body.get("reasoning_effort"), "none")
+
+    def test_stream_payload_carries_three_fields(self):
+        captured = []
+
+        def fake_connect(base, key, headers, payload, timeout):
+            captured.append(json.loads(payload.decode("utf-8")))
+            return FakeResponse(sse({"choices": [{"delta": {"content": "好"}}]}))
+
+        with patch.object(llm, "_connect_stream", fake_connect):
+            list(llm.chat_messages_stream([{"role": "user", "content": "hi"}],
+                                          [("http://fake", "key", "model-x")]))
+
+        body = captured[0]
+        self.assertIs(body.get("enable_thinking"), False)
+        self.assertEqual(body.get("thinking"), {"type": "disabled"})
+        self.assertEqual(body.get("reasoning_effort"), "none")
+
+    def test_rejected_enable_thinking_keeps_other_fields(self):
+        """严格网关点名拒绝 enable_thinking 时，thinking 字段不能跟着被丢掉。"""
+        sent = []
+
+        def fake_request(base, key, path, payload, timeout):
+            body = json.loads(payload.decode("utf-8"))
+            sent.append(body)
+            if "enable_thinking" in body:
+                raise llm.AIError("HTTP Error 400: Unsupported parameter: 'enable_thinking'")
+            return {"choices": [{"message": {"content": "好"}}]}
+
+        with patch.object(llm, "_request", fake_request):
+            llm.chat_messages([{"role": "user", "content": "hi"}],
+                              [("http://fake", "key", "model-x")])
+
+        self.assertNotIn("enable_thinking", sent[-1])
+        self.assertEqual(sent[-1].get("thinking"), {"type": "disabled"})
+
+
 def fake_turn(reasoning: str, say: str):
     """stream_turn 的替身：先吐思考，再吐正文，返回完整结果。"""
     def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
@@ -297,6 +351,16 @@ class ReviewThinkingTest(unittest.TestCase):
         # 「我的回答」不折叠：正文直接摊开，方便和评审对照
         self.assertNotIn("answer-fold", page)
         self.assertIn('<div class="md answer-view">', page)
+
+    def test_stream_panel_folds_comment_and_answer(self):
+        """流式弹层里的评价 / 标准回答和思考过程一样默认折叠，摘要带字数。"""
+        page = self.client.get(f"/questions/{self.question_id}").text
+        for name in ("comment", "answer"):
+            self.assertIn(
+                f'<details class="fold stream-sec" data-sec="{name}" hidden>', page)
+            # 折叠段不能默认展开
+            self.assertNotIn(f'data-sec="{name}" open', page)
+        self.assertIn('<span class="fold-meta"></span>', page)
 
     def test_legacy_stream_keeps_reasoning(self):
         """单次调用方案（先生成答案再打分）同样不能把思考段丢掉。"""
