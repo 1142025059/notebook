@@ -77,6 +77,22 @@ PAGE_STATE_IMAGES = """
 </script></body></html>
 """
 
+# 真实牛客详情页形态：当前帖子（contentData）没有图，唯一带图的 imgMoment
+# 挂在 similarRecommend 的「顺丰科技一面」上——曾经被当成正文图转录进来，
+# 拆出一堆跟本帖无关的题目。
+PAGE_STATE_RECOMMEND_ONLY = """
+<html><head><title>货拉拉Agent开发日常实习一面（45min）_牛客网</title></head><body>
+<div class="feed-content-text">1. 自我介绍 2. 实习拷打 3. Redis为什么快</div>
+<script>window.__INITIAL_STATE__ = {"prefetchData":{"2":{"contentId":"b8333a9d",
+  "ssrCommonData":{"contentData":{"uuid":"b8333a9d331c47758798bd18d76873e6",
+    "title":"货拉拉Agent开发日常实习一面（45min）","imgMoment":null},
+   "similarRecommend":[
+     {"momentData":{"uuid":"463a64c7","title":"顺丰科技27届AI开发工程师 一面面经","imgMoment":null}},
+     {"momentData":{"uuid":"7f4c4c9f","title":"顺丰科技一面",
+       "imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/other.png"}]}}]}}}};
+</script></body></html>
+"""
+
 
 class ExtractContentTest(unittest.TestCase):
     def test_known_container_skips_nav_and_comments(self):
@@ -149,6 +165,43 @@ class ImagePostTest(unittest.TestCase):
             "https://uploadfiles.nowcoder.com/images/a.png",
             "https://uploadfiles.nowcoder.com/images/b.png",
         ])
+
+    def test_state_images_ignore_recommend_subtree(self):
+        """推荐帖的图不是正文图：唯一带图的帖子在 similarRecommend 里时一张都不取。"""
+        page = importer_url.extract_page(PAGE_STATE_RECOMMEND_ONLY)
+        self.assertEqual(page["images"], [])
+        self.assertIn("Redis为什么快", page["text"])
+
+    def test_state_images_match_url_detail_id(self):
+        """链接里的帖子 ID 命中时直接采用，不受标题写法影响。"""
+        html = """
+        <html><head><title>标题写法对不上_牛客网</title></head><body>
+        <div class="feed-content-text">1. 自我介绍</div>
+        <script>window.__INITIAL_STATE__ = {"prefetchData":{"2":{"ssrCommonData":{
+          "contentData":{"uuid":"b8333a9d331c47758798bd18d76873e6","title":"标题写法对不上",
+            "imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/mine.png"}]},
+          "similarRecommend":[{"momentData":{"uuid":"7f4c4c9f","title":"别人的面经",
+            "imgMoment":[{"src":"https://uploadfiles.nowcoder.com/images/other.png"}]}}]}}}};
+        </script></body></html>
+        """
+        page = importer_url.extract_page(
+            html, "https://www.nowcoder.com/feed/main/detail/b8333a9d331c47758798bd18d76873e6")
+        self.assertEqual(page["images"],
+                         ["https://uploadfiles.nowcoder.com/images/mine.png"])
+
+    def test_short_post_does_not_fall_back_to_other_post(self):
+        """正文短又没图时，不能退到推荐帖（另一类容器）上把别人的面经当正文。"""
+        html = """
+        <html><head><title>短帖_牛客网</title></head><body>
+          <div class="feed-content-text">1. 自我介绍</div>
+          <div class="feed-post-content-940356115794018304">
+            别人的面经：项目深挖、技术难点复盘、JVM 内存区域、垃圾回收机制、MySQL 淘汰策略。
+          </div>
+        </body></html>
+        """
+        page = importer_url.extract_page(html)
+        self.assertIn("自我介绍", page["text"])
+        self.assertNotIn("项目深挖", page["text"])
 
     def test_container_images_skip_data_uri_and_icons(self):
         html = """

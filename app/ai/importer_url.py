@@ -318,44 +318,104 @@ def _state_json(html: str, marker: str = "window.__INITIAL_STATE__") -> dict | N
     return None
 
 
-def _state_images(html: str, title: str = "") -> list[str]:
+def _norm_key(text: str) -> str:
+    """归一化标题/ID：去空白与标点、转小写，方便跨来源比较。"""
+    return re.sub(r"[\s\W_]+", "", text or "", flags=re.UNICODE).lower()
+
+
+def _title_keys(title: str) -> set[str]:
+    """标题的候选比较键。页面 <title> 常带「_牛客网」后缀，两种写法都收。"""
+    title = (title or "").strip()
+    keys = {_norm_key(title)}
+    if "_" in title:
+        keys.add(_norm_key(title.split("_")[0]))
+    return {key for key in keys if key}
+
+
+def _detail_id(url: str) -> str:
+    """从详情页链接里取帖子 ID（牛客是 /feed/main/detail/<uuid>）。"""
+    if not url:
+        return ""
+    segments = [seg for seg in urllib.parse.urlsplit(url).path.split("/") if seg]
+    return segments[-1].lower() if segments else ""
+
+
+# SSR 状态里「别人的帖子」所在的子树：正文图片绝不能从这里取。
+# 牛客详情页的 window.__INITIAL_STATE__ 里除了当前帖子（contentData），
+# 还塞了 similarRecommend / hotList / adList 等一整片推荐内容，
+# 其中任何一篇带图都会带着 imgMoment —— 认错一篇，视觉模型就会把别人的
+# 面经截图转录进来，拆出一堆毫不相干的题目。
+_RECOMMEND_KEYS = (
+    "similarrecommend", "recommend", "hotlist", "hotsubject", "adlist",
+    "commentlist", "related", "guess", "sidebar", "rank",
+)
+
+
+def _state_images(html: str, title: str = "", url: str = "") -> list[str]:
     """牛客这类站点：正文图片不渲染成 <img>，而是放在 SSR 状态的 imgMoment 里。
 
-    同一份状态里还有「相关推荐」帖，按标题对一遍；标题对不上就只在唯一一个
-    带图帖子时采用，避免把别人的图识别进来。
+    同一份状态里还有「相关推荐」帖，必须确认图片属于当前帖子才用：
+    优先按链接里的帖子 ID 精确匹配，其次按标题匹配（都只在非推荐子树里找）；
+    都没有时，只有「非推荐子树里唯一一个带图帖子」才采用。宁可不识别图，
+    也不能把别人的面经截图转录进来。
     """
     state = _state_json(html)
     if not state:
         return []
-    posts: list[tuple[str, list[str]]] = []
+    want_id = _detail_id(url)
+    want_titles = _title_keys(title)
+    hits: list[tuple[int, int, list[str]]] = []       # (优先级, 出现顺序, 图片)
 
-    def walk(node):
+    def urls_of(node: dict) -> list[str]:
+        urls: list[str] = []
+        for item in node.get("imgMoment") or []:
+            if not isinstance(item, dict):
+                continue
+            src = _abs_url(item.get("src") or "", "")
+            if src and src not in urls:
+                urls.append(src)
+        return urls
+
+    def walk(node, in_recommend: bool):
         if isinstance(node, dict):
             moment = node.get("imgMoment")
             if isinstance(moment, list) and moment:
-                urls = []
-                for item in moment:
-                    src = _abs_url((item or {}).get("src") or "", "")
-                    if src and src not in urls:
-                        urls.append(src)
+                urls = urls_of(node)
                 if urls:
-                    posts.append((str(node.get("title") or ""), urls))
-            for value in node.values():
-                walk(value)
+                    ident = str(node.get("uuid") or node.get("id") or "").lower()
+                    post_titles = _title_keys(str(node.get("title") or ""))
+                    if want_id and ident == want_id:
+                        rank = 2
+                    elif not in_recommend and want_titles & post_titles:
+                        rank = 1
+                    elif not in_recommend:
+                        rank = 0
+                    else:
+                        rank = -1
+                    if rank >= 0:
+                        hits.append((rank, len(hits), urls))
+            for key, value in node.items():
+                child_recommend = in_recommend or any(
+                    name in key.lower() for name in _RECOMMEND_KEYS)
+                walk(value, child_recommend)
         elif isinstance(node, list):
             for value in node:
-                walk(value)
+                walk(value, in_recommend)
 
-    walk(state)
-    if not posts:
+    walk(state, False)
+    if not hits:
         return []
-    want = (title or "").split("_")[0].strip()
-    for post_title, urls in posts:
-        if want and post_title.strip() == want:
-            return urls[:MAX_IMAGES]
-    if len(posts) == 1:
-        return posts[0][1][:MAX_IMAGES]
-    return []
+    # 优先级最高的那批：ID 命中 > 标题命中 > 兜底；同级且都是兜底时要求唯一
+    best = max(rank for rank, _order, _urls in hits)
+    picked = [urls for rank, _order, urls in hits if rank == best]
+    if best == 0 and len(picked) > 1:
+        return []
+    return picked[0][:MAX_IMAGES]
+
+
+def _container_kind(node) -> str:
+    """容器签名（class/id 去掉数字与分隔符），用来判断两个容器是不是同一类渲染块。"""
+    return re.sub(r"[\d_\-\s]+", "", node.classes().lower())
 
 
 def extract_page(html: str, base_url: str = "") -> dict:
@@ -382,15 +442,20 @@ def extract_page(html: str, base_url: str = "") -> dict:
     else:
         container = _pick_generic(root) or root
     text = _normalize(_raw_text(container))
-    images = _state_images(html, title) or _images_in(container, base_url)
+    images = _state_images(html, title, base_url) or _images_in(container, base_url)
 
-    # 第一个容器既没字也没图（只是占位/标题区）时，退回文字最多的那个命中容器
+    # 第一个容器既没字也没图（只是占位/标题区）时，退回同类容器里文字最多的那个。
+    # 只在「同类」里退：牛客详情页的推荐帖是另一类容器（feed-post-content-<id>），
+    # 正文短又没图时退到它上面，等于把别人的面经当成自己的正文。
     if candidates and len(text) < MIN_TEXT and not images:
-        alt = max(candidates, key=lambda node: len(_raw_text(node)))
-        alt_text = _normalize(_raw_text(alt))
-        if len(alt_text) > len(text):
-            container, text = alt, alt_text
-            images = _images_in(container, base_url)
+        kind = _container_kind(candidates[0])
+        same_kind = [n for n in candidates[1:] if _container_kind(n) == kind]
+        if same_kind:
+            alt = max(same_kind, key=lambda node: len(_raw_text(node)))
+            alt_text = _normalize(_raw_text(alt))
+            if len(alt_text) > len(text):
+                container, text = alt, alt_text
+                images = _images_in(container, base_url)
 
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT].rstrip() + "\n…（正文过长，已截断）"
