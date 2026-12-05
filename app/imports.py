@@ -380,9 +380,17 @@ def approve_batch(conn, batch_id: int) -> dict:
         "SELECT id FROM import_items WHERE batch_id = ? AND status = 'pending' ORDER BY id",
         (batch_id,),
     ).fetchall()
+    created_ids = []
     for item in items:
-        approve_item(conn, item["id"])
-    return {"approved": len(items), "batch": get_batch(conn, batch_id)}
+        result = approve_item(conn, item["id"])
+        # 只有本次真正新建的题目需要刷新相似度；知识总结不走这套
+        if not result.get("already") and result.get("kind") == "question":
+            created_ids.append(result["target_id"])
+    return {
+        "approved": len(items),
+        "batch": get_batch(conn, batch_id),
+        "created_ids": created_ids,
+    }
 
 
 def reject_batch(conn, batch_id: int) -> int:

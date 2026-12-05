@@ -310,13 +310,7 @@ def approval_approve_all(batch_id: int, back: str = Form("")):
     try:
         with db() as conn:
             result = approve_batch(conn, batch_id)
-            created_ids = [
-                row["target_id"] for row in conn.execute(
-                    "SELECT target_id FROM import_items WHERE batch_id = ? "
-                    "AND status = 'approved' AND kind = 'question' AND target_id IS NOT NULL",
-                    (batch_id,),
-                )
-            ]
+            created_ids = result.get("created_ids") or []
     except (BatchError, ValueError) as exc:
         return _approval_redirect(batch_id, back, error=str(exc))
     if created_ids:
