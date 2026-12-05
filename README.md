@@ -156,10 +156,11 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - **知识问答 Agent**（侧栏「知识问答 Agent」，智能体）：检索整个知识库作答，`app/ai/knowledge_agent.py` 负责「先判断要不要查 → grep/read 循环 → 带出处作答」，`app/ai/kb_tools.py` 负责工具与路径白名单（文件夹来源现场扫盘、网页/PDF 搜已解析文本），提示词 `app/prompts/knowledge_agent.md`。工具调用走 OpenAI function calling 协议，流式解析 `tool_calls` 分片（`app/ai/llm.py` 的 `chat_tools_stream`），因此**必须选支持工具调用的模型**。仓库多大都不影响上下文长度，只影响单次检索耗时。可用工具在「AI 配置 → 知识问答 Agent → 可用工具」里按**只读 / 写**分组勾选，名单存 `ai_capability_settings.tools`（`app/ai/tool_settings.py`）：没勾的工具既不出现在请求里，也不会出现在系统提示词的检索方法里；全不勾就是纯对话、不查库。同一页面还能调「最多工具调用轮数」（默认 6，范围 1–20），存在 `ai_capability_settings.max_steps`，到上限后不再下发工具、强制用已有证据作答。
 
 - **深度思考**（知识问答 / 知识问答 Agent）：聊天输入框旁一个「深度思考」开关，**按轮生效**（类似 DeepSeek），不写进 AI 配置，状态记在 localStorage。开启后本轮请求带 `enable_thinking: true`，模型流里的 `reasoning_content` 以 `reasoning` 事件实时下发，聊天页把思考过程缩进挂在回答上方、默认折叠可点开（生成中展开，开始出正文自动收起）；思考过程随消息存进 `qa_chat_messages.reasoning` / `agent_messages.reasoning`，重新打开会话也在。关（默认）时仍按原样显式带 `enable_thinking: false`。只有认这个参数的服务端（DashScope 的 qwen3 系）真正生效，不认的网关会摘掉参数重试、退回模型自身默认。
+- **AI 评审的思考模式**：题目详情页「AI 填入」左边一个「思考模式」开关，**按次生效**（和上面的深度思考同一套约定：localStorage 记状态、逐次随请求下发 `thinking`），只作用于这一次评审的逐点判定那一步（参考要点仍按题目缓存、不重跑）。开启后流式弹层顶部多一个「思考过程」块，**默认折叠**、点开看正文，生成中只更新摘要里的字数；评审落库时一并存进 `reviews.reasoning`，之后回到详情页仍能在评分上方折叠展开。
 
 ### AI 调用耗时
 
-除「知识问答 / 知识问答 Agent」可以在配置页单独开启思考外，其余能力一律关闭思考：qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上万 reasoning token，时间几乎全花在思考上，实际输出只有几百 token。`app/ai/llm.py` 的**非流式**请求统一带 `enable_thinking: false`（流式路径本来就有），服务端不认这个参数时按 400 错误信息自动去掉重试，不影响其它模型。
+除「知识问答 / 知识问答 Agent」和「AI 评审」可以按轮 / 按次单独开启思考外，其余能力一律关闭思考：qwen3 系模型默认开深度思考（reasoning），一次拆题能烧掉上万 reasoning token，时间几乎全花在思考上，实际输出只有几百 token。`app/ai/llm.py` 的**非流式**请求统一带 `enable_thinking: false`（流式路径本来就有），服务端不认这个参数时按 400 错误信息自动去掉重试，不影响其它模型。
 
 | 场景 | 优化前 | 优化后 |
 |---|---|---|

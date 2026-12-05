@@ -174,6 +174,11 @@
     <div class="form-actions">
       {% if review %}<span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}{% if review_scheme_name %} · {{ review_scheme_name }}{% endif %}</span>{% endif %}
       <div class="btn-group">
+        {% if answer and thinking_available %}
+        {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
+        <button class="think-pill" type="button" data-review-think aria-pressed="false"
+                title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+        {% endif %}
         {% if answer %}<button class="btn ai" type="submit" formaction="/answers/{{ answer.id }}/review"
                 data-ai-review="{{ answer.id }}"
                 title="当前方案：{{ active_scheme_name }}"
@@ -192,6 +197,16 @@
       {% if review_scheme_name %}<span class="badge badge-mid">{{ review_scheme_name }}</span>{% endif %}
       <span class="muted">{{ review.created_at }}{% if review.model %} · {{ review.model }}{% endif %}</span>
     </div>
+    {% if review.reasoning %}
+    {# 思考模式的思考过程：默认折叠，挂在结论上方，点开才看正文 #}
+    <details class="think inline">
+      <summary>
+        <span class="think-label">思考过程</span>
+        <span class="think-meta">{{ review.reasoning|length }} 字 · 点击展开</span>
+      </summary>
+      <div class="think-body">{{ review.reasoning }}</div>
+    </details>
+    {% endif %}
     {% if review.comment %}<h4>评价</h4><div class="md">{{ review.comment|md }}</div>{% endif %}
     {% if review_evidence %}
     <details class="review-evidence">
@@ -258,6 +273,11 @@
       {% if answer %}
       <form method="post" action="/answers/{{ answer.id }}/review" data-ai-form
             onsubmit="return confirm('将按当前方案「{{ active_scheme_name }}」调用 AI，覆盖当前内容，会产生模型费用。继续吗？')">
+        {% if thinking_available %}
+        {# 思考模式：按次开关（状态记在本地），只影响这一次 AI 评审；点击不提交表单 #}
+        <button class="think-pill" type="button" data-review-think aria-pressed="false"
+                title="开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+        {% endif %}
         <button class="btn ai" type="submit" data-ai-review="{{ answer.id }}"
                 title="当前方案：{{ active_scheme_name }}">AI 填入</button>
       </form>
@@ -275,6 +295,29 @@
 <script>
 (function () {
   var streaming = false;
+  // 思考模式：按次开关，状态记在本地（和问答页的「深度思考」同一套约定），
+  // 只影响这一次 AI 评审，不写进 AI 配置
+  var thinkOn = false;
+  try { thinkOn = localStorage.getItem('nb:think:reviewer') === '1'; } catch (_) {}
+  var thinkBtns = document.querySelectorAll('[data-review-think]');
+
+  function syncThink() {
+    thinkBtns.forEach(function (btn) {
+      btn.classList.toggle('on', thinkOn);
+      btn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
+      btn.title = thinkOn
+        ? '这一次评审会先深度思考再逐点判定（点击关闭）；思考过程在弹层里折叠展示'
+        : '开启后这一次评审先深度思考再逐点判定（更慢、更费 token）；思考过程默认折叠';
+    });
+  }
+  thinkBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      thinkOn = !thinkOn;
+      try { localStorage.setItem('nb:think:reviewer', thinkOn ? '1' : '0'); } catch (_) {}
+      syncThink();
+    });
+  });
+  syncThink();
 
   // JSON 字符串的增量抽取：字段还没闭合也能取到已生成部分，逐段显示
   function jsonUnescape(s) {
@@ -304,6 +347,10 @@
     mask.innerHTML =
       '<div class="stream-panel card">' +
       '<div class="stream-head"><span class="stream-title">正在连接模型…</span><span class="stream-stat"></span></div>' +
+      '<details class="think inline" data-sec="think" hidden>' +
+        '<summary><span class="think-label">思考中</span><span class="think-meta"></span></summary>' +
+        '<div class="think-body"></div>' +
+      '</details>' +
       '<div class="stream-sec" data-sec="judgments" hidden><h4>逐点判定</h4><div class="stream-judgments"></div></div>' +
       '<div class="stream-sec" data-sec="score" hidden><h4>评分</h4><div class="stream-score"></div></div>' +
       '<div class="stream-sec" data-sec="comment" hidden><h4>评价</h4><pre class="stream-text"></pre></div>' +
@@ -317,11 +364,18 @@
     var title = mask.querySelector('.stream-title');
     var stat = mask.querySelector('.stream-stat');
     var err = mask.querySelector('.stream-err');
-    var raw = '', live = false, done = false;
+    var thinkBox = mask.querySelector('[data-sec="think"]');
+    var thinkBody = thinkBox.querySelector('.think-body');
+    var thinkLabel = thinkBox.querySelector('.think-label');
+    var thinkMeta = thinkBox.querySelector('.think-meta');
+    var raw = '', done = false;
     var started = Date.now();
     var timer = setInterval(function () {
       var secs = Math.floor((Date.now() - started) / 1000);
-      stat.textContent = live ? ('已接收 ' + raw.length + ' 字 · ' + secs + ' 秒') : ('已等待 ' + secs + ' 秒');
+      var thinkChars = thinkBody.textContent.length;
+      stat.textContent = raw ? ('已接收 ' + raw.length + ' 字 · ' + secs + ' 秒')
+        : (thinkChars ? ('思考 ' + thinkChars + ' 字 · ' + secs + ' 秒')
+                      : ('已等待 ' + secs + ' 秒'));
     }, 500);
 
     function sec(name) { return mask.querySelector('[data-sec="' + name + '"]'); }
@@ -333,13 +387,21 @@
     });
 
     return {
-      live: function () { live = true; title.textContent = 'AI 评审生成中…'; },
+      live: function () { title.textContent = 'AI 评审生成中…'; },
       status: function (text) {
-        live = true;
         title.textContent = text || 'AI 评审生成中…';
       },
+      // 思考段：默认折叠，只更新摘要里的字数；展开着就跟着滚，收起时不抢滚动
+      reason: function (text) {
+        if (!raw) title.textContent = 'AI 正在思考…';   // 正文还没开始，先说明在思考
+        thinkBox.hidden = false;
+        thinkLabel.textContent = '思考中';
+        thinkBody.textContent += text;
+        thinkMeta.textContent = thinkBody.textContent.length + ' 字 · 点击展开';
+        if (thinkBox.open) thinkBody.scrollTop = thinkBody.scrollHeight;
+        else panel.scrollTop = panel.scrollHeight;
+      },
       meta: function (data) {
-        live = true;
         var points = data.key_points || [];
         var box = sec('judgments');
         box.hidden = false;
@@ -355,6 +417,9 @@
       },
       update: function (text) {
         raw = text;
+        // 正文已经开始输出：思考段封口，标题回到「生成中」
+        title.textContent = 'AI 评审生成中…';
+        if (!thinkBox.hidden) thinkLabel.textContent = '思考过程';
         var count = (raw.match(/"point_id"\s*:/g) || []).length;
         if (count) {
           var judgments = sec('judgments');
@@ -384,6 +449,7 @@
       done: function (data) {
         done = true;
         clearInterval(timer);
+        if (!thinkBox.hidden) thinkLabel.textContent = '思考过程';
         if (typeof data.score === 'number') {
           var score = sec('score');
           score.hidden = false;
@@ -410,6 +476,8 @@
     var body = new FormData();
     var backInput = form ? form.querySelector('input[name="back"]') : null;
     if (backInput) body.append('back', backInput.value);
+    // 这一次评审要不要先思考：跟着按钮状态走，逐次下发
+    body.append('thinking', thinkOn ? '1' : '0');
 
     var abort = new AbortController();
     var panel = openPanel(abort);
@@ -443,6 +511,9 @@
           } else if (ev === 'meta') {
             if (first) { panel.live(); first = false; }
             panel.meta(data);
+          } else if (ev === 'reasoning') {
+            if (first) { panel.live(); first = false; }
+            panel.reason(data.t);
           } else if (ev === 'delta') {
             if (first) { panel.live(); first = false; }
             raw += data.t;

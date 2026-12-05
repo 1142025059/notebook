@@ -7,7 +7,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 import app.db as db
-from app.ai import llm
+from app.ai import llm, reviewer
+from app.ai.reviewer import ReviewResult
 from app.main import app
 
 
@@ -188,6 +189,136 @@ class QaThinkingRouteTest(unittest.TestCase):
         self.assertIn("深度思考", page)
         # 配置页不再有思考开关
         self.assertNotIn("开启深度思考", self.client.get("/ai-config/qa_chat").text)
+
+
+class ReviewThinkingTest(unittest.TestCase):
+    """AI 评审的「思考模式」：按次开关，思考段单独外发、默认折叠、随评审落库。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            module_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('Redis', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            ts = db.now()
+            self.question_id = conn.execute(
+                "INSERT INTO questions (module_id, title, created_at, updated_at) "
+                "VALUES (?, 'Redis 持久化有哪些？', ?, ?)",
+                (module_id, ts, ts),
+            ).lastrowid
+            self.answer_id = conn.execute(
+                "INSERT INTO answers (question_id, content, created_at, updated_at) "
+                "VALUES (?, 'RDB 和 AOF，回答句一', ?, ?)",
+                (self.question_id, ts, ts),
+            ).lastrowid
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def fake_stream(self, thinking_seen: list):
+        def fake(question_id, question_title, answer_content, module_name="", cfgs=None,
+                 thinking=False):
+            thinking_seen.append(thinking)
+            if thinking:
+                yield {"type": "reasoning", "text": "先想要点，"}
+                yield {"type": "reasoning", "text": "再逐点判定"}
+            yield {"type": "delta", "text": '{"comment": "评语"}'}
+            yield {"type": "result", "result": ReviewResult(
+                score=3, comment="评语", standard_answer="标准回答", key_points=[],
+                judgments=[], score_reason="规则：核心要点缺失 1 个", expression="good",
+                provider="fake", model="m", scheme="point",
+                reasoning="先想要点，再逐点判定" if thinking else "",
+            )}
+        return fake
+
+    def post(self, thinking: int):
+        seen: list = []
+        with patch("app.main.stream_review", self.fake_stream(seen)):
+            res = self.client.post(f"/answers/{self.answer_id}/review/stream",
+                                   data={"thinking": "1" if thinking else "0"})
+        return res, seen
+
+    def test_reasoning_streams_and_is_stored(self):
+        res, seen = self.post(1)
+        self.assertEqual(seen, [True])
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events],
+                         ["reasoning", "reasoning", "delta", "done"])
+        self.assertEqual(events[0][1]["t"], "先想要点，")
+
+        with db.db() as conn:
+            row = conn.execute("SELECT reasoning, score FROM reviews WHERE question_id = ?",
+                               (self.question_id,)).fetchone()
+        self.assertEqual(row["reasoning"], "先想要点，再逐点判定")
+        self.assertEqual(row["score"], 3)
+
+        # 详情页：思考块在评审结论上方、默认折叠（没有 open 属性）
+        page = self.client.get(f"/questions/{self.question_id}").text
+        self.assertIn('<details class="think inline">', page)
+        self.assertNotIn('<details class="think inline" open', page)
+        self.assertIn("先想要点，再逐点判定", page)
+
+    def test_thinking_off_has_no_reasoning_event_or_block(self):
+        res, seen = self.post(0)
+        self.assertEqual(seen, [False])
+        self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
+        page = self.client.get(f"/questions/{self.question_id}").text
+        self.assertNotIn('<details class="think inline">', page)
+
+    def test_detail_page_has_thinking_button_before_ai_fill(self):
+        page = self.client.get(f"/questions/{self.question_id}").text
+        self.assertIn("data-review-think", page)
+        self.assertIn("思考模式", page)
+        # 按钮排在「AI 填入」左边
+        self.assertLess(page.index("data-review-think"), page.index("data-ai-review"))
+        # 手工编辑评审时就地也能开
+        page = self.client.get(f"/questions/{self.question_id}?edit=review").text
+        self.assertIn("data-review-think", page)
+
+    def test_stream_review_forwards_thinking_and_keeps_reasoning(self):
+        reference = reviewer.Reference(
+            standard_answer="标准回答",
+            key_points=[
+                reviewer.KeyPoint(id="kp1", point="要点一", weight="core", criteria="c1"),
+                reviewer.KeyPoint(id="kp2", point="要点二", weight="core", criteria="c2"),
+            ],
+        )
+        raw = json.dumps({
+            "judgments": [
+                {"point_id": "kp1", "status": "covered", "quote": "回答句一"},
+                {"point_id": "kp2", "status": "missing"},
+            ],
+            "expression": "good",
+            "comment": "评语",
+        }, ensure_ascii=False)
+        seen: list = []
+
+        def fake_evaluate(ref, title, answer, module_name="", cfgs=None,
+                          used_out=None, thinking=False):
+            seen.append(thinking)
+            yield {"type": "reasoning", "text": "先看要点"}
+            yield {"type": "delta", "text": raw}
+
+        with patch.object(reviewer, "get_active_scheme", return_value="point"), \
+                patch.object(reviewer, "resolve_configs", return_value=[]), \
+                patch.object(reviewer, "ensure_reference", return_value=(reference, True)), \
+                patch.object(reviewer, "stream_evaluation", fake_evaluate):
+            events = list(reviewer.stream_review(
+                1, "题目", "回答句一", "Redis", thinking=True))
+
+        self.assertEqual(seen, [True])
+        self.assertEqual([e["type"] for e in events],
+                         ["status", "meta", "status", "reasoning", "delta", "result"])
+        self.assertEqual(events[3]["text"], "先看要点")
+        self.assertEqual(events[-1]["result"].reasoning, "先看要点")
+        self.assertGreaterEqual(events[-1]["result"].score, 0)
 
 
 if __name__ == "__main__":

@@ -941,6 +941,14 @@ details.aicap { padding: 0; }
   word-break: break-word;
   line-height: 1.7;
 }
+/* 非对话场景（评审弹层 / 评审结论上方）里的思考块：整宽排布，展开后可滚 */
+.think.inline {
+  align-self: stretch;
+  max-width: none;
+  margin: 0;
+}
+.think.inline .think-body { max-height: 260px; overflow: auto; }
+.review > .think { margin-bottom: 4px; }
 .chat-err {
   align-self: center;
   padding: 6px 12px;
@@ -986,6 +994,8 @@ details.aicap { padding: 0; }
 .think-pill:hover { color: var(--text); border-color: #c9d8fb; }
 .think-pill.on { color: var(--primary); border-color: #c9d8fb; background: var(--primary-soft); }
 .think-pill.on::before { background: currentColor; }
+/* 评审操作行里和普通按钮并排：只补高度，形状仍是胶囊（和问答页的深度思考一致） */
+.btn-group .think-pill { padding: 6px 14px; line-height: 1.55; }
 .chat-input-row textarea {
   flex: 1;
   min-width: 0;

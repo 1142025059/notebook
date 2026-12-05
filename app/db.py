@@ -150,6 +150,9 @@ CREATE TABLE IF NOT EXISTS reviews (
     -- 产生这次评审的方案：point（两步逐点评分）/ legacy（先生成答案再打分）；
     -- 旧评审或人工评审可以为空。
     scheme          TEXT NOT NULL DEFAULT '',
+    -- 开了「思考模式」时模型返回的 reasoning_content（思考过程），只用于折叠展示，
+    -- 不参与解析、不回放给模型；没开思考或是人工评审时为空。
+    reasoning       TEXT NOT NULL DEFAULT '',
     reviewed_answer_updated_at TEXT NOT NULL DEFAULT '',
     provider        TEXT NOT NULL DEFAULT '',
     model           TEXT NOT NULL DEFAULT '',
@@ -523,6 +526,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_agent_transcript(conn)
     _migrate_capability_tools(conn)
     _migrate_chat_reasoning(conn)
+    _migrate_review_reasoning(conn)
     _migrate_seed_review_debate_config(conn)
 
 
@@ -569,6 +573,16 @@ def _migrate_chat_reasoning(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE {table} ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"
             )
+
+
+def _migrate_review_reasoning(conn: sqlite3.Connection) -> None:
+    """评审补一列存思考过程（AI 评审开了「思考模式」时才会有内容）。
+
+    老库补齐空列即可：面试评审的思考块只在有内容时渲染，历史评审不受影响。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(reviews)")}
+    if cols and "reasoning" not in cols:
+        conn.execute("ALTER TABLE reviews ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_capability_tools(conn: sqlite3.Connection) -> None:

@@ -30,6 +30,8 @@ CAPABILITIES = [
         "kind": "工作流",
         "desc": "支持两套评审方案：两步逐点评分 / 先生成答案再打分；方案之间 API 配置和提示词互相独立。",
         "default_scheme": "point",
+        # 详情页「AI 填入」左边提供「思考模式」按钮：按次决定这一次评审要不要先思考
+        "thinking": True,
         "schemes": [
             {
                 "key": "point",

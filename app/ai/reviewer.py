@@ -91,6 +91,7 @@ class ReviewResult:
     provider: str = ""
     model: str = ""
     scheme: str = ""  # point / legacy；人工评审为空
+    reasoning: str = ""  # 思考模式的思考过程；没开思考时为空，只用于折叠展示
 
     def key_points_json(self) -> str:
         return json.dumps([asdict(point) for point in self.key_points], ensure_ascii=False)
@@ -449,18 +450,22 @@ def evaluate_answer(reference: Reference, question_title: str, answer_content: s
 
 
 def stream_evaluation(reference: Reference, question_title: str, answer_content: str,
-                      module_name: str = "", cfgs=None, used_out: dict | None = None):
-    """第二次调用（流式）：逐段外发模型输出的判定 JSON 文本。"""
+                      module_name: str = "", cfgs=None, used_out: dict | None = None,
+                      thinking: bool = False):
+    """第二次调用（流式）：逐段外发模型输出的判定 JSON 文本。
+
+    thinking=True 时请求带 enable_thinking，模型的思考段以 reasoning 事件单独
+    外发（前端折叠展示），绝不混进判定 JSON——混进去解析必然失败。
+    """
     for delta in chat_messages_stream(
         _evaluation_messages(load_evaluate_prompt(), reference, question_title,
                              answer_content, module_name),
         cfgs=cfgs,
         used_out=used_out,
+        thinking=thinking,
     ):
-        # 评审不开思考；网关仍回思考段时不能混进判定 JSON
-        if isinstance(delta, ReasoningDelta):
-            continue
-        yield delta
+        kind = "reasoning" if isinstance(delta, ReasoningDelta) else "delta"
+        yield {"type": kind, "text": str(delta)}
 
 
 def build_result(reference: Reference, evaluation: Evaluation) -> ReviewResult:
@@ -540,8 +545,12 @@ def legacy_answer(question_title: str, answer_content: str, module_name: str = "
 
 
 def stream_legacy_review(question_title: str, answer_content: str,
-                         module_name: str = "", cfgs=None):
-    """旧方案流式评审：单次调用，逐段外发模型输出的 JSON 文本。"""
+                         module_name: str = "", cfgs=None,
+                         thinking: bool = False):
+    """旧方案流式评审：单次调用，逐段外发模型输出的 JSON 文本。
+
+    thinking=True 时思考段作为 reasoning 事件单独外发，不计入正文。
+    """
     yield {"type": "status", "text": "正在生成标准回答并打分…"}
     cfgs = cfgs or resolve_configs("reviewer", "legacy")
     used: dict = {}
@@ -550,7 +559,11 @@ def stream_legacy_review(question_title: str, answer_content: str,
         _legacy_messages(question_title, answer_content, module_name),
         cfgs=cfgs,
         used_out=used,
+        thinking=thinking,
     ):
+        if isinstance(delta, ReasoningDelta):
+            yield {"type": "reasoning", "text": str(delta)}
+            continue
         text += delta
         yield {"type": "delta", "text": delta}
     yield {
@@ -578,15 +591,17 @@ def review_answer(question_id: int, question_title: str, answer_content: str,
 
 
 def stream_review(question_id: int, question_title: str, answer_content: str,
-                  module_name: str = "", cfgs=None):
+                  module_name: str = "", cfgs=None, thinking: bool = False):
     """流式版评审，按当前方案产出事件，供 SSE 端点转发。
 
-    point 方案事件：status → meta → delta → result；
-    legacy 方案事件：status → delta → result（单次调用，先写答案再打分）。
+    point 方案事件：status → meta → (reasoning|delta) → result；
+    legacy 方案事件：status → (reasoning|delta) → result（单次调用，先写答案再打分）。
+    reasoning 只在前端开了「思考模式」时出现；思考内容合并进 result，随评审一起落库。
     """
     if get_active_scheme("reviewer") == "legacy":
-        yield from stream_legacy_review(question_title, answer_content, module_name,
-                                        cfgs=cfgs)
+        for event in stream_legacy_review(question_title, answer_content, module_name,
+                                          cfgs=cfgs, thinking=thinking):
+            yield event
         return
 
     cfgs = cfgs or resolve_configs("reviewer", "point")
@@ -602,14 +617,20 @@ def stream_review(question_id: int, question_title: str, answer_content: str,
 
     used: dict = {}
     text = ""
-    for delta in stream_evaluation(reference, question_title, answer_content,
-                                   module_name, cfgs=cfgs, used_out=used):
-        text += delta
-        yield {"type": "delta", "text": delta}
+    reasoning = ""
+    for event in stream_evaluation(reference, question_title, answer_content,
+                                   module_name, cfgs=cfgs, used_out=used,
+                                   thinking=thinking):
+        if event["type"] == "reasoning":
+            reasoning += event["text"]
+        else:
+            text += event["text"]
+        yield event
 
-    evaluation = parse_evaluation(
+    result = build_result(reference, parse_evaluation(
         text, reference, answer_content,
         provider=provider_of(used.get("base_url", "")),
         model=used.get("model", ""),
-    )
-    yield {"type": "result", "result": build_result(reference, evaluation)}
+    ))
+    result.reasoning = reasoning.strip()
+    yield {"type": "result", "result": result}
