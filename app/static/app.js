@@ -468,25 +468,34 @@
     // 提交前先把最后一段内容落库，再按「点下去的那个按钮」提交：
     // 按钮可以带自己的 formaction（如「持久化回答」），不能一律 form.submit()
     // 打到表单默认地址，否则点了会变成保存而不是记版本。
+    //
+    // 注意：requestSubmit 不能在 submit 事件里同步调用——浏览器按「重入提交」直接忽略，
+    // 表现就是「完成」点下去毫无反应（内容已保存时 flushThen 是同步回调，必踩）。
+    // 放到下一轮任务里再提交，submit 事件已经派发完，才算一次新的提交。
     var bypass = false;
     form.addEventListener('submit', function (e) {
       if (bypass) return;                  // 第二次进来是脚本自己触发的，正常提交
       e.preventDefault();
       var submitter = e.submitter || null;
       flushThen(function () {
-        if (!submitter) { form.submit(); return; }
-        if (form.requestSubmit) {
-          bypass = true;
-          form.requestSubmit(submitter);
-          bypass = false;
-          return;
-        }
-        // 老浏览器没有 requestSubmit：临时换成按钮的 formaction 再提交
-        var action = submitter.getAttribute('formaction');
-        var original = form.getAttribute('action');
-        if (action) form.setAttribute('action', action);
-        form.submit();
-        if (action) form.setAttribute('action', original || '');
+        setTimeout(function () {
+          if (form.requestSubmit) {
+            bypass = true;
+            try {
+              if (submitter) form.requestSubmit(submitter);
+              else form.requestSubmit();
+            } finally {
+              bypass = false;
+            }
+            return;
+          }
+          // 老浏览器没有 requestSubmit：临时换成按钮的 formaction 再提交
+          var action = submitter && submitter.getAttribute('formaction');
+          var original = form.getAttribute('action');
+          if (action) form.setAttribute('action', action);
+          form.submit();
+          if (action) form.setAttribute('action', original || '');
+        }, 0);
       });
     }, true);
 
