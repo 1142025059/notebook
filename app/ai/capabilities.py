@@ -107,6 +107,8 @@ CAPABILITIES = [
                 "不配置也能用，只是少了语义这一路，只剩关键词召回。",
         # 向量模型没有提示词，配置页不显示提示词区块
         "prompts": False,
+        # 走 /embeddings 而不是 /chat/completions：配置页的「测试」要测向量接口
+        "embeddings": True,
     },
 ]
 
@@ -138,6 +140,12 @@ def supports_thinking(key: str) -> bool:
     """该能力的聊天框是否提供「深度思考」按钮（按轮开关，不进配置）。"""
     cap = get_capability(key)
     return bool(cap and cap.get("thinking"))
+
+
+def uses_embeddings(key: str) -> bool:
+    """该能力调的是 /embeddings（向量模型），不是对话接口。"""
+    cap = get_capability(key)
+    return bool(cap and cap.get("embeddings"))
 
 
 def get_schemes(key: str) -> list[dict]:

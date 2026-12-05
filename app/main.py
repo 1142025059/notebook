@@ -22,7 +22,7 @@ from .ai import chat_turn
 from .ai.capabilities import (CAPABILITIES, DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes, supports_thinking,
-                              supports_tools)
+                              supports_tools, uses_embeddings)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
 from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
                                get_enabled_tool_names, get_max_steps,
@@ -45,6 +45,7 @@ from .ai.llm import (
     resolve_configs,
     set_active_scheme,
     test_chat_model,
+    test_embedding_model,
 )
 from .ai.resume_quiz import MAX_USER_CHARS, build_messages, stream_turn
 from .ai.qa_chat import build_messages as build_qa_messages
@@ -498,10 +499,15 @@ def ai_provider_test(provider_id: int):
 
 @app.post("/ai-config/model-test")
 async def ai_model_test(request: Request):
-    """单条 API 配置的模型连通性测试：用该配置发一次最小对话。"""
+    """单条 API 配置的模型连通性测试。
+
+    对话能力发一次最小对话；向量能力（similarity_vector）走 /embeddings，
+    用对话接口测向量模型只会拿到服务端的 schema 报错，看不出配置好坏。
+    """
     form = await request.form()
     raw_id = (form.get("provider_id") or "").strip()
     model = (form.get("model") or "").strip()
+    capability = (form.get("capability") or "").strip()
     if not raw_id:
         return {"ok": False, "note": "先选择全局配置", "ms": 0}
     try:
@@ -512,7 +518,10 @@ async def ai_model_test(request: Request):
     if provider is None:
         return {"ok": False, "note": "全局配置不存在", "ms": 0}
     started = time.perf_counter()
-    ok, note = test_chat_model(provider["base_url"], provider["api_key"], model)
+    if uses_embeddings(capability):
+        ok, note = test_embedding_model(provider["base_url"], provider["api_key"], model)
+    else:
+        ok, note = test_chat_model(provider["base_url"], provider["api_key"], model)
     return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
 
 

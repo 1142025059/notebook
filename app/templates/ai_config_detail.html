@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% macro cfg_row(c, providers) -%}
+{% macro cfg_row(c, providers, cap) -%}
 <div class="cfg-row">
   <span class="cfg-row-no"></span>
   <label>全局配置
@@ -14,7 +14,7 @@
   <label>模型
     <div class="kinput-row">
       <input type="text" class="cfg-model" name="model" value="{{ c.model if c else '' }}"
-             placeholder="如 qwen3.8-flash">
+             placeholder="{{ '如 qwen3.7-text-embedding' if cap.embeddings else '如 qwen3.8-flash' }}">
       <button type="button" class="btn small cfg-pick">选择模型</button>
       <button type="button" class="btn small cfg-test">测试</button>
     </div>
@@ -113,9 +113,9 @@
       <input type="hidden" name="scheme" value="{{ selected_scheme }}">
       <div class="cfg-rows" id="config-rows">
         {% for c in configs %}
-        {{ cfg_row(c, providers) }}
+        {{ cfg_row(c, providers, cap) }}
         {% else %}
-        {{ cfg_row(none, providers) }}
+        {{ cfg_row(none, providers, cap) }}
         {% endfor %}
       </div>
       <div class="aicap-actions">
@@ -295,7 +295,7 @@
 </details>
 {% endif %}
 
-<template id="cfg-row-tpl">{{ cfg_row(none, providers) }}</template>
+<template id="cfg-row-tpl">{{ cfg_row(none, providers, cap) }}</template>
 
 <div class="mpick" id="mpick" hidden>
   <div class="mpick-panel">
@@ -385,6 +385,7 @@
     var data = new FormData();
     data.append('provider_id', sel.value);
     data.append('model', modelInput.value.trim());
+    data.append('capability', '{{ cap.key }}');
     fetch('/ai-config/model-test', { method: 'POST', body: data })
       .then(function (res) { return res.json(); })
       .then(function (r) {

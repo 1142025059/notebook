@@ -909,6 +909,34 @@ def test_chat_model(base_url: str, api_key: str, model: str,
     return False, "模型返回了空内容（没有 content / reasoning / tokens）"
 
 
+def test_embedding_model(base_url: str, api_key: str, model: str,
+                         timeout: int = 30) -> tuple[bool, str]:
+    """向量模型的连通性测试：发一次最小 /embeddings 请求，看能不能拿到向量。
+
+    不能拿对话接口测：服务端是按模型名分发到向量后端的，对话请求体里没有
+    input.contents，只会回「Field required: input.contents」——错在测错了端点，
+    不是配置有问题。
+    """
+    base = (base_url or "").strip().rstrip("/")
+    key = (api_key or "").strip()
+    model = (model or "").strip()
+    if not base or not key or not model:
+        return False, "全局配置 / 模型不完整"
+    payload = json.dumps({"model": model, "input": ["可用"]}).encode("utf-8")
+    try:
+        body = _request(base, key, "/embeddings", payload, timeout)
+    except AIError as exc:
+        return False, _brief(exc, 200)
+    data = body.get("data")
+    first = data[0] if isinstance(data, list) and data else None
+    vec = first.get("embedding") if isinstance(first, dict) else None
+    if not isinstance(vec, list) or not vec:
+        return False, "向量接口没有返回向量（该模型可能不是向量模型）"
+    usage = body.get("usage") or {}
+    tail = f"（{usage.get('total_tokens')} tokens）" if usage.get("total_tokens") else ""
+    return True, f"模型可用，返回 {len(vec)} 维向量{tail}"
+
+
 _FENCE_WRAP_RE = re.compile(r"^```(?:json)?\s*(.*?)\s*```\s*$", re.S)
 
 # 模型在 JSON 字符串里直接写 LaTeX / 百分号时（$O(\log N)$、80\%），会产生

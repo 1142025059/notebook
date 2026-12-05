@@ -348,5 +348,81 @@ class EmbedTextsTest(unittest.TestCase):
                 llm.embed_texts(["a", "b"], [("https://x", "k", "emb")])
 
 
+class EmbeddingTestTest(unittest.TestCase):
+    """向量能力的「测试」必须打 /embeddings。
+
+    拿 /chat/completions 测向量模型，服务端会按向量 schema 校验对话请求体，
+    回「Field required: input.contents」——看着像配置坏了，其实只是测错端点。
+    """
+
+    def test_reports_dimension(self):
+        from app.ai import llm
+
+        reply = {"data": [{"embedding": [0.1, 0.2, 0.3]}], "usage": {"total_tokens": 3}}
+        with patch.object(llm, "_request", return_value=reply) as request:
+            ok, note = llm.test_embedding_model("https://x/v1", "k", "qwen3.7-text-embedding")
+        self.assertTrue(ok)
+        self.assertIn("3 维", note)
+        self.assertEqual(request.call_args[0][2], "/embeddings")
+
+    def test_chat_model_rejected_as_embedding(self):
+        from app.ai import llm
+
+        with patch.object(llm, "_request", return_value={"choices": []}):
+            ok, note = llm.test_embedding_model("https://x/v1", "k", "qwen3.8-flash")
+        self.assertFalse(ok)
+        self.assertIn("不是向量模型", note)
+
+
+class ModelTestRouteTest(unittest.TestCase):
+    """配置页的「测试」按能力分流：向量能力走向量接口，对话能力走对话接口。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.provider_id = conn.execute(
+                "INSERT INTO ai_providers (name, base_url, api_key, created_at, updated_at) "
+                "VALUES ('本地', 'https://x/v1', 'k', ?, ?)",
+                (db.now(), db.now()),
+            ).lastrowid
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_vector_capability_uses_embeddings(self):
+        with patch("app.main.test_embedding_model", return_value=(True, "模型可用")) as emb, \
+                patch("app.main.test_chat_model", return_value=(True, "对话可用")) as chat:
+            resp = self.client.post("/ai-config/model-test", data={
+                "provider_id": str(self.provider_id),
+                "model": "qwen3.7-text-embedding",
+                "capability": "similarity_vector",
+            })
+        self.assertTrue(resp.json()["ok"])
+        self.assertEqual(emb.call_count, 1)
+        self.assertEqual(chat.call_count, 0)
+
+    def test_chat_capability_uses_chat(self):
+        with patch("app.main.test_embedding_model", return_value=(True, "模型可用")) as emb, \
+                patch("app.main.test_chat_model", return_value=(True, "对话可用")) as chat:
+            resp = self.client.post("/ai-config/model-test", data={
+                "provider_id": str(self.provider_id),
+                "model": "qwen3.8-flash",
+                "capability": "reviewer",
+            })
+        self.assertTrue(resp.json()["ok"])
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(emb.call_count, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
