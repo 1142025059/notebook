@@ -32,7 +32,7 @@
     {# 排序只换「看」的顺序，切标签、搜索都会带着它走 #}
     <label class="muted sort-label" for="q-sort">排序</label>
     <select name="sort" id="q-sort" onchange="this.form.submit()"
-            title="评分从低到高＝模型打分低的排前面，还没评过分的按 -1 分算、排在最后">
+            title="打分＝模型评分低的排前面，还没评过分的按 -1 分算、排在最后">
       {% for key, label in sort_labels.items() %}
       <option value="{{ key }}" {% if sort == key %}selected{% endif %}>{{ label }}</option>
       {% endfor %}

@@ -130,9 +130,9 @@ templates.env.filters["fromjson"] = _fromjson
 STATUS_LABELS = {"normal": "待解决", "mastered": "已掌握", "wrong": "错题"}
 TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
-# 题目列表的排序方式。空字符串＝默认的「最近更新」；score＝按模型打分从低到高，
+# 题目列表的排序方式。空字符串＝默认顺序（最近更新的在前）；score＝按模型打分从低到高，
 # 未打分的题按 -1 分算，统一排在已打分的题目后面（模型还没评过，优先级最低）。
-LIST_SORTS = {"": "最近更新", "score": "评分从低到高"}
+LIST_SORTS = {"": "默认", "score": "打分"}
 
 # 评审评分档位；AI 给出初始分数，人工可改
 SCORE_LABELS = {
