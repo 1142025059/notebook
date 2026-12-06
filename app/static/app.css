@@ -383,6 +383,10 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .tab.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
 .search { display: flex; gap: 8px; align-items: center; }
 .search input[type="search"] { width: 220px; }
+/* 筛选行右侧：排序下拉 + 搜索框并排，窄屏时整体换行 */
+.filter-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filter-tools .sort-label { font-size: 13px; white-space: nowrap; }
+.filter-tools select { font-size: 13px; padding: 6px 8px; }
 
 .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 20px; background: #eef0f3; color: var(--muted); }
 .badge-mastered { background: var(--good-soft); color: var(--good); }

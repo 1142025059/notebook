@@ -130,6 +130,10 @@ templates.env.filters["fromjson"] = _fromjson
 STATUS_LABELS = {"normal": "待解决", "mastered": "已掌握", "wrong": "错题"}
 TYPE_LABELS = {"pdf": "PDF", "url": "网页", "folder": "文件夹"}
 
+# 题目列表的排序方式。空字符串＝默认的「最近更新」；score＝按模型打分从低到高，
+# 未打分的题按 -1 分算，统一排在已打分的题目后面（模型还没评过，优先级最低）。
+LIST_SORTS = {"": "最近更新", "score": "评分从低到高"}
+
 # 评审评分档位；AI 给出初始分数，人工可改
 SCORE_LABELS = {
     0: "0 · 完全错误",
@@ -173,7 +177,8 @@ def with_params(url: str, **params) -> str:
     return url + ("&" if "?" in url else "?") + urlencode(params)
 
 
-def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> str:
+def build_url(base: str, status: str = "", q: str = "", category: int = 0,
+              sort: str = "") -> str:
     """在 base 路径上拼筛选参数；category 仅总览页使用。"""
     params = {}
     if category:
@@ -182,6 +187,8 @@ def build_url(base: str, status: str = "", q: str = "", category: int = 0) -> st
         params["status"] = status
     if q:
         params["q"] = q
+    if sort:
+        params["sort"] = sort
     return base + (f"?{urlencode(params)}" if params else "")
 
 
@@ -1027,9 +1034,11 @@ def similarity_rebuild_vectors(limit: int = Form(400)):
 # ---------- 题目列表：总览 / 单个分类 ----------
 
 def render_question_list(request: Request, category_id: int = 0,
-                         status: str = "", q: str = ""):
+                         status: str = "", q: str = "", sort: str = ""):
     if status not in STATUS_LABELS:
         status = "normal"  # 默认展示待解决题目
+    if sort not in LIST_SORTS:
+        sort = ""
     q = q.strip()
 
     with db() as conn:
@@ -1040,9 +1049,10 @@ def render_question_list(request: Request, category_id: int = 0,
                 return redirect("/")
 
         sql = """
-            SELECT q.*, m.name AS category_name, s.name AS set_name
+            SELECT q.*, m.name AS category_name, s.name AS set_name, r.score AS score
             FROM questions q JOIN modules m ON m.id = q.module_id
             LEFT JOIN question_sets s ON s.id = q.set_id
+            LEFT JOIN reviews r ON r.question_id = q.id
             WHERE 1 = 1
         """
         args: list = []
@@ -1055,7 +1065,14 @@ def render_question_list(request: Request, category_id: int = 0,
         if q:
             sql += " AND q.title LIKE ?"
             args.append(f"%{q}%")
-        sql += " ORDER BY q.updated_at DESC, q.id DESC"
+        if sort == "score":
+            # 低分排前面（最该补的先看到）。未打分的按 -1 分算、优先级最低：
+            # 若直接拿 -1 参与升序，它们会霸占列表最前面（-1 < 0），反而成了最高优先级，
+            # 所以先按「有没有分」分组，让已打分的整体在前，未打分的统一落到最后。
+            sql += (" ORDER BY (r.score IS NULL) ASC, COALESCE(r.score, -1) ASC,"
+                    " q.updated_at DESC, q.id DESC")
+        else:
+            sql += " ORDER BY q.updated_at DESC, q.id DESC"
 
         counts = {r[0]: r[1] for r in conn.execute(
             "SELECT status, COUNT(*) FROM questions"
@@ -1067,8 +1084,8 @@ def render_question_list(request: Request, category_id: int = 0,
         trash = trash_service.state(conn)
 
     base = f"/categories/{current['id']}" if current is not None else "/overview"
-    tab_urls = {key: build_url(base, key, q) for key in STATUS_LABELS}
-    back = build_url(base, status, q)
+    tab_urls = {key: build_url(base, key, q, sort=sort) for key in STATUS_LABELS}
+    back = build_url(base, status, q, sort=sort)
     # 列表里的题目链接带上来源与精确返回地址，详情页的面包屑/返回据此只走一条链
     q_suffix = "?" + urlencode(
         {"from": "category", "back": back} if current is not None else {"back": back}
@@ -1077,25 +1094,29 @@ def render_question_list(request: Request, category_id: int = 0,
     return page(
         request, "question_list.html",
         questions=questions, current=current, counts=counts,
-        total=sum(counts.values()), status=status, q=q,
+        total=sum(counts.values()), status=status, q=q, sort=sort,
+        sort_labels=LIST_SORTS,
         tab_urls=tab_urls, base=base, back=back, q_suffix=q_suffix,
         trash=trash,
     )
 
 
 @app.get("/overview")
-def overview(request: Request, category: int = 0, status: str = "", q: str = ""):
+def overview(request: Request, category: int = 0, status: str = "", q: str = "",
+             sort: str = ""):
     # 总览页的 category 只是筛选条件，不改变页面结构
     if category:
         return RedirectResponse(
-            build_url(f"/categories/{category}", status, q.strip()), status_code=307
+            build_url(f"/categories/{category}", status, q.strip(), sort=sort),
+            status_code=307,
         )
-    return render_question_list(request, 0, status, q)
+    return render_question_list(request, 0, status, q, sort)
 
 
 @app.get("/categories/{category_id}")
-def category_page(request: Request, category_id: int, status: str = "", q: str = ""):
-    return render_question_list(request, category_id, status, q)
+def category_page(request: Request, category_id: int, status: str = "", q: str = "",
+                  sort: str = ""):
+    return render_question_list(request, category_id, status, q, sort)
 
 
 # ---------- 浏览历史：打开题目详情就记一条，一题一条、按时间倒序 ----------
