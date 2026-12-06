@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+
+{% block title %}MCP · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>MCP</h1>
+    <p class="muted">本机 MCP 服务端的状态、对外暴露的工具，以及通过 MCP 提交进来的待审批批次。这一页只读，不会改动 MCP 服务。</p>
+  </div>
+  <div class="btn-group">
+    <a class="btn" href="/mcp">重新探测</a>
+  </div>
+</div>
+
+{# ---------- 服务端状态 ---------- #}
+<section class="card">
+  <header class="mcp-head">
+    <h2>服务端状态</h2>
+    {% if info.ok %}
+    <span class="badge badge-mastered">在线</span>
+    {% else %}
+    <span class="badge badge-wrong">离线</span>
+    {% endif %}
+    <span class="muted">每次打开页面实时握手探测</span>
+  </header>
+
+  <dl class="mcp-kv">
+    <div><dt>端点</dt><dd><code>{{ info.url }}</code></dd></div>
+    <div><dt>服务名</dt><dd>{{ info.server_name or '—' }}{% if info.server_version %} · v{{ info.server_version }}{% endif %}</dd></div>
+    <div><dt>协议版本</dt><dd>{{ info.protocol_version or '—' }}</dd></div>
+    <div><dt>握手耗时</dt><dd>{% if info.latency_ms is not none %}{{ info.latency_ms }} ms{% else %}—{% endif %}</dd></div>
+    <div><dt>对外工具</dt><dd>{{ info.tools|length }} 个</dd></div>
+    <div><dt>探测方式</dt><dd>{{ 'HTTP 端点握手' if info.mode == 'http' else '进程内读取（端点不可达）' }}</dd></div>
+  </dl>
+
+  {% if info.instructions %}
+  <p class="mcp-note"><strong>给模型的说明（instructions）</strong>{{ info.instructions }}</p>
+  {% endif %}
+
+  {% if not info.ok %}
+  <p class="hint">端点不可达：{{ info.error }}</p>
+  <p class="muted">先跑 <code>dev.bat status</code> 看 MCP 进程在不在；改过 <code>mcp_server/</code> 的代码要 <code>dev.bat restart</code>（MCP 不热重载）。</p>
+  {% endif %}
+</section>
+
+{# ---------- 对外工具 ---------- #}
+<section class="card">
+  <header class="mcp-head">
+    <h2>对外工具（{{ info.tools|length }}）</h2>
+    <span class="muted">写工具只能创建待审批批次，入库仍然要你在网页逐条审批</span>
+  </header>
+
+  <div class="mcp-tools">
+    {% for t in info.tools %}
+    <article class="tool-card">
+      <header class="tool-card-head">
+        <code class="tool-card-name">{{ t.name }}</code>
+        <span class="tool-tag {{ 'read' if t.read_only else 'write' }}">{{ '只读' if t.read_only else '写' }}</span>
+      </header>
+      <p class="tool-card-desc">{{ t.description or '（没有描述）' }}</p>
+
+      {% if t.params %}
+      <table class="mcp-params">
+        <thead><tr><th>参数</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+        <tbody>
+          {% for p in t.params %}
+          <tr>
+            <td><code>{{ p.name }}</code></td>
+            <td class="mcp-type">{{ p.type }}</td>
+            <td>{{ '是' if p.required else '否' }}</td>
+            <td>{{ p.desc or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="tool-card-params"><span>参数</span>无</p>
+      {% endif %}
+
+      <details class="fold">
+        <summary><span class="fold-label">输入 Schema</span></summary>
+        <pre class="mcp-pre"><code>{{ t.schema }}</code></pre>
+      </details>
+    </article>
+    {% else %}
+    <p class="tool-empty">没读到工具清单：服务离线且进程内也读不到。</p>
+    {% endfor %}
+  </div>
+</section>
+
+{# ---------- 客户端接入 ---------- #}
+<section class="card">
+  <header class="mcp-head">
+    <h2>客户端接入</h2>
+    <span class="muted">当前只监听 127.0.0.1、没有鉴权，仅适合本机使用</span>
+  </header>
+  {% for s in snippets %}
+  <div class="mcp-snippet">
+    <div class="mcp-snippet-head">
+      <span><strong>{{ s.name }}</strong><span class="muted"> · {{ s.hint }}</span></span>
+      <button type="button" class="btn small" data-copy>复制</button>
+    </div>
+    <pre class="mcp-pre"><code>{{ s.text }}</code></pre>
+  </div>
+  {% endfor %}
+</section>
+
+{# ---------- 提交记录 ---------- #}
+<section class="card">
+  <header class="mcp-head">
+    <h2>MCP 提交记录</h2>
+    <a class="btn small push-right" href="/approvals?back={{ '/mcp'|urlencode }}">去审批列表</a>
+  </header>
+  <p class="muted">
+    共 {{ stats.batches }} 批：待审批 {{ stats.pending }}、已通过 {{ stats.completed }}、已驳回 {{ stats.rejected }}；
+    条目 {{ stats.items }} 条，其中已入库 {{ stats.items_approved }}、待审批 {{ stats.items_pending }}。
+    下面是最近 {{ batches|length }} 批。
+  </p>
+
+  <ul class="qlist">
+    {% for b in batches %}
+    <li class="qitem">
+      <a class="qitem-title" href="/approvals/{{ b.id }}?back={{ '/mcp'|urlencode }}">
+        {{ b.label or ('批次 #' ~ b.id) }}
+      </a>
+      <div class="qitem-meta">
+        {% if b.status == 'completed' %}
+        <span class="badge badge-mastered">已通过</span>
+        {% elif b.status == 'rejected' %}
+        <span class="badge badge-wrong">已驳回</span>
+        {% else %}
+        <span class="badge badge-mid">待审批</span>
+        {% endif %}
+        <span class="badge {{ 'badge-question' if b.kind == 'question' else 'badge-summary' }}">
+          {{ '题目' if b.kind == 'question' else '知识总结' }}
+        </span>
+        <span class="muted">{{ b.category_name }}</span>
+        <span class="muted">待审批 {{ b.pending }} / 入库 {{ b.approved }} / 跳过 {{ b.skipped }} / 共 {{ b.total }} 条</span>
+        <span class="muted">来源 {{ b.source or 'mcp' }}</span>
+        <span class="muted">{{ b.created_at[:16] }}</span>
+      </div>
+    </li>
+    {% else %}
+    <li class="empty"><p>还没有通过 MCP 提交过内容。Agent 调用 stage_questions / stage_summaries 后会出现在这里。</p></li>
+    {% endfor %}
+  </ul>
+</section>
+
+<script>
+  // 接入配置一键复制：只依赖 navigator.clipboard，失败就退回选中让用户自己复制。
+  document.addEventListener('click', function (event) {
+    var btn = event.target.closest('[data-copy]');
+    if (!btn) return;
+    var box = btn.closest('.mcp-snippet');
+    var code = box && box.querySelector('code');
+    if (!code) return;
+    var label = btn.textContent;
+    var done = function (text) {
+      btn.textContent = text;
+      setTimeout(function () { btn.textContent = label; }, 1400);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code.textContent).then(function () { done('已复制'); },
+                                                           function () { done('复制失败'); });
+    } else {
+      var range = document.createRange();
+      range.selectNodeContents(code);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      done('已选中，请按 Ctrl+C');
+    }
+  });
+</script>
+{% endblock %}

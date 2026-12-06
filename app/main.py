@@ -62,6 +62,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                stream_turn as stream_debate_turn)
 from .api import router as api_router
 from . import gallery as gallery_service
+from . import mcp_admin
 from . import similarity as similarity_service
 from . import trash as trash_service
 from .db import backup_to, db, init_db, now, ROOT
@@ -358,6 +359,22 @@ def approval_clear_history(back: str = Form("")):
     with db() as conn:
         count = clear_processed_batches(conn)
     return _approval_redirect(None, back, note=f"已清空 {count} 条审批记录")
+
+
+# ---------- MCP：服务端总览（只读） ----------
+
+@app.get("/mcp")
+async def mcp_page(request: Request):
+    """探测本机 MCP 服务端、列出对外工具、汇总 MCP 提交的审批批次。"""
+    info = await mcp_admin.probe()
+
+    def load():
+        with db() as conn:
+            return mcp_admin.recent_batches(conn), mcp_admin.batch_stats(conn)
+
+    batches, stats = await run_in_threadpool(load)
+    return page(request, "mcp.html", info=info, batches=batches, stats=stats,
+                snippets=mcp_admin.client_snippets(info["url"]))
 
 
 @app.get("/export")
