@@ -403,6 +403,7 @@ CREATE TABLE IF NOT EXISTS agent_steps (
     args       TEXT NOT NULL,
     ok         INTEGER NOT NULL DEFAULT 1,
     result     TEXT NOT NULL DEFAULT '',
+    ms         INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_agent_step_msg ON agent_steps(message_id);
@@ -543,6 +544,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_agent_transcript(conn)
     _migrate_capability_tools(conn)
     _migrate_chat_reasoning(conn)
+    _migrate_agent_step_ms(conn)
     _migrate_review_reasoning(conn)
     _migrate_debate_reasoning(conn)
     _migrate_seed_review_debate_config(conn)
@@ -591,6 +593,16 @@ def _migrate_chat_reasoning(conn: sqlite3.Connection) -> None:
             conn.execute(
                 f"ALTER TABLE {table} ADD COLUMN reasoning TEXT NOT NULL DEFAULT ''"
             )
+
+
+def _migrate_agent_step_ms(conn: sqlite3.Connection) -> None:
+    """工具轨迹补一列耗时（毫秒）：页面按「它查了什么、花了多久」展示。
+
+    老库补 0 即可——界面上耗时为 0 就不显示，历史轨迹的其余部分不受影响。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(agent_steps)")}
+    if cols and "ms" not in cols:
+        conn.execute("ALTER TABLE agent_steps ADD COLUMN ms INTEGER NOT NULL DEFAULT 0")
 
 
 def _migrate_review_reasoning(conn: sqlite3.Connection) -> None:

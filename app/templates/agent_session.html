@@ -34,10 +34,10 @@
   <summary>可检索的来源</summary>
   <div class="agent-trace-body" style="padding-top:4px">
     {% for s in sources %}
-    <div class="agent-step">
-      <span class="agent-step-tool">{{ '文件夹' if s.source_type == 'folder' else s.source_type|upper }}</span>
-      <span class="agent-step-args">{{ s.name }}</span>
-      <span class="agent-step-out" title="{{ s.uri }}">{{ s.uri if s.source_type == 'folder' else (s.content|length ~ ' 字') }}</span>
+    <div class="agent-src">
+      <span class="agent-src-kind">{{ '文件夹' if s.source_type == 'folder' else s.source_type|upper }}</span>
+      <span class="agent-src-name">{{ s.name }}</span>
+      <span class="agent-src-uri" title="{{ s.uri }}">{{ s.uri if s.source_type == 'folder' else (s.content|length ~ ' 字') }}</span>
     </div>
     {% else %}
     <p class="muted">知识库还是空的：Agent 只会用通用知识回答。去<a href="/knowledge">知识库</a>添加来源。</p>
@@ -57,7 +57,7 @@
       {% for m in messages %}
       {% if m.role == 'assistant' %}
         {% if m.reasoning %}
-        {# 思考过程：默认折叠，挂在这一轮最上面 #}
+        {# 思考过程：默认折叠，排在它那一轮正文的前面 #}
         <details class="think">
           <summary>
             <span class="think-label">思考过程</span>
@@ -72,14 +72,27 @@
         {% endif %}
         {% if m.steps %}
         <details class="agent-trace">
-          <summary>{{ m.steps|length }} 次工具调用{% if m.capped %} · 到达上限{% endif %}</summary>
+          <summary>
+            <span class="trace-ico"></span>
+            <span class="trace-title">检索完成{% if m.capped %} · 到达上限{% endif %}</span>
+            <span class="trace-meta">{{ m.trace.calls }} 次工具调用 · {{ m.trace.rounds }} 轮{% if m.trace.failed %} · {{ m.trace.failed }} 次失败{% endif %}{% if m.trace.ms %} · 工具耗时 {{ '%.1f'|format(m.trace.ms / 1000) }}s{% endif %}</span>
+            <span class="trace-digest">{% for v in m.trace.verbs %}<span class="trace-chip">{{ v.verb }} {{ v.count }}</span>{% endfor %}</span>
+          </summary>
           <div class="agent-trace-body">
             {% for s in m.steps %}
-            <div class="agent-step {% if not s.ok %}bad{% endif %}">
-              <span class="agent-step-n">{{ s.seq }}</span>
-              <span class="agent-step-tool">{{ s.tool }}</span>
-              <span class="agent-step-args">{{ s.args_brief }}</span>
-            </div>
+            {% if loop.first or s.round != loop.previtem.round %}
+            <div class="agent-round">第 {{ s.round }} 轮</div>
+            {% endif %}
+            <details class="agent-step {% if not s.ok %}bad{% endif %}{% if s.result %} has-result{% endif %}">
+              <summary>
+                <span class="agent-step-ico"></span>
+                <span class="agent-step-verb">{{ s.verb }}</span>
+                <span class="agent-step-args">{{ s.args_brief }}</span>
+                <span class="agent-step-out">{{ s.summary }}</span>
+                {% if s.ms %}<span class="agent-step-ms">{{ s.ms }} ms</span>{% endif %}
+              </summary>
+              {% if s.result %}<pre class="agent-step-result">{{ s.result }}</pre>{% endif %}
+            </details>
             {% endfor %}
           </div>
         </details>
@@ -117,13 +130,14 @@
 
 <script>
 // 与知识问答页同一套流式渲染，区别是多两种事件：
-//   step —— 开始一次工具调用（在轨迹里挂一行）
-//   tool —— 该次调用结束（补上成败和结果摘要）
+//   step —— 开始一次工具调用（在轨迹里挂一行，带第几轮）
+//   tool —— 该次调用结束（补上成败、结果摘要、完整结果和耗时）
 // 模型经常「先说一句 → 调工具 → 接着说」，所以正文与轨迹都按发生顺序一段
 // 一段往下排：每次检索新开一个轨迹块，块上面是它刚说的话、下面是它接着说
 // 的话。刷新后历史页按同一顺序渲染（见 main.py 的 _agent_turn_bubbles）。
 (function () {
   var SID = {{ current.id }};
+  var VERBS = { grep: '搜索', read: '读取', list_files: '浏览' };
   var log = document.getElementById('chat-log');
   var form = document.getElementById('chat-form');
   var input = document.getElementById('chat-input');
@@ -198,6 +212,12 @@
     log.scrollTop = log.scrollHeight;
     return div;
   }
+  function span(cls, text) {
+    var el = document.createElement('span');
+    el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
@@ -215,10 +235,14 @@
     var stream = null;          // 当前还在长的正文气泡
     var segments = [];          // 本轮的全部正文气泡，按出现顺序
     var typing = hint('正在检索源码…');
-    // 思考块：开了思考模式才有 reasoning 事件，多轮的思考拼在同一块里
-    var think = null, thinkBody = null, thinkMeta = null;
+    var startedAt = Date.now();
+    var round = 1;              // 模型当前在第几轮（step 事件带过来）
 
-    var traceEl = null, traceBody = null, traceSum = null, rows = {}, traceCount = 0;
+    // 思考块：每轮一个，开了思考模式才有 reasoning 事件
+    var think = null, thinkBody = null, thinkMeta = null, thinkRound = 0;
+
+    // 轨迹块：结构与历史页渲染出来的完全一致（见模板上半部分）
+    var trace = null;
 
     function ensureThink() {
       if (think) return;
@@ -226,11 +250,8 @@
       think.className = 'think live';
       think.open = true;
       var sum = document.createElement('summary');
-      var label = document.createElement('span');
-      label.className = 'think-label';
-      label.textContent = '思考中';
-      thinkMeta = document.createElement('span');
-      thinkMeta.className = 'think-meta';
+      var label = span('think-label', '思考中');
+      thinkMeta = span('think-meta', '');
       sum.appendChild(label);
       sum.appendChild(thinkMeta);
       think.appendChild(sum);
@@ -238,6 +259,7 @@
       thinkBody.className = 'think-body';
       think.appendChild(thinkBody);
       log.appendChild(think);      // 思考先到，自然排在最上面
+      thinkRound = round;
     }
 
     function finishThink() {
@@ -252,23 +274,53 @@
 
     // 新开一段轨迹：模型又去查资料了，块挂在当前位置（上面是它刚说的话）
     function openTrace() {
-      traceEl = document.createElement('details');
-      traceEl.className = 'agent-trace live';
-      traceEl.open = true;
-      traceSum = document.createElement('summary');
-      traceEl.appendChild(traceSum);
-      traceBody = document.createElement('div');
-      traceBody.className = 'agent-trace-body';
-      traceEl.appendChild(traceBody);
-      log.appendChild(traceEl);
-      traceCount = 0;
+      var el = document.createElement('details');
+      el.className = 'agent-trace live';
+      el.open = true;
+      var sum = document.createElement('summary');
+      sum.appendChild(span('trace-ico'));
+      sum.appendChild(span('trace-title', '正在检索…'));
+      sum.appendChild(span('trace-meta', ''));
+      sum.appendChild(span('trace-digest'));
+      el.appendChild(sum);
+      var body = document.createElement('div');
+      body.className = 'agent-trace-body';
+      el.appendChild(body);
+      log.appendChild(el);
+      trace = {
+        el: el, body: body,
+        title: sum.querySelector('.trace-title'),
+        meta: sum.querySelector('.trace-meta'),
+        digest: sum.querySelector('.trace-digest'),
+        rows: {}, calls: 0, failed: 0, ms: 0, round: 0, verbs: {},
+        timer: setInterval(paintTrace, 1000)
+      };
+      paintTrace();
     }
 
-    // 一段检索结束（开始出正文 / 本轮收尾）：把「进行中」摘掉
-    function closeTrace() {
-      if (!traceEl) return;
-      traceSum.textContent = traceCount + ' 次工具调用';
-      traceEl = null;
+    function paintTrace() {
+      if (!trace) return;
+      var secs = Math.round((Date.now() - startedAt) / 1000);
+      trace.meta.textContent = '第 ' + trace.round + ' 轮 · ' + trace.calls +
+        ' 次工具调用 · ' + secs + 's';
+    }
+
+    // 一段检索结束（开始出正文 / 本轮收尾）：定稿成「检索完成」并折叠
+    function closeTrace(capped) {
+      if (!trace) return;
+      clearInterval(trace.timer);
+      trace.el.classList.remove('live');
+      trace.el.open = false;
+      trace.title.textContent = '检索完成' + (capped ? ' · 到达上限' : '');
+      var parts = [trace.calls + ' 次工具调用', trace.round + ' 轮'];
+      if (trace.failed) parts.push(trace.failed + ' 次失败');
+      if (trace.ms) parts.push('工具耗时 ' + (trace.ms / 1000).toFixed(1) + 's');
+      trace.meta.textContent = parts.join(' · ');
+      trace.digest.textContent = '';
+      Object.keys(trace.verbs).forEach(function (verb) {
+        trace.digest.appendChild(span('trace-chip', verb + ' ' + trace.verbs[verb]));
+      });
+      trace = null;
     }
 
     // 一段正文说完（要去调工具了）：就地定稿，之后的正文另起一段
@@ -277,6 +329,50 @@
       if (stream.text().trim()) stream.finish();
       else stream.el.remove();       // 一个字都没出：别留空气泡
       stream = null;
+    }
+
+    function addStep(data) {
+      if (!trace) openTrace();
+      // 换了轮次就在轨迹里画一条分隔：模型每一轮查什么、按什么顺序查一目了然
+      if (data.round && data.round !== trace.round) {
+        trace.round = data.round;
+        trace.body.appendChild(span('agent-round', '第 ' + data.round + ' 轮'));
+      }
+      trace.calls += 1;
+      var verb = VERBS[data.tool] || data.tool;
+      trace.verbs[verb] = (trace.verbs[verb] || 0) + 1;
+      paintTrace();
+
+      var row = document.createElement('details');
+      row.className = 'agent-step running';
+      var sum = document.createElement('summary');
+      sum.appendChild(span('agent-step-ico'));
+      sum.appendChild(span('agent-step-verb', verb));
+      sum.appendChild(span('agent-step-args', data.args || ''));
+      sum.appendChild(span('agent-step-out', '…'));
+      row.appendChild(sum);
+      trace.body.appendChild(row);
+      trace.rows[data.seq] = row;
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function finishStep(data) {
+      if (!trace) return;
+      var row = trace.rows[data.seq];
+      if (!row) return;
+      row.classList.remove('running');
+      if (!data.ok) { row.classList.add('bad'); trace.failed += 1; }
+      trace.ms += data.ms || 0;
+      var out = row.querySelector('.agent-step-out');
+      if (out) out.textContent = data.summary || '';
+      if (data.ms) row.querySelector('summary').appendChild(span('agent-step-ms', data.ms + ' ms'));
+      if (data.result) {
+        row.classList.add('has-result');
+        var pre = document.createElement('pre');
+        pre.className = 'agent-step-result';
+        pre.textContent = data.result;
+        row.appendChild(pre);
+      }
     }
 
     function handleFrame(frame) {
@@ -291,40 +387,22 @@
 
       if (ev === 'reasoning') {
         if (typing) { typing.remove(); typing = null; }
+        if (think && thinkRound !== round) {      // 上一轮的思考收起来，另起一块
+          finishThink();
+          think = null;
+        }
         ensureThink();
         thinkBody.textContent += data.t;
         if (thinkMeta) thinkMeta.textContent = thinkBody.textContent.length + ' 字';
         log.scrollTop = log.scrollHeight;
       } else if (ev === 'step') {
         if (typing) { typing.remove(); typing = null; }
+        finishThink();
         sealStream();          // 之前的正文先定稿，工具块插在它后面
-        if (!traceEl) openTrace();
-        traceCount += 1;
-        traceSum.textContent = traceCount + ' 次工具调用（进行中）';
-        var row = document.createElement('div');
-        row.className = 'agent-step';
-        var n = document.createElement('span');
-        n.className = 'agent-step-n';
-        n.textContent = data.seq;
-        var tool = document.createElement('span');
-        tool.className = 'agent-step-tool';
-        tool.textContent = data.tool;
-        var args = document.createElement('span');
-        args.className = 'agent-step-args';
-        args.textContent = data.args || '';
-        row.appendChild(n); row.appendChild(tool); row.appendChild(args);
-        traceBody.appendChild(row);
-        rows[data.seq] = row;
-        log.scrollTop = log.scrollHeight;
+        if (data.round) round = data.round;
+        addStep(data);
       } else if (ev === 'tool') {
-        var r = rows[data.seq];
-        if (r) {
-          if (!data.ok) r.classList.add('bad');
-          var out = document.createElement('span');
-          out.className = 'agent-step-out';
-          out.textContent = data.summary || '';
-          r.appendChild(out);
-        }
+        finishStep(data);
       } else if (ev === 'delta') {
         if (typing) { typing.remove(); typing = null; }
         finishThink();      // 开始出正文就收起思考
@@ -338,7 +416,7 @@
         finished = true;
         if (typing) { typing.remove(); typing = null; }
         finishThink();
-        closeTrace();
+        closeTrace(data.truncated);
         var tail = stream;
         if (!tail) {
           tail = nbStreamBubble(log);
@@ -405,7 +483,7 @@
       // 失败：服务端已回滚本轮消息，把乐观上屏的内容收走，问题还回输入框
       if (userDiv) userDiv.remove();
       segments.forEach(function (seg) { seg.el.remove(); });
-      if (traceEl) traceEl.remove();
+      if (trace) { clearInterval(trace.timer); trace.el.remove(); trace = null; }
       if (think) think.remove();
       if (!input.value.trim()) input.value = content;
       if (composer) composer.autosize();

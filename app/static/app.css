@@ -1829,19 +1829,40 @@ body.lightbox-open { overflow: hidden; }
   .lightbox-bar { padding: 8px 10px; }
 }
 
-/* 源码问答 Agent：工具调用轨迹（插在回答气泡上方） */
+/* 源码问答 Agent：工具调用轨迹。
+   时间线式：思考 → 正文 → 工具组（按轮分隔）→ 正文，和主流 Agent 的输出
+   顺序一致。检索进行中整块展开并带转圈，结束后折叠成一行摘要（次数 / 轮数 /
+   耗时 / 各类工具各几次），每条调用都能再点开看它到底读到了什么。 */
 .agent-ws { padding: 0; }
 .agent-ws > summary { padding: 10px 16px; cursor: pointer; font-size: 13px; color: var(--muted); }
 .agent-ws > .kform { padding: 0 16px 14px; }
+
+.agent-src {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.agent-src-kind { color: var(--ai); }
+.agent-src-name { color: var(--text); }
+.agent-src-uri { opacity: .8; word-break: break-all; }
 
 .agent-trace {
   align-self: stretch;
   max-width: 78%;
   background: var(--surface);
-  border: 1px dashed var(--border);
+  border: 1px solid var(--border);
   border-radius: 10px;
 }
+.agent-trace.live { border-style: dashed; }
 .agent-trace > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 6px 10px;
   font-size: 12px;
   color: var(--muted);
@@ -1849,31 +1870,97 @@ body.lightbox-open { overflow: hidden; }
   list-style: none;
 }
 .agent-trace > summary::-webkit-details-marker { display: none; }
-.agent-trace > summary::before { content: '▸ '; }
-.agent-trace[open] > summary::before { content: '▾ '; }
+.agent-trace > summary::before { content: '▸'; font-size: 11px; }
+.agent-trace[open] > summary::before { content: '▾'; }
+.trace-ico {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--good);
+}
+.agent-trace.live .trace-ico {
+  background: none;
+  border: 1.5px solid var(--primary);
+  border-top-color: transparent;
+  animation: trace-spin .8s linear infinite;
+}
+@keyframes trace-spin { to { transform: rotate(360deg); } }
+.trace-title { color: var(--text); }
+.agent-trace.live .trace-title { color: var(--primary); }
+.trace-digest { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.trace-chip {
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--muted);
+  background: var(--bg);
+}
 .agent-trace-body {
   padding: 0 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
-.agent-step {
+.agent-round {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: .75;
+}
+.agent-step > summary {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 6px;
   font-family: ui-monospace, Consolas, "Courier New", monospace;
   font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+.agent-step > summary::-webkit-details-marker { display: none; }
+.agent-step.has-result > summary::after { content: '▸'; font-size: 10px; opacity: .5; }
+.agent-step.has-result[open] > summary::after { content: '▾'; }
+.agent-step-ico {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--good);
+  transform: translateY(-1px);
+}
+.agent-step.running .agent-step-ico {
+  background: none;
+  border: 1.5px solid var(--primary);
+  border-top-color: transparent;
+  animation: trace-spin .8s linear infinite;
+}
+.agent-step.bad .agent-step-ico { background: var(--bad); }
+.agent-step-verb { color: var(--ai); font-family: inherit; }
+.agent-step-args { color: var(--text); word-break: break-all; }
+.agent-step-out { opacity: .8; }
+.agent-step-ms { opacity: .6; }
+.agent-step.bad .agent-step-verb,
+.agent-step.bad .agent-step-out { color: var(--bad); }
+.agent-step-result {
+  margin: 2px 0 6px 12px;
+  padding: 6px 8px;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 11.5px;
   line-height: 1.55;
   color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-all;
 }
-.agent-step-n { opacity: .6; }
-.agent-step-n::after { content: '.'; }
-.agent-step-tool { color: var(--ai); }
-.agent-step-args { color: var(--text); word-break: break-all; }
-.agent-step-out { flex-basis: 100%; padding-left: 18px; opacity: .8; }
-.agent-step.bad .agent-step-tool,
-.agent-step.bad .agent-step-out { color: var(--bad); }
 
 /* 可用工具：窄屏时左栏堆到上面，勾选后下方看说明 */
 @media (max-width: 720px) {

@@ -20,6 +20,7 @@
 """
 
 import json
+import time
 
 from . import llm
 from .context import estimate_tokens, usable_budget
@@ -259,10 +260,10 @@ def run(sources: list, history: list[dict], question: str, cfgs,
     生成器 yield 事件（供 SSE 转发）：
       ("text", 文本增量)                      回答正文，流式
       ("reasoning", 文本增量)                 思考过程，流式（只有开了思考模式才有）
-      ("step", {"seq","tool","args"})          开始一次工具调用
-      ("tool", {"seq","ok","summary"})         该次调用结束
+      ("step", {"seq","tool","args","round"})  开始一次工具调用
+      ("tool", {"seq","ok","summary","result","ms","round"})  该次调用结束
     生成器结束时 return：
-      {"answer","steps","usage","model","truncated","reasoning"}
+      {"answer","steps","usage","model","truncated","reasoning","rounds","messages"}
     """
     sources = list(sources or [])
     tools = select_tools(tool_names)
@@ -289,6 +290,9 @@ def run(sources: list, history: list[dict], question: str, cfgs,
             })
         turn_tools = [] if final_only else tools
 
+        # 本轮的思考单独收一份：落库时挂回这一轮的 assistant，页面才能按
+        # 「思考 → 正文 → 工具」的真实顺序画出来（不是全轮拼成一坨挂最上面）
+        round_reasoning: list[str] = []
         gen = llm.chat_tools_stream(messages, cfgs, turn_tools,
                                     timeout=180, used_out=used, thinking=thinking)
         while True:
@@ -298,8 +302,9 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 result = stop.value
                 break
             if isinstance(delta, llm.ReasoningDelta):
-                # 思考段：单独外发，不混进回答正文；多轮的思考拼在一起展示
+                # 思考段：单独外发，不混进回答正文
                 reasoning_parts.append(delta)
+                round_reasoning.append(delta)
                 yield ("reasoning", str(delta))
                 continue
             answer_parts.append(delta)
@@ -337,10 +342,15 @@ def run(sources: list, history: list[dict], question: str, cfgs,
             assistant_message = {"role": "assistant",
                                  "content": result.get("content") or ""}
         messages.append(assistant_message)
-        persisted.append(assistant_message)
+        # 落库用的那条多带一份本轮思考（发给模型的 messages 里不能带这个字段）
+        persisted.append(dict(
+            assistant_message,
+            reasoning=(result.get("reasoning") or "".join(round_reasoning)).strip(),
+        ))
         # 本轮 assistant 在 transcript 里的下标：工具轨迹要挂回这一条，
         # 页面才能按「正文 → 工具 → 正文」的真实顺序画出来
         assistant_round = len(persisted) - 1
+        round_no = round_index + 1        # 给界面看的轮次（从 1 数）
 
         if not calls or final_only:
             break
@@ -356,7 +366,9 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 args = {}
                 error_text = str(exc)
 
-            yield ("step", {"seq": seq, "tool": name or "?", "args": _brief_args(name, args)})
+            yield ("step", {"seq": seq, "tool": name or "?",
+                            "args": _brief_args(name, args), "round": round_no})
+            started = time.perf_counter()
 
             if error_text:
                 text, ok = error_text, False
@@ -378,6 +390,8 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                     seen_calls[key] = clip(text, 120)[0].replace("\n", " ")
 
             payload, was_cut = clip(text)
+            elapsed = int((time.perf_counter() - started) * 1000)
+            summary = payload.splitlines()[0][:160] if payload else ""
             steps.append({
                 "seq": seq,
                 "tool": name or "?",
@@ -386,9 +400,13 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 "result": payload[:STORE_RESULT_CHARS],
                 "truncated": was_cut,
                 "round": assistant_round,
+                "ms": elapsed,
             })
-            yield ("tool", {"seq": seq, "ok": ok,
-                            "summary": payload.splitlines()[0][:160] if payload else ""})
+            # result 一并外发：界面上每条工具调用都能展开看它到底读到了什么，
+            # 而不只是第一行摘要
+            yield ("tool", {"seq": seq, "ok": ok, "summary": summary,
+                            "result": payload[:STORE_RESULT_CHARS],
+                            "ms": elapsed, "round": round_no})
 
             tool_message = {
                 "role": "tool",
@@ -415,4 +433,5 @@ def run(sources: list, history: list[dict], question: str, cfgs,
         "truncated": round_index >= steps_limit,
         "messages": persisted,
         "reasoning": "".join(reasoning_parts),
+        "rounds": round_index + 1,
     }

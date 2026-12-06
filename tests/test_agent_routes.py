@@ -138,6 +138,84 @@ class AgentRouteTest(unittest.TestCase):
         self.assertIn("2 次工具调用", log_html)
         self.assertLess(log_html.index("次工具调用"), log_html.index("实现。"))
 
+    def test_trace_is_a_timeline_with_rounds_results_and_timing(self):
+        """轨迹按主流 Agent 的样子画：轮次分隔、动词、结果摘要、耗时、完整结果。"""
+        session_id = self.create_session()
+        turns = [
+            {"calls": [{"id": "c1", "name": "grep",
+                        "arguments": json.dumps({"pattern": "dictRehash"})}]},
+            {"calls": [{"id": "c2", "name": "read",
+                        "arguments": json.dumps({"source": "redis", "path": "src/dict.c",
+                                                 "start": 1, "end": 1})}]},
+            {"text": ["在 `redis/src/dict.c:1` 实现。"]},
+        ]
+        with patch.object(knowledge_agent.llm, "chat_tools_stream",
+                          fake_stream(turns, [])), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(f"/agent/{session_id}/send",
+                                   json={"content": "rehash 在哪实现？", "turn_id": "t-tl"})
+
+        events = parse_sse(res.text)
+        tool_events = [data for kind, data in events if kind == "tool"]
+        # tool 事件带上完整结果与耗时，界面才能展开看它到底读到了什么
+        self.assertTrue(all("result" in data and "ms" in data for data in tool_events))
+        self.assertTrue(all(data["round"] == 1 for data in tool_events[:1]))
+        self.assertEqual([data["round"] for data in tool_events], [1, 2])
+
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        self.assertIn("第 1 轮", log_html)
+        self.assertIn("第 2 轮", log_html)
+        self.assertIn("搜索", log_html)                 # 动词，而不是裸工具名
+        self.assertIn("读取", log_html)
+        self.assertIn("agent-step-result", log_html)    # 每条调用可展开看完整结果
+        self.assertIn("2 轮", log_html)                 # 轨迹头部摘要带轮数
+        self.assertIn("工具耗时", log_html)
+
+    def test_reasoning_is_kept_per_round(self):
+        """思考过程按轮落库、挂回各自那一段，不拼成一坨塞在最上面。"""
+        session_id = self.create_session()
+        from app.ai import llm as llm_mod
+
+        def thinking_stream(messages, cfgs, tools, timeout=180, usage_out=None,
+                            used_out=None, thinking=False):
+            turn = turns.pop(0)
+
+            def gen():
+                for piece in turn.get("think", []):
+                    yield llm_mod.ReasoningDelta(piece)
+                for piece in turn.get("text", []):
+                    yield piece
+                return {"content": "".join(turn.get("text", [])),
+                        "tool_calls": turn.get("calls", []),
+                        "reasoning": "".join(turn.get("think", [])),
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+            return gen()
+
+        turns = [
+            {"think": ["先想第一轮"], "text": ["我先查一下。"],
+             "calls": [{"id": "c1", "name": "grep",
+                        "arguments": json.dumps({"pattern": "dictRehash"})}]},
+            {"think": ["再想第二轮"], "text": ["结论在这里。"]},
+        ]
+        with patch.object(knowledge_agent.llm, "chat_tools_stream", thinking_stream), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            self.client.post(f"/agent/{session_id}/send",
+                             json={"content": "rehash 在哪？", "turn_id": "t-th",
+                                   "thinking": True})
+
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT content, reasoning FROM agent_messages "
+                "WHERE session_id = ? AND role = 'assistant' ORDER BY id",
+                (session_id,)).fetchall()
+        self.assertEqual([r["reasoning"] for r in rows], ["先想第一轮", "再想第二轮"])
+
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        # 第一轮的思考排在它那句正文前面，第二轮的思考排在工具块之后
+        self.assertLess(log_html.index("先想第一轮"), log_html.index("我先查一下。"))
+        self.assertLess(log_html.index("次工具调用"), log_html.index("再想第二轮"))
+
     def test_text_before_tool_call_is_not_duplicated(self):
         """模型先说一句再调工具：这句话只该出现一次，且排在工具块前面。
 
