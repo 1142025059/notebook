@@ -338,6 +338,9 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                                  "content": result.get("content") or ""}
         messages.append(assistant_message)
         persisted.append(assistant_message)
+        # 本轮 assistant 在 transcript 里的下标：工具轨迹要挂回这一条，
+        # 页面才能按「正文 → 工具 → 正文」的真实顺序画出来
+        assistant_round = len(persisted) - 1
 
         if not calls or final_only:
             break
@@ -382,6 +385,7 @@ def run(sources: list, history: list[dict], question: str, cfgs,
                 "ok": ok,
                 "result": payload[:STORE_RESULT_CHARS],
                 "truncated": was_cut,
+                "round": assistant_round,
             })
             yield ("tool", {"seq": seq, "ok": ok,
                             "summary": payload.splitlines()[0][:160] if payload else ""})
@@ -397,10 +401,12 @@ def run(sources: list, history: list[dict], question: str, cfgs,
     answer = "".join(answer_parts).strip()
     if not answer:
         raise AgentError("模型没有给出回答（可能是模型不支持工具调用，或本轮全部失败）")
-    if persisted and persisted[-1]["role"] == "assistant":
-        # 最终回答的正文以完整拼接结果为准（界面上看到的就是这个），
-        # 避免库里存的是最后一轮的增量、界面显示的是拼接后的全文
-        persisted[-1] = dict(persisted[-1], content=answer)
+    if (len(persisted) > 1 and persisted[-1]["role"] == "assistant"
+            and not (persisted[-1].get("content") or "").strip()
+            and not persisted[-1].get("tool_calls")):
+        # 最后一轮一个字都没吐（正文都在前面几轮）：不落一条空 assistant，
+        # 严格实现会把它当成非法消息；用户看到的内容前面几条已经覆盖
+        persisted.pop()
     return {
         "answer": answer,
         "steps": steps,

@@ -875,15 +875,6 @@ window.nbStreamBubble = function (log) {
         schedule();
       }
     },
-    seal: function () {
-      // 就地定稿：模型说到一半去调工具、或用户点了停止时，这段正文到此为止。
-      // 只收掉光标和节流，不再跑一遍服务端渲染（后面可能还要合并进最终气泡）
-      if (finished) return;
-      finished = true;
-      if (timer) { clearTimeout(timer); timer = null; }
-      div.classList.remove('streaming');
-      showCaret(false);
-    },
     finish: function (full) {
       finished = true;
       if (typeof full === 'string' && full) text = full;
@@ -1100,7 +1091,7 @@ window.nbChatPanel = function (opts) {
       if (stopped) {
         // 停止：服务端已经把生成到的部分落库，界面保留问题与半截回答
         finishThink();
-        if (stream) stream.seal();
+        if (stream) stream.finish();
         hint('已停止生成');
         return;
       }

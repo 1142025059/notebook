@@ -45,6 +45,12 @@ def parse_sse(body: str):
     return events
 
 
+def chat_log(page: str) -> str:
+    """页面里聊天区那一段 HTML（避开内联脚本里的同名文案）。"""
+    start = page.index('id="chat-log"')
+    return page[start:page.index('class="chat-input-row', start)]
+
+
 class AgentRouteTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -126,15 +132,17 @@ class AgentRouteTest(unittest.TestCase):
         self.assertTrue(rows[2]["tool_call_id"])
         self.assertEqual([s["tool"] for s in steps], ["grep", "read"])
 
-        detail = self.client.get(f"/agent/{session_id}")
-        self.assertIn("2 次工具调用", detail.text)
-        self.assertIn("redis/src/dict.c:1", detail.text)
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        # 两轮检索之间没有说话，合成一个轨迹块；回答排在它后面
+        self.assertEqual(log_html.count("次工具调用"), 1)
+        self.assertIn("2 次工具调用", log_html)
+        self.assertLess(log_html.index("次工具调用"), log_html.index("实现。"))
 
     def test_text_before_tool_call_is_not_duplicated(self):
-        """模型先说一句再调工具：这句话只该出现在最终回答里一次。
+        """模型先说一句再调工具：这句话只该出现一次，且排在工具块前面。
 
-        落库时每一轮的 assistant 正文都留着（重放历史用），最终回答又是全文
-        拼接；页面如果把它们都当气泡画出来，同一句话会出现两遍。
+        落库时每一轮的 assistant 正文各存各的，页面按「正文 → 工具 → 正文」
+        交错渲染；如果还按老办法把全文塞进最后一条，同一句话会出现两遍。
         """
         session_id = self.create_session()
         turns = [
@@ -151,8 +159,38 @@ class AgentRouteTest(unittest.TestCase):
         events = parse_sse(res.text)
         self.assertEqual(events[-1][1]["reply"], "我先查一下源码。结论：在 src/dict.c 里。")
 
-        detail = self.client.get(f"/agent/{session_id}")
-        self.assertEqual(detail.text.count("我先查一下源码。"), 1)
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        self.assertEqual(log_html.count("我先查一下源码。"), 1)
+        self.assertLess(log_html.index("我先查一下源码。"), log_html.index("次工具调用"))
+        self.assertLess(log_html.index("次工具调用"), log_html.index("结论：在 src/dict.c 里。"))
+
+    def test_legacy_turn_is_split_in_order(self):
+        """老数据（最后一条存全文、轨迹也全挂它上面）也要拆开按顺序显示。"""
+        session_id = self.create_session()
+        with db.db() as conn:
+            ts = db.now()
+            conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, created_at) "
+                "VALUES (?, 'user', '问题', ?)", (session_id, ts))
+            conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, tool_calls, created_at) "
+                "VALUES (?, 'assistant', '先说一句。', ?, ?)",
+                (session_id, json.dumps([{"id": "c1", "type": "function",
+                                          "function": {"name": "grep", "arguments": "{}"}}]), ts))
+            conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, tool_call_id, created_at) "
+                "VALUES (?, 'tool', '结果', 'c1', ?)", (session_id, ts))
+            mid = conn.execute(
+                "INSERT INTO agent_messages (session_id, role, content, step_count, created_at) "
+                "VALUES (?, 'assistant', '先说一句。结论。', 1, ?)", (session_id, ts)).lastrowid
+            conn.execute(
+                "INSERT INTO agent_steps (message_id, seq, tool, args, ok, result, created_at) "
+                "VALUES (?, 1, 'grep', '{}', 1, '', ?)", (mid, ts))
+
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        self.assertEqual(log_html.count("先说一句。"), 1)
+        self.assertLess(log_html.index("先说一句。"), log_html.index("次工具调用"))
+        self.assertLess(log_html.index("次工具调用"), log_html.index("结论。"))
 
     def test_answer_without_any_tool_call(self):
         """通用问题不必检索：一轮结束、没有轨迹，页面也不该出现工具块。"""
@@ -202,21 +240,24 @@ class AgentRouteTest(unittest.TestCase):
 
         with db.db() as conn:
             rows = conn.execute(
-                "SELECT role, content FROM agent_messages WHERE session_id = ? ORDER BY id",
+                "SELECT id, role, content FROM agent_messages WHERE session_id = ? ORDER BY id",
                 (session_id,)).fetchall()
             steps = conn.execute(
-                "SELECT s.tool, s.ok FROM agent_steps s JOIN agent_messages m "
+                "SELECT s.message_id, s.tool FROM agent_steps s JOIN agent_messages m "
                 "ON m.id = s.message_id WHERE m.session_id = ? ORDER BY s.seq",
                 (session_id,)).fetchall()
-        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        # 停止前已经显示出来的两段正文各存一条，轨迹挂在第一段上
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant", "assistant"])
         self.assertEqual(rows[0]["content"], "rehash 在哪？")
-        # 停止前已经显示出来的正文（两轮拼起来）与轨迹都在
-        self.assertEqual(rows[1]["content"], "先看 dict.c的扩容条件")
+        self.assertEqual(rows[1]["content"], "先看 dict.c")
+        self.assertEqual(rows[2]["content"], "的扩容条件")
         self.assertEqual([s["tool"] for s in steps], ["grep"])
+        self.assertEqual(steps[0]["message_id"], rows[1]["id"])
 
-        detail = self.client.get(f"/agent/{session_id}")
-        self.assertIn("rehash 在哪？", detail.text)
-        self.assertIn("1 次工具调用", detail.text)
+        log_html = chat_log(self.client.get(f"/agent/{session_id}").text)
+        self.assertIn("rehash 在哪？", log_html)
+        self.assertLess(log_html.index("先看 dict.c"), log_html.index("次工具调用"))
+        self.assertLess(log_html.index("次工具调用"), log_html.index("的扩容条件"))
 
     def test_error_rolls_back_user_message(self):
         session_id = self.create_session()

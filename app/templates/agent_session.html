@@ -57,7 +57,7 @@
       {% for m in messages %}
       {% if m.role == 'assistant' %}
         {% if m.reasoning %}
-        {# 思考过程：默认折叠，缩进挂在轨迹 / 回答上方 #}
+        {# 思考过程：默认折叠，挂在这一轮最上面 #}
         <details class="think">
           <summary>
             <span class="think-label">思考过程</span>
@@ -66,9 +66,13 @@
           <div class="think-body">{{ m.reasoning }}</div>
         </details>
         {% endif %}
+        {# 正文在前、工具轨迹在后：模型是「说一句 → 调工具 → 接着说」，按真实顺序排 #}
+        {% if m.content %}
+        <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+        {% endif %}
         {% if m.steps %}
         <details class="agent-trace">
-          <summary>{{ m.steps|length }} 次工具调用{% if m.step_count >= max_steps %} · 到达上限{% endif %}</summary>
+          <summary>{{ m.steps|length }} 次工具调用{% if m.capped %} · 到达上限{% endif %}</summary>
           <div class="agent-trace-body">
             {% for s in m.steps %}
             <div class="agent-step {% if not s.ok %}bad{% endif %}">
@@ -80,7 +84,6 @@
           </div>
         </details>
         {% endif %}
-        <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
       {% else %}
         <div class="chat-msg user">{{ m.content }}</div>
       {% endif %}
@@ -116,9 +119,9 @@
 // 与知识问答页同一套流式渲染，区别是多两种事件：
 //   step —— 开始一次工具调用（在轨迹里挂一行）
 //   tool —— 该次调用结束（补上成败和结果摘要）
-// 模型经常「先说一句 → 调工具 → 接着说」，所以正文按段渲染：工具块插在它
-// 真正发生的位置，不整体挪到最上面。本轮结束（done）时再收敛成「轨迹在上、
-// 回答在下」的静态版式——与刷新后的历史一致。
+// 模型经常「先说一句 → 调工具 → 接着说」，所以正文与轨迹都按发生顺序一段
+// 一段往下排：每次检索新开一个轨迹块，块上面是它刚说的话、下面是它接着说
+// 的话。刷新后历史页按同一顺序渲染（见 main.py 的 _agent_turn_bubbles）。
 (function () {
   var SID = {{ current.id }};
   var log = document.getElementById('chat-log');
@@ -215,7 +218,7 @@
     // 思考块：开了思考模式才有 reasoning 事件，多轮的思考拼在同一块里
     var think = null, thinkBody = null, thinkMeta = null;
 
-    var traceEl = null, traceBody = null, traceSum = null, rows = {}, stepTotal = 0;
+    var traceEl = null, traceBody = null, traceSum = null, rows = {}, traceCount = 0;
 
     function ensureThink() {
       if (think) return;
@@ -247,9 +250,8 @@
       }
     }
 
-    // 轨迹块挂在当前位置：前面的正文留在它上面，后面的正文排在它下面
-    function ensureTrace() {
-      if (traceEl) return;
+    // 新开一段轨迹：模型又去查资料了，块挂在当前位置（上面是它刚说的话）
+    function openTrace() {
       traceEl = document.createElement('details');
       traceEl.className = 'agent-trace live';
       traceEl.open = true;
@@ -259,34 +261,22 @@
       traceBody.className = 'agent-trace-body';
       traceEl.appendChild(traceBody);
       log.appendChild(traceEl);
+      traceCount = 0;
+    }
+
+    // 一段检索结束（开始出正文 / 本轮收尾）：把「进行中」摘掉
+    function closeTrace() {
+      if (!traceEl) return;
+      traceSum.textContent = traceCount + ' 次工具调用';
+      traceEl = null;
     }
 
     // 一段正文说完（要去调工具了）：就地定稿，之后的正文另起一段
     function sealStream() {
       if (!stream) return;
-      if (stream.text().trim()) stream.seal();
+      if (stream.text().trim()) stream.finish();
       else stream.el.remove();       // 一个字都没出：别留空气泡
       stream = null;
-    }
-
-    // 收尾：正文合并成一个气泡、轨迹挪到它上面，与刷新后的历史版式一致
-    function settle(finalText) {
-      var keep = segments.length ? segments[segments.length - 1] : null;
-      if (!keep) {
-        keep = nbStreamBubble(log);
-        segments.push(keep);
-      }
-      segments.forEach(function (seg) { if (seg !== keep) seg.el.remove(); });
-      if (traceEl) log.insertBefore(traceEl, keep.el);
-      keep.finish(finalText);
-      segments = [keep];
-      stream = null;
-    }
-
-    function refreshSum(done) {
-      if (traceSum) {
-        traceSum.textContent = stepTotal + ' 次工具调用' + (done ? '' : '（进行中）');
-      }
     }
 
     function handleFrame(frame) {
@@ -308,9 +298,9 @@
       } else if (ev === 'step') {
         if (typing) { typing.remove(); typing = null; }
         sealStream();          // 之前的正文先定稿，工具块插在它后面
-        ensureTrace();
-        stepTotal += 1;
-        refreshSum(false);
+        if (!traceEl) openTrace();
+        traceCount += 1;
+        traceSum.textContent = traceCount + ' 次工具调用（进行中）';
         var row = document.createElement('div');
         row.className = 'agent-step';
         var n = document.createElement('span');
@@ -338,6 +328,7 @@
       } else if (ev === 'delta') {
         if (typing) { typing.remove(); typing = null; }
         finishThink();      // 开始出正文就收起思考
+        closeTrace();       // 这一段检索结束，正文排在它后面
         if (!stream) {
           stream = nbStreamBubble(log);
           segments.push(stream);
@@ -347,8 +338,23 @@
         finished = true;
         if (typing) { typing.remove(); typing = null; }
         finishThink();
-        refreshSum(true);
-        settle(data.reply);
+        closeTrace();
+        var tail = stream;
+        if (!tail) {
+          tail = nbStreamBubble(log);
+          segments.push(tail);
+        }
+        if (!tail.text().trim()) {
+          // 最后一段没出字：前面几段已经说完了就别留空气泡；
+          // 全程没有增量（模型一次性返回）时才用 done 的全文兜底
+          var spoke = segments.some(function (seg) {
+            return seg !== tail && seg.text().trim();
+          });
+          if (spoke) { tail.el.remove(); segments.pop(); }
+          else tail.finish(data.reply);
+        } else {
+          tail.finish();
+        }
         if (data.truncated) hint('工具调用到达上限，这条回答可能不完整，可以追问缩小范围');
         if (data.usage) nbCtxUpdate(data.usage);
       } else if (ev === 'stopped') {
@@ -391,7 +397,7 @@
       if (stopped) {
         // 停止：服务端已经把生成到的部分落库，问题与半截回答都留在界面上
         finishThink();
-        refreshSum(true);
+        closeTrace();
         sealStream();
         hint('已停止生成');
         return;

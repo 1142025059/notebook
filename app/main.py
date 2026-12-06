@@ -3598,6 +3598,99 @@ def agent_create(name: str = Form("")):
     return redirect(f"/agent/{session_id}")
 
 
+def _round_message_id(step: dict, ids: list[int], fallback: int) -> int:
+    """工具轨迹挂回它那一轮的 assistant（transcript 下标 → 落库后的 id）。"""
+    index = step.get("round")
+    if isinstance(index, int) and 0 <= index < len(ids):
+        return ids[index]
+    return fallback
+
+
+def _legacy_turn_segments(assistants, steps):
+    """老数据的一轮：最后一条 assistant 存的是全文，轨迹也全挂在它上面。
+
+    把前面几轮的正文从全文里依次剥掉，再按各轮 tool_calls 的数量把轨迹分
+    回去，老会话也能按真实顺序显示。任何一处对不上就返回 None，调用方退回
+    不拆的版式（宁可少显示一段，也不猜错顺序）。
+    """
+    if len(assistants) < 2 or not steps:
+        return None
+    if (assistants[-1]["tool_calls"] or "").strip():
+        return None
+    rest = assistants[-1]["content"] or ""
+    segments = []
+    cursor = 0
+    for row in assistants[:-1]:
+        text = row["content"] or ""
+        if text.strip():
+            if rest.startswith(text):
+                rest = rest[len(text):]
+            elif rest.startswith(text.strip()):
+                rest = rest[len(text.strip()):]
+            else:
+                return None
+        try:
+            count = len(json.loads(row["tool_calls"] or "[]"))
+        except ValueError:
+            return None
+        segments.append((text, steps[cursor:cursor + count]))
+        cursor += count
+    if cursor != len(steps):
+        return None
+    segments.append((rest.lstrip("\n"), []))
+    return segments
+
+
+def _agent_turn_bubbles(turn_rows, steps_by_msg, max_steps):
+    """一轮里的 assistant 消息 → 页面气泡（正文与它自己的轨迹按顺序交错）。
+
+    模型经常「先说一句 → 调工具 → 接着说」，所以不能把轨迹整轮折叠到回答
+    上方：每一轮的正文和那一轮的工具调用算一组，按发生顺序排下来。
+    """
+    assistants = [row for row in turn_rows if row["role"] == "assistant"]
+    if not assistants:
+        return []
+    segments = _legacy_turn_segments(
+        assistants, steps_by_msg.get(assistants[-1]["id"], []))
+    if segments is None:
+        segments = [((row["content"] or ""), steps_by_msg.get(row["id"], []))
+                    for row in assistants]
+
+    # 连着几轮埋头查资料（中间一个字没说）：并成一个轨迹块，
+    # 和聊天页流式时一样——只有「说过话」才算一段的边界
+    merged = []
+    for text, step_rows in segments:
+        text = text or ""
+        if not text.strip() and not step_rows:
+            continue        # 只有空正文又没有轨迹的消息不占位置
+        if not text.strip() and merged:
+            merged[-1]["steps"].extend(step_rows)
+            continue
+        merged.append({"content": text, "steps": list(step_rows)})
+
+    bubbles = [{
+        "role": "assistant",
+        "content": item["content"],
+        "steps": [dict(step, args_brief=brief_args_json(step["tool"], step["args"]))
+                  for step in item["steps"]],
+    } for item in merged]
+    if not bubbles:
+        return []
+    # 思考过程是整轮的：挂在第一段上，和聊天页流式时的位置一致
+    reasoning = (assistants[-1]["reasoning"] or "").strip()
+    if reasoning:
+        bubbles[0]["reasoning"] = reasoning
+    # 「到达上限」提示挂在最后一段带轨迹的气泡上；被用户中途停止的那一轮
+    # 最后一段本身就带轨迹（没有收尾回答），不能当成「到上限」来标
+    if (sum(len(bubble["steps"]) for bubble in bubbles) >= max_steps
+            and not bubbles[-1]["steps"]):
+        for bubble in reversed(bubbles):
+            if bubble["steps"]:
+                bubble["capped"] = True
+                break
+    return bubbles
+
+
 def render_agent_session(request: Request, session_id: int):
     with db() as conn:
         current = get_agent_session(conn, session_id)
@@ -3608,22 +3701,20 @@ def render_agent_session(request: Request, session_id: int):
         usage = _last_chat_usage(conn, "agent_messages", "session_id", session_id)
         sources = load_agent_sources(conn)
         agent_steps = clamp_steps(get_max_steps(conn, "knowledge_agent"), MAX_AGENT_STEPS)
-    messages = []
+
+    # 按提问切轮：一轮里的 tool 消息是给模型看的检索结果，不进气泡；
+    # assistant 的正文与它自己的轨迹按发生顺序交错渲染
+    turns: list[list] = []
     for row in rows:
-        item = dict(row)
-        # 气泡只显示问答：tool 消息是给模型看的检索结果；带 tool_calls 的
-        # assistant 是「说到一半去查资料」的那几条，它们的正文已经并进最终
-        # 回答，再单独画一遍就重复了（轨迹另外挂在 agent_steps 里）
-        if item["role"] == "tool":
-            continue
-        if item["role"] == "assistant" and (
-                item.get("tool_calls") or not (item["content"] or "").strip()):
-            continue
-        item["steps"] = [
-            dict(step, args_brief=brief_args_json(step["tool"], step["args"]))
-            for step in steps.get(row["id"], [])
-        ]
-        messages.append(item)
+        if row["role"] == "user" or not turns:
+            turns.append([])
+        turns[-1].append(row)
+
+    messages = []
+    for turn in turns:
+        if turn[0]["role"] == "user":
+            messages.append({"role": "user", "content": turn[0]["content"] or ""})
+        messages.extend(_agent_turn_bubbles(turn, steps, agent_steps))
     return page(
         request, "agent_session.html",
         current=current, messages=messages, usage=usage,
@@ -3705,40 +3796,50 @@ def agent_send(session_id: int, body: QuizSendIn):
         user_msg_id = cur.lastrowid
 
     turn = chat_turn.register(_normalize_turn_id(body.turn_id))
-    partial_text: list[str] = []
+    partial_rounds: list[dict] = [{"text": [], "steps": []}]
     partial_reasoning: list[str] = []
-    partial_steps: list[dict] = []
+
+    def note_text(piece: str) -> None:
+        # 工具调用之后又出正文 = 模型进了下一轮，另起一段
+        if partial_rounds[-1]["steps"]:
+            partial_rounds.append({"text": [], "steps": []})
+        partial_rounds[-1]["text"].append(piece)
 
     def store_partial():
-        """停止收尾：把界面上已经显示出来的正文与轨迹落库。
+        """停止收尾：把界面上已经显示出来的正文与轨迹按轮落库。
 
-        只写一条 assistant（正文 + 轨迹），不还原完整的 assistant/tool
-        transcript——停止的那一轮本来就没有「完整」可言，保留用户看到的东西
-        就够了，下一轮重放历史时它也是一条普通回答。
+        不还原完整的 assistant/tool transcript——停止的那一轮本来就没有
+        「完整」可言；但每轮的正文和它自己的轨迹要分开存，刷新后仍按
+        「正文 → 工具 → 正文」的真实顺序显示。
         """
-        text = "".join(partial_text).strip()
-        if not text:
-            return
+        rows = [("".join(rnd["text"]).strip(), rnd["steps"]) for rnd in partial_rounds]
+        rows = [item for item in rows if item[0] or item[1]]
+        if not any(text for text, _ in rows):
+            return          # 一个字都没出：不留半轮
         with db() as conn:
             ts = now()
-            cur = conn.execute(
-                "INSERT INTO agent_messages "
-                "(session_id, role, content, reasoning, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?)",
-                (session_id, text, "".join(partial_reasoning).strip(), ts),
-            )
-            msg_id = cur.lastrowid
-            if partial_steps:
-                conn.execute(
-                    "UPDATE agent_messages SET step_count = ? WHERE id = ?",
-                    (len(partial_steps), msg_id))
-                conn.executemany(
-                    "INSERT INTO agent_steps "
-                    "(message_id, seq, tool, args, ok, result, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [(msg_id, s["seq"], s["tool"], s["args"],
-                      1 if s["ok"] else 0, s["result"], ts) for s in partial_steps],
+            msg_id = None
+            for text, steps in rows:
+                cur = conn.execute(
+                    "INSERT INTO agent_messages (session_id, role, content, created_at) "
+                    "VALUES (?, 'assistant', ?, ?)",
+                    (session_id, text, ts),
                 )
+                msg_id = cur.lastrowid
+                if steps:
+                    conn.execute(
+                        "UPDATE agent_messages SET step_count = ? WHERE id = ?",
+                        (len(steps), msg_id))
+                    conn.executemany(
+                        "INSERT INTO agent_steps "
+                        "(message_id, seq, tool, args, ok, result, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        [(msg_id, s["seq"], s["tool"], s["args"],
+                          1 if s["ok"] else 0, s["result"], ts) for s in steps],
+                    )
+            conn.execute(
+                "UPDATE agent_messages SET reasoning = ? WHERE id = ?",
+                ("".join(partial_reasoning).strip(), msg_id))
             conn.execute("UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
                          (now(), session_id))
 
@@ -3780,23 +3881,22 @@ def agent_send(session_id: int, body: QuizSendIn):
                         yield _sse_event("stopped", {})
                         return
                     if kind == "text":
-                        partial_text.append(payload)
+                        note_text(payload)
                         yield _sse_event("delta", {"t": payload})
                     elif kind == "reasoning":
                         partial_reasoning.append(payload)
                         yield _sse_event("reasoning", {"t": payload})
                     elif kind == "step":
-                        partial_steps.append({"seq": payload["seq"],
-                                              "tool": payload["tool"],
-                                              "args": payload.get("args") or "",
-                                              "ok": True, "result": ""})
+                        partial_rounds[-1]["steps"].append({
+                            "seq": payload["seq"], "tool": payload["tool"],
+                            "args": payload.get("args") or "", "ok": True, "result": ""})
                         yield _sse_event("step", payload)
                     else:
-                        for item in partial_steps:
-                            if item["seq"] == payload.get("seq"):
-                                item["ok"] = bool(payload.get("ok"))
-                                item["result"] = payload.get("summary") or ""
-                                break
+                        for rnd in partial_rounds:
+                            for item in rnd["steps"]:
+                                if item["seq"] == payload.get("seq"):
+                                    item["ok"] = bool(payload.get("ok"))
+                                    item["result"] = payload.get("summary") or ""
                         yield _sse_event("tool", payload)
             except GeneratorExit:
                 # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
@@ -3819,12 +3919,15 @@ def agent_send(session_id: int, body: QuizSendIn):
             def store():
                 """把本轮 transcript（assistant / tool 消息）按顺序落库。
 
-                token 用量与轨迹记在最后一条 assistant（也就是最终回答）上：
-                用量页只关心「最近一次请求」，轨迹块挂在回答气泡上方。
+                每条 assistant 只存它自己那一轮的正文，工具轨迹挂回同一轮——
+                页面才能按「正文 → 工具 → 正文」的真实顺序画出来（见
+                _agent_turn_bubbles）。token 用量、总轮数与思考过程记在最后
+                一条 assistant 上：用量页只关心「最近一次请求」。
                 """
                 with db() as conn:
                     ts = now()
-                    msg_id = None
+                    msg_id = None       # 最后一条 assistant（用量与思考挂它）
+                    ids = []            # transcript 下标 → 落库后的消息 id
                     for row in transcript:
                         cur = conn.execute(
                             "INSERT INTO agent_messages "
@@ -3835,7 +3938,9 @@ def agent_send(session_id: int, body: QuizSendIn):
                              if row.get("tool_calls") else "",
                              row.get("tool_call_id") or "", ts),
                         )
-                        msg_id = cur.lastrowid
+                        ids.append(cur.lastrowid)
+                        if row["role"] == "assistant":
+                            msg_id = cur.lastrowid
                     if msg_id is None:      # 兜底：极端情况下没有 transcript 也不能丢回答
                         cur = conn.execute(
                             "INSERT INTO agent_messages (session_id, role, content, created_at) "
@@ -3854,8 +3959,9 @@ def agent_send(session_id: int, body: QuizSendIn):
                             "INSERT INTO agent_steps "
                             "(message_id, seq, tool, args, ok, result, created_at) "
                             "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            [(msg_id, s["seq"], s["tool"], s["args"],
-                              1 if s["ok"] else 0, s["result"], ts) for s in steps],
+                            [(_round_message_id(s, ids, msg_id), s["seq"], s["tool"],
+                              s["args"], 1 if s["ok"] else 0, s["result"], ts)
+                             for s in steps],
                         )
                     conn.execute(
                         "UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
