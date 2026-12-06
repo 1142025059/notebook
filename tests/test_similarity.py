@@ -186,6 +186,16 @@ class SimilarityTest(_Fixture):
         self.assertEqual(judge(0.50, 0.80), similarity.LABEL_RELATED)
         self.assertEqual(judge(0.10, None), similarity.LABEL_WEAK)
 
+    def test_items_carry_status(self):
+        """相似题结果要带状态：详情页边栏据此显示待解决 / 已掌握 / 错题。"""
+        with db.db() as conn:
+            conn.execute("UPDATE questions SET status = 'wrong' WHERE id = ?", (self.dup,))
+            conn.execute("UPDATE questions SET status = 'mastered' WHERE id = ?", (self.other,))
+            result = similarity.search(conn, self.same, limit=5)
+        by_id = {item["id"]: item["status"] for item in result["items"]}
+        self.assertEqual(by_id[self.dup], "wrong")
+        self.assertEqual(by_id[self.other], "mastered")
+
     def test_keyword_index_and_coverage(self):
         with db.db() as conn:
             self.assertEqual(similarity.stats(conn)["keyword_done"], 0)
@@ -283,6 +293,32 @@ class SimilarityTest(_Fixture):
                 "SELECT 1 FROM question_keyword_index WHERE question_id = ?", (extra,)
             ).fetchone()
         self.assertIsNone(row)
+
+
+class SimilarRouteTest(_Fixture):
+    """详情页「相似题」接口：每条结果都带状态，前端据此渲染三种状态标。"""
+
+    def setUp(self):
+        super().setUp()
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        self.client = TestClient(app)
+        self.client.__enter__()
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        super().tearDown()
+
+    def test_api_items_carry_status(self):
+        with db.db() as conn:
+            conn.execute("UPDATE questions SET status = 'wrong' WHERE id = ?", (self.dup,))
+        data = self.client.get(f"/questions/{self.same}/similar?limit=5").json()
+        self.assertTrue(data["ok"])
+        by_id = {item["id"]: item for item in data["items"]}
+        self.assertEqual(by_id[self.dup]["status"], "wrong")
+        self.assertEqual(by_id[self.other]["status"], "normal")
 
 
 class VectorIndexTest(_Fixture):

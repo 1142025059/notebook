@@ -2021,7 +2021,22 @@ body.lightbox-open { overflow: hidden; }
 }
 .qrail-item:hover { border-color: var(--primary); text-decoration: none; }
 .qrail-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+/* 左侧「相似档位 + 题目状态」一组：窄边栏里允许换行，别把分数挤出去 */
+.qrail-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .qrail-tag { padding: 0 8px; border-radius: 999px; font-size: 11.5px; line-height: 18px; background: #eef0f3; color: var(--muted); }
+/* 相似题里的状态标：和档位标同尺寸，用 inset 描边保持行高一致。
+   待解决用中性色（最多、也不该刺眼），已掌握绿、错题红，与题库列表同一套语义 */
+.qrail-status {
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 18px;
+  background: var(--bg);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.qrail-status.is-done { background: var(--good-soft); color: var(--good); box-shadow: inset 0 0 0 1px var(--good-soft); }
+.qrail-status.is-wrong { background: var(--bad-soft); color: var(--bad); box-shadow: inset 0 0 0 1px var(--bad-soft); }
 .qrail-item.is-dup .qrail-tag { background: var(--bad-soft); color: var(--bad); }
 .qrail-item.is-dup { border-left: 3px solid var(--bad); }
 .qrail-item.is-rel .qrail-tag { background: var(--mid-soft); color: var(--mid); }

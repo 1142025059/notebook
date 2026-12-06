@@ -1058,6 +1058,19 @@
     });
   }
 
+  // 状态文案跟着服务端的 status_labels 走，别在 JS 里再抄一份
+  var STATUS_LABELS = {{ status_labels|tojson }};
+  var STATUS_CLASS = { normal: 'is-todo', mastered: 'is-done', wrong: 'is-wrong' };
+
+  // 相似题里也要能一眼看出对方是待解决 / 已掌握 / 错题：
+  // 找重复题时经常要拿「已掌握」的去合并「错题」，没有状态就得逐个点进去看
+  function statusBadge(status) {
+    var text = STATUS_LABELS[status];
+    if (!text) return '';
+    return '<span class="qrail-status ' + (STATUS_CLASS[status] || 'is-todo') + '">' +
+      esc(text) + '</span>';
+  }
+
   function note(text) {
     body.innerHTML = '<p class="qrail-empty">' + esc(text) + '</p>';
   }
@@ -1081,7 +1094,10 @@
         : '';
       return '<a class="qrail-item ' + cls + '" href="/questions/' + item.id + '">' +
         '<span class="qrail-item-head">' +
-          '<span class="qrail-tag">' + esc(item.label_text) + '</span>' +
+          '<span class="qrail-head-left">' +
+            '<span class="qrail-tag">' + esc(item.label_text) + '</span>' +
+            statusBadge(item.status) +
+          '</span>' +
           '<span class="qrail-score">' + item.score.toFixed(2) + '</span>' +
         '</span>' +
         '<span class="qrail-title">' + esc(item.title) + '</span>' +
