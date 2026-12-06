@@ -644,7 +644,8 @@
     return { busy: function () { return busy; }, setBusy: setBusy, autosize: autosize };
   };
 
-  // 通知服务端撤销本轮（删掉已落库的用户消息）；请求失败也不阻塞界面上的停止。
+  // 通知服务端停止本轮：生成器会把已经生成的部分落库，再收尾。
+  // 请求失败也不阻塞界面上的停止。
   window.nbChatStop = function (url, turnId) {
     if (!turnId) return;
     try {
@@ -874,6 +875,15 @@ window.nbStreamBubble = function (log) {
         schedule();
       }
     },
+    seal: function () {
+      // 就地定稿：模型说到一半去调工具、或用户点了停止时，这段正文到此为止。
+      // 只收掉光标和节流，不再跑一遍服务端渲染（后面可能还要合并进最终气泡）
+      if (finished) return;
+      finished = true;
+      if (timer) { clearTimeout(timer); timer = null; }
+      div.classList.remove('streaming');
+      showCaret(false);
+    },
     finish: function (full) {
       finished = true;
       if (typeof full === 'string' && full) text = full;
@@ -937,7 +947,7 @@ window.nbChatPanel = function (opts) {
     abortCtrl.abort();
   }
 
-  // 生成中关闭 / 刷新页面：服务端那一轮也撤销，避免留下半轮记录
+  // 生成中关闭 / 刷新页面：让服务端按停止收尾，已生成的部分留在对话里
   window.addEventListener('pagehide', function () {
     if (abortCtrl) nbChatStop(opts.stopUrl, turnId);
   });
@@ -984,7 +994,7 @@ window.nbChatPanel = function (opts) {
     var ctrl = new AbortController();
     abortCtrl = ctrl;
     turnId = nbTurnId();
-    var userDiv = bubble('user', content);   // 乐观上屏，失败 / 停止时移除
+    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
     var stream = null;                       // 流式回答气泡（收到首段增量时创建）
     var typing = hint('正在思考…');
     // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
@@ -1066,7 +1076,7 @@ window.nbChatPanel = function (opts) {
           if (data.usage) nbCtxUpdate(data.usage);
           if (opts.onDone) opts.onDone(data);
         } else if (ev === 'stopped') {
-          ctrl.abort();      // 服务端已撤销本轮，统一走停止后的清理
+          ctrl.abort();      // 服务端已收尾，统一走停止后的清理
         } else if (ev === 'error') {
           throw new Error(data.error || '调用失败，请重试');
         }
@@ -1085,23 +1095,24 @@ window.nbChatPanel = function (opts) {
       return reader.read().then(pump);
     }).catch(function (err) {
       if (finished) return;   // done 已处理，停止只是晚到的竞态
-      // 失败 / 停止时服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
+      var stopped = err && err.name === 'AbortError';
+      if (typing) { typing.remove(); typing = null; }
+      if (stopped) {
+        // 停止：服务端已经把生成到的部分落库，界面保留问题与半截回答
+        finishThink();
+        if (stream) stream.seal();
+        hint('已停止生成');
+        return;
+      }
+      // 失败：服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
       if (userDiv) userDiv.remove();
       if (stream) stream.el.remove();
       if (think) think.remove();
-      if (typing) typing.remove();
-      var stopped = err && err.name === 'AbortError';
-      var restored = false;
       if (!input.value.trim()) {
         input.value = content;
-        restored = true;
       }
       if (composer) composer.autosize();
-      if (stopped) {
-        hint('已停止本轮生成' + (restored ? '，内容已放回输入框' : ''));
-      } else {
-        errorTip((err && err.message) || '网络异常，请重试');
-      }
+      errorTip((err && err.message) || '网络异常，请重试');
     }).finally(function () {
       abortCtrl = null;
       turnId = '';

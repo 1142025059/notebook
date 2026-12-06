@@ -161,6 +161,34 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual(count, 0)
         self.assertEqual(self.client.get(f"/summaries/{self.summary_id}").status_code, 200)
 
+    def test_stop_keeps_question_and_partial_answer(self):
+        """点停止不该把这一轮从对话里抹掉：提问留着，已经生成的部分落库。"""
+        from app.ai import chat_turn
+
+        def stopping_turn(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+            yield ("say", "控制层负责编排")
+            chat_turn.cancel("t-stop")      # 模拟用户在这一刻点了停止
+            yield ("say", "，执行层负责跑任务")
+            return {"say": "控制层负责编排，执行层负责跑任务", "question": "",
+                    "done": False, "drifted": False, "usage": None, "reasoning": ""}
+
+        with patch("app.main.stream_turn", stopping_turn), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "两层为什么分开？", "turn_id": "t-stop"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["delta", "stopped"])
+
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM qa_chat_messages ORDER BY id"
+            ).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["content"], "两层为什么分开？")
+        self.assertEqual(rows[1]["content"], "控制层负责编排")
+
     def test_failure_rolls_back_user_message(self):
         from app.ai.llm import AIError
         with patch("app.main.resolve_configs", side_effect=AIError("能力还没配置")):

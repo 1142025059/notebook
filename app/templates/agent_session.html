@@ -114,9 +114,11 @@
 
 <script>
 // 与知识问答页同一套流式渲染，区别是多两种事件：
-//   step —— 开始一次工具调用（先在轨迹里挂一行）
+//   step —— 开始一次工具调用（在轨迹里挂一行）
 //   tool —— 该次调用结束（补上成败和结果摘要）
-// 轨迹块始终插在回答气泡上方，读起来就是「它查了什么 → 它怎么答」。
+// 模型经常「先说一句 → 调工具 → 接着说」，所以正文按段渲染：工具块插在它
+// 真正发生的位置，不整体挪到最上面。本轮结束（done）时再收敛成「轨迹在上、
+// 回答在下」的静态版式——与刷新后的历史一致。
 (function () {
   var SID = {{ current.id }};
   var log = document.getElementById('chat-log');
@@ -164,6 +166,7 @@
     nbChatStop('/agent/' + SID + '/stop', turnId);
     abortCtrl.abort();
   }
+  // 生成中关闭 / 刷新页面：让服务端按停止收尾，已生成的部分留在对话里
   window.addEventListener('pagehide', function () {
     if (abortCtrl) nbChatStop('/agent/' + SID + '/stop', turnId);
   });
@@ -205,20 +208,14 @@
     var ctrl = new AbortController();
     abortCtrl = ctrl;
     turnId = nbTurnId();
-    var userDiv = bubble('user', content);
-    var stream = null;
+    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
+    var stream = null;          // 当前还在长的正文气泡
+    var segments = [];          // 本轮的全部正文气泡，按出现顺序
     var typing = hint('正在检索源码…');
     // 思考块：开了思考模式才有 reasoning 事件，多轮的思考拼在同一块里
     var think = null, thinkBody = null, thinkMeta = null;
 
     var traceEl = null, traceBody = null, traceSum = null, rows = {}, stepTotal = 0;
-
-    // 思考块 / 轨迹块都要排在回答气泡上方：谁先到谁在前
-    function insertBeforeAnswer(el) {
-      if (traceEl && traceEl.parentNode === log) log.insertBefore(el, traceEl);
-      else if (stream && stream.el.parentNode === log) log.insertBefore(el, stream.el);
-      else log.appendChild(el);
-    }
 
     function ensureThink() {
       if (think) return;
@@ -237,7 +234,7 @@
       thinkBody = document.createElement('div');
       thinkBody.className = 'think-body';
       think.appendChild(thinkBody);
-      insertBeforeAnswer(think);
+      log.appendChild(think);      // 思考先到，自然排在最上面
     }
 
     function finishThink() {
@@ -250,6 +247,7 @@
       }
     }
 
+    // 轨迹块挂在当前位置：前面的正文留在它上面，后面的正文排在它下面
     function ensureTrace() {
       if (traceEl) return;
       traceEl = document.createElement('details');
@@ -260,8 +258,29 @@
       traceBody = document.createElement('div');
       traceBody.className = 'agent-trace-body';
       traceEl.appendChild(traceBody);
-      if (stream && stream.el.parentNode === log) log.insertBefore(traceEl, stream.el);
-      else log.appendChild(traceEl);
+      log.appendChild(traceEl);
+    }
+
+    // 一段正文说完（要去调工具了）：就地定稿，之后的正文另起一段
+    function sealStream() {
+      if (!stream) return;
+      if (stream.text().trim()) stream.seal();
+      else stream.el.remove();       // 一个字都没出：别留空气泡
+      stream = null;
+    }
+
+    // 收尾：正文合并成一个气泡、轨迹挪到它上面，与刷新后的历史版式一致
+    function settle(finalText) {
+      var keep = segments.length ? segments[segments.length - 1] : null;
+      if (!keep) {
+        keep = nbStreamBubble(log);
+        segments.push(keep);
+      }
+      segments.forEach(function (seg) { if (seg !== keep) seg.el.remove(); });
+      if (traceEl) log.insertBefore(traceEl, keep.el);
+      keep.finish(finalText);
+      segments = [keep];
+      stream = null;
     }
 
     function refreshSum(done) {
@@ -288,6 +307,7 @@
         log.scrollTop = log.scrollHeight;
       } else if (ev === 'step') {
         if (typing) { typing.remove(); typing = null; }
+        sealStream();          // 之前的正文先定稿，工具块插在它后面
         ensureTrace();
         stepTotal += 1;
         refreshSum(false);
@@ -318,19 +338,21 @@
       } else if (ev === 'delta') {
         if (typing) { typing.remove(); typing = null; }
         finishThink();      // 开始出正文就收起思考
-        if (!stream) stream = nbStreamBubble(log);
+        if (!stream) {
+          stream = nbStreamBubble(log);
+          segments.push(stream);
+        }
         stream.push(data.t);
       } else if (ev === 'done') {
         finished = true;
         if (typing) { typing.remove(); typing = null; }
         finishThink();
         refreshSum(true);
-        if (!stream) stream = nbStreamBubble(log);
-        stream.finish(data.reply);
+        settle(data.reply);
         if (data.truncated) hint('工具调用到达上限，这条回答可能不完整，可以追问缩小范围');
         if (data.usage) nbCtxUpdate(data.usage);
       } else if (ev === 'stopped') {
-        ctrl.abort();
+        ctrl.abort();      // 服务端已收尾，统一走停止后的清理
       } else if (ev === 'error') {
         throw new Error(data.error || '调用失败，请重试');
       }
@@ -364,23 +386,24 @@
       return reader.read().then(pump);
     }).catch(function (err) {
       if (finished) return;
+      var stopped = err && err.name === 'AbortError';
+      if (typing) { typing.remove(); typing = null; }
+      if (stopped) {
+        // 停止：服务端已经把生成到的部分落库，问题与半截回答都留在界面上
+        finishThink();
+        refreshSum(true);
+        sealStream();
+        hint('已停止生成');
+        return;
+      }
+      // 失败：服务端已回滚本轮消息，把乐观上屏的内容收走，问题还回输入框
       if (userDiv) userDiv.remove();
-      if (stream) stream.el.remove();
+      segments.forEach(function (seg) { seg.el.remove(); });
       if (traceEl) traceEl.remove();
       if (think) think.remove();
-      if (typing) typing.remove();
-      var stopped = err && err.name === 'AbortError';
-      var restored = false;
-      if (!input.value.trim()) {
-        input.value = content;
-        restored = true;
-      }
+      if (!input.value.trim()) input.value = content;
       if (composer) composer.autosize();
-      if (stopped) {
-        hint('已停止本轮' + (restored ? '，内容已放回输入框' : ''));
-      } else {
-        errorTip((err && err.message) || '网络异常，请重试');
-      }
+      errorTip((err && err.message) || '网络异常，请重试');
     }).finally(function () {
       abortCtrl = null;
       turnId = '';

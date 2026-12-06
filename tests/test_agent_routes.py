@@ -130,6 +130,30 @@ class AgentRouteTest(unittest.TestCase):
         self.assertIn("2 次工具调用", detail.text)
         self.assertIn("redis/src/dict.c:1", detail.text)
 
+    def test_text_before_tool_call_is_not_duplicated(self):
+        """模型先说一句再调工具：这句话只该出现在最终回答里一次。
+
+        落库时每一轮的 assistant 正文都留着（重放历史用），最终回答又是全文
+        拼接；页面如果把它们都当气泡画出来，同一句话会出现两遍。
+        """
+        session_id = self.create_session()
+        turns = [
+            {"text": ["我先查一下源码。"],
+             "calls": [{"id": "c1", "name": "grep",
+                        "arguments": json.dumps({"pattern": "dictRehash"})}]},
+            {"text": ["结论：在 src/dict.c 里。"]},
+        ]
+        with patch.object(knowledge_agent.llm, "chat_tools_stream",
+                          fake_stream(turns, [])), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(f"/agent/{session_id}/send",
+                                   json={"content": "rehash 在哪？", "turn_id": "t9"})
+        events = parse_sse(res.text)
+        self.assertEqual(events[-1][1]["reply"], "我先查一下源码。结论：在 src/dict.c 里。")
+
+        detail = self.client.get(f"/agent/{session_id}")
+        self.assertEqual(detail.text.count("我先查一下源码。"), 1)
+
     def test_answer_without_any_tool_call(self):
         """通用问题不必检索：一轮结束、没有轨迹，页面也不该出现工具块。"""
         session_id = self.create_session()
@@ -141,6 +165,58 @@ class AgentRouteTest(unittest.TestCase):
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["delta", "done"])
         self.assertEqual(events[-1][1]["steps"], [])
+
+    def test_stop_keeps_question_and_partial_answer(self):
+        """点停止不该把这一轮抹掉：提问留着，已经显示出来的正文与轨迹落库。"""
+        session_id = self.create_session()
+        from app.ai import chat_turn
+
+        rounds = {"n": 0}       # 跨轮共享：chat_tools_stream 每轮被调一次
+
+        def stopping_stream(messages, cfgs, tools, timeout=180, usage_out=None,
+                            used_out=None, thinking=False):
+            def gen():
+                rounds["n"] += 1
+                if rounds["n"] == 1:
+                    yield "先看 dict.c"
+                    return {"content": "先看 dict.c",
+                            "tool_calls": [{"id": "c1", "name": "grep",
+                                            "arguments": json.dumps({"pattern": "dictRehash"})}],
+                            "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+                yield "的扩容条件"
+                chat_turn.cancel("t-stop")      # 模拟用户在这一刻点了停止
+                yield "，以及负载因子"
+                return {"content": "的扩容条件，以及负载因子", "tool_calls": [],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+
+            return gen()
+
+        with patch.object(knowledge_agent.llm, "chat_tools_stream", stopping_stream), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(f"/agent/{session_id}/send",
+                                   json={"content": "rehash 在哪？", "turn_id": "t-stop"})
+
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events],
+                         ["delta", "step", "tool", "delta", "stopped"])
+
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM agent_messages WHERE session_id = ? ORDER BY id",
+                (session_id,)).fetchall()
+            steps = conn.execute(
+                "SELECT s.tool, s.ok FROM agent_steps s JOIN agent_messages m "
+                "ON m.id = s.message_id WHERE m.session_id = ? ORDER BY s.seq",
+                (session_id,)).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["content"], "rehash 在哪？")
+        # 停止前已经显示出来的正文（两轮拼起来）与轨迹都在
+        self.assertEqual(rows[1]["content"], "先看 dict.c的扩容条件")
+        self.assertEqual([s["tool"] for s in steps], ["grep"])
+
+        detail = self.client.get(f"/agent/{session_id}")
+        self.assertIn("rehash 在哪？", detail.text)
+        self.assertIn("1 次工具调用", detail.text)
 
     def test_error_rolls_back_user_message(self):
         session_id = self.create_session()

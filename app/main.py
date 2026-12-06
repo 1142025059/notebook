@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -90,6 +91,7 @@ from .questions import (apply_answer_version, apply_review_version,
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
+log = logging.getLogger(__name__)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["md"] = render_md
 templates.env.filters["first_line"] = first_line
@@ -2492,14 +2494,6 @@ def _normalize_turn_id(raw: str) -> str:
     return raw[:64] or uuid.uuid4().hex
 
 
-def _rollback_user_message(table: str, msg_id: int):
-    """给一轮回复准备回滚回调：删掉本轮乐观落库的用户消息。"""
-    def rollback():
-        with db() as conn:
-            conn.execute(f"DELETE FROM {table} WHERE id = ?", (msg_id,))
-    return rollback
-
-
 def _last_chat_usage(conn, table: str, key_col: str, key_val: int) -> dict | None:
     """最近一条 assistant 消息的 token 用量（聊天页上下文指示用）；没有就返回 None。"""
     row = conn.execute(
@@ -2523,17 +2517,34 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
     调用方已经把用户消息乐观落库，这里负责：解析配置并拼上下文（build）、
     流式下发 say 的增量与思考段、结束后落库回复（store）。build() 抛 AIError
     （如能力还没配置）或模型调用失败时，删掉本轮用户消息并下发 error 事件，
-    保证库里的对话始终是完整的 user/assistant 对；客户端中途断开同样回滚。
+    保证库里的对话始终是完整的 user/assistant 对。
+
+    用户点停止、或中途断开时不删提问：把已经下发的正文拼起来交给
+    store(reply, partial=True) 落库，刷新后半截回答仍在。partial=True 只写
+    回答本身，不产生题目草稿这类副产物。
 
     store(reply) 返回要附加到 done 事件的数据（如 question_saved），聊天页
     据此提示「已沉淀草稿」这类副产物。
     """
-    turn = chat_turn.register(_normalize_turn_id(turn_id),
-                              _rollback_user_message("qa_chat_messages", user_msg_id))
+    turn = chat_turn.register(_normalize_turn_id(turn_id))
+    partial_say: list[str] = []
+    partial_reasoning: list[str] = []
 
     def drop_user_message():
         with db() as conn:
             conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+
+    def save_partial():
+        """停止收尾：已经生成出来的正文不为空才落库，空轮次不留半个气泡。"""
+        say = "".join(partial_say).strip()
+        if not say:
+            return
+        reply = {"say": say, "question": "", "done": False,
+                 "reasoning": "".join(partial_reasoning), "usage": None}
+        try:
+            turn.store_now(lambda: store(reply, partial=True))
+        except Exception:      # 收尾失败也不该把停止请求变成 500
+            log.exception("保存停止时的部分回复失败")
 
     def sse():
         try:
@@ -2557,15 +2568,24 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                         break
                     if turn.cancelled:
                         gen.close()
+                        save_partial()
                         yield _sse_event("stopped", {})
                         return
-                    yield _sse_event("reasoning" if kind == "reasoning" else "delta",
-                                     {"t": text})
+                    if kind == "reasoning":
+                        partial_reasoning.append(text)
+                        yield _sse_event("reasoning", {"t": text})
+                    else:
+                        partial_say.append(text)
+                        yield _sse_event("delta", {"t": text})
             except GeneratorExit:
-                # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
-                drop_user_message()
+                # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
+                save_partial()
                 raise
             except AIError as exc:
+                if turn.cancelled:      # 停止先到、错误后到：按停止收尾
+                    save_partial()
+                    yield _sse_event("stopped", {})
+                    return
                 drop_user_message()
                 yield _sse_event("error", {"error": str(exc)})
                 return
@@ -2595,8 +2615,8 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
 
     delta 事件外发 say 的增量文本；模型回完后解析完整 JSON，回复与题目
     草稿落库，done 事件带上最终气泡内容（say 没带问题时补上题干，保证
-    聊天里看得到题）。中途失败回滚用户消息并发 error 事件；客户端断开
-    同样回滚，保持对话一致。
+    聊天里看得到题）。中途失败回滚用户消息并发 error 事件；用户点停止时
+    保留提问，把已经说出来的半截回答落库。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -2618,10 +2638,30 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
-    turn = chat_turn.register(
-        _normalize_turn_id(body.turn_id),
-        _rollback_user_message("resume_chat_messages", user_msg_id),
-    )
+    turn = chat_turn.register(_normalize_turn_id(body.turn_id))
+    partial_say: list[str] = []
+
+    def save_partial():
+        """停止收尾：面试官已经说出来的半截话照样落库，刷新后还在。"""
+        say = "".join(partial_say).strip()
+        if not say:
+            return
+
+        def store_partial():
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO resume_chat_messages "
+                    "(resume_id, role, content, created_at) "
+                    "VALUES (?, 'assistant', ?, ?)",
+                    (resume_id, say, now()),
+                )
+                conn.execute("UPDATE resumes SET updated_at = ? WHERE id = ?",
+                             (now(), resume_id))
+
+        try:
+            turn.store_now(store_partial)
+        except Exception:      # 收尾失败也不该把停止请求变成 500
+            log.exception("保存停止时的部分回答失败")
 
     def sse():
         try:
@@ -2652,16 +2692,21 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                         break
                     if turn.cancelled:
                         gen.close()
+                        save_partial()
                         yield _sse_event("stopped", {})
                         return
                     if kind == "say":
+                        partial_say.append(text)
                         yield _sse_event("delta", {"t": text})
             except GeneratorExit:
-                # 客户端中途断开：本轮没有产出任何回复，回滚用户消息保持对话一致
-                with db() as conn:
-                    conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
+                # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
+                save_partial()
                 raise
             except AIError as exc:
+                if turn.cancelled:      # 停止先到、错误后到：按停止收尾
+                    save_partial()
+                    yield _sse_event("stopped", {})
+                    return
                 with db() as conn:
                     conn.execute("DELETE FROM resume_chat_messages WHERE id = ?", (user_msg_id,))
                 yield _sse_event("error", {"error": str(exc)})
@@ -2673,7 +2718,7 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             if reply["question"] and reply["question"] not in reply["say"]:
                 stored = reply["say"] + "\n\n" + reply["question"]
 
-            def store():
+            def store(partial=False):
                 with db() as conn:
                     conn.execute(
                         "INSERT INTO resume_chat_messages (resume_id, role, content, "
@@ -2683,7 +2728,7 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                          usage.get("completion_tokens", 0) or 0, now()),
                     )
                     question_saved = False
-                    if reply["question"] and conn.execute(
+                    if not partial and reply["question"] and conn.execute(
                         "SELECT id FROM resume_questions WHERE resume_id = ? AND title = ?",
                         (resume_id, reply["question"]),
                     ).fetchone() is None:
@@ -2726,7 +2771,7 @@ def resume_quiz_reset(resume_id: int):
 
 @app.post("/resumes/{resume_id}/quiz/stop")
 def resume_quiz_stop(body: QuizSendIn):
-    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    """停止本轮生成：置取消标记，生成器把已经生成的部分落库后收尾。"""
     return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
@@ -2766,8 +2811,8 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
     """用户发一条提问：以简历全文为上下文，AI 回答以 SSE 流式返回。
 
     独立能力 resume_ask（配置与提示词均独立），流式协议与解析复用知识问答
-    的实现，模型整理出的知识性问题题干存为该简历的面试题草稿；失败 / 断开
-    回滚用户消息。
+    的实现，模型整理出的知识性问题题干存为该简历的面试题草稿；失败时回滚
+    用户消息，用户点停止时保留提问与已生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -2799,11 +2844,13 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
             budget_tokens=get_context_window("resume_ask"),
         )
 
-    def store(reply):
+    def store(reply, partial=False):
         usage = reply.get("usage") or {}
         # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
-        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
-        draft_title = reply["question"] or _fallback_draft_title(content, reply)
+        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀。
+        # partial（用户中途停止）只留已经生成的正文档，不沉淀草稿。
+        draft_title = "" if partial else (
+            reply["question"] or _fallback_draft_title(content, reply))
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
@@ -2853,7 +2900,7 @@ def resume_ask_reset(resume_id: int):
 
 @app.post("/resumes/{resume_id}/ask/stop")
 def resume_ask_stop(body: QuizSendIn):
-    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    """停止本轮生成：置取消标记，生成器把已经生成的部分落库后收尾。"""
     return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
@@ -3026,7 +3073,7 @@ def qa_send(session_id: int, body: QuizSendIn):
 
     delta 事件外发 say（回答正文，Markdown）的增量文本；模型回完后解析
     完整 JSON，把用户本轮的问题题干存为该会话的问题草稿。中途失败回滚
-    用户消息并发 error 事件；客户端断开同样回滚，保持对话一致。
+    用户消息并发 error 事件；用户点停止时保留提问与已经生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -3054,11 +3101,13 @@ def qa_send(session_id: int, body: QuizSendIn):
             budget_tokens=get_context_window("qa_chat"),
         )
 
-    def store(reply):
+    def store(reply, partial=False):
         usage = reply.get("usage") or {}
         # 协议漂移（模型没按 JSON 收尾）时 question 会丢：用户消息本身是
-        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀
-        draft_title = reply["question"] or _fallback_draft_title(content, reply)
+        # 问句的话，兜底用原话做草稿题干，保证知识性问题不漏沉淀。
+        # partial（用户中途停止）只留已经生成的正文档，不沉淀草稿。
+        draft_title = "" if partial else (
+            reply["question"] or _fallback_draft_title(content, reply))
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
@@ -3094,7 +3143,7 @@ def qa_send(session_id: int, body: QuizSendIn):
 
 @app.post("/qa/{session_id}/stop")
 def qa_stop(body: QuizSendIn):
-    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    """停止本轮生成：置取消标记，生成器把已经生成的部分落库后收尾。"""
     return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
@@ -3136,7 +3185,7 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
     独立能力 summary_ask（配置与提示词均独立），上下文是这篇总结的全文；
     问答只用于读懂文章，不沉淀题库草稿（提示词要求 question 恒为空）。
-    失败 / 断开回滚用户消息，保持对话一致。
+    失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     with db() as conn:
@@ -3166,7 +3215,7 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
             budget_tokens=get_context_window("summary_ask"),
         )
 
-    def store(reply):
+    def store(reply, partial=False):
         usage = reply.get("usage") or {}
         with db() as conn:
             conn.execute(
@@ -3204,7 +3253,7 @@ def summary_ask_reset(summary_id: int):
 
 @app.post("/summaries/{summary_id}/ask/stop")
 def summary_ask_stop(body: QuizSendIn):
-    """停止本轮生成：回滚用户消息，流式生成器不再写入回复。"""
+    """停止本轮生成：置取消标记，生成器把已经生成的部分落库后收尾。"""
     return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
@@ -3541,11 +3590,13 @@ def render_agent_session(request: Request, session_id: int):
     messages = []
     for row in rows:
         item = dict(row)
-        # 气泡只显示问答：tool 消息是给模型看的检索结果，assistant 里那几条
-        # 只带 tool_calls、没有正文的也不占气泡（它们的轨迹在 agent_steps 里）
+        # 气泡只显示问答：tool 消息是给模型看的检索结果；带 tool_calls 的
+        # assistant 是「说到一半去查资料」的那几条，它们的正文已经并进最终
+        # 回答，再单独画一遍就重复了（轨迹另外挂在 agent_steps 里）
         if item["role"] == "tool":
             continue
-        if item["role"] == "assistant" and not (item["content"] or "").strip():
+        if item["role"] == "assistant" and (
+                item.get("tool_calls") or not (item["content"] or "").strip()):
             continue
         item["steps"] = [
             dict(step, args_brief=brief_args_json(step["tool"], step["args"]))
@@ -3632,10 +3683,49 @@ def agent_send(session_id: int, body: QuizSendIn):
         )
         user_msg_id = cur.lastrowid
 
-    turn = chat_turn.register(
-        _normalize_turn_id(body.turn_id),
-        _rollback_user_message("agent_messages", user_msg_id),
-    )
+    turn = chat_turn.register(_normalize_turn_id(body.turn_id))
+    partial_text: list[str] = []
+    partial_reasoning: list[str] = []
+    partial_steps: list[dict] = []
+
+    def store_partial():
+        """停止收尾：把界面上已经显示出来的正文与轨迹落库。
+
+        只写一条 assistant（正文 + 轨迹），不还原完整的 assistant/tool
+        transcript——停止的那一轮本来就没有「完整」可言，保留用户看到的东西
+        就够了，下一轮重放历史时它也是一条普通回答。
+        """
+        text = "".join(partial_text).strip()
+        if not text:
+            return
+        with db() as conn:
+            ts = now()
+            cur = conn.execute(
+                "INSERT INTO agent_messages "
+                "(session_id, role, content, reasoning, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?)",
+                (session_id, text, "".join(partial_reasoning).strip(), ts),
+            )
+            msg_id = cur.lastrowid
+            if partial_steps:
+                conn.execute(
+                    "UPDATE agent_messages SET step_count = ? WHERE id = ?",
+                    (len(partial_steps), msg_id))
+                conn.executemany(
+                    "INSERT INTO agent_steps "
+                    "(message_id, seq, tool, args, ok, result, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [(msg_id, s["seq"], s["tool"], s["args"],
+                      1 if s["ok"] else 0, s["result"], ts) for s in partial_steps],
+                )
+            conn.execute("UPDATE agent_sessions SET updated_at = ? WHERE id = ?",
+                         (now(), session_id))
+
+    def save_partial():
+        try:
+            turn.store_now(store_partial)
+        except Exception:      # 收尾失败也不该把停止请求变成 500
+            log.exception("保存停止时的部分回答失败")
 
     def sse():
         try:
@@ -3665,21 +3755,37 @@ def agent_send(session_id: int, body: QuizSendIn):
                         break
                     if turn.cancelled:
                         gen.close()
+                        save_partial()
                         yield _sse_event("stopped", {})
                         return
                     if kind == "text":
+                        partial_text.append(payload)
                         yield _sse_event("delta", {"t": payload})
                     elif kind == "reasoning":
+                        partial_reasoning.append(payload)
                         yield _sse_event("reasoning", {"t": payload})
                     elif kind == "step":
+                        partial_steps.append({"seq": payload["seq"],
+                                              "tool": payload["tool"],
+                                              "args": payload.get("args") or "",
+                                              "ok": True, "result": ""})
                         yield _sse_event("step", payload)
                     else:
+                        for item in partial_steps:
+                            if item["seq"] == payload.get("seq"):
+                                item["ok"] = bool(payload.get("ok"))
+                                item["result"] = payload.get("summary") or ""
+                                break
                         yield _sse_event("tool", payload)
             except GeneratorExit:
-                with db() as conn:
-                    conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
+                # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
+                save_partial()
                 raise
             except (AIError, AgentError) as exc:
+                if turn.cancelled:      # 停止先到、错误后到：按停止收尾
+                    save_partial()
+                    yield _sse_event("stopped", {})
+                    return
                 with db() as conn:
                     conn.execute("DELETE FROM agent_messages WHERE id = ?", (user_msg_id,))
                 yield _sse_event("error", {"error": str(exc)})
