@@ -6,7 +6,7 @@ from unittest.mock import patch
 import app.db as db
 from app.summaries import (SummaryError, create_summary, delete_summary,
                            get_summary, list_summaries, load_summary_categories,
-                           search_summaries, update_summary)
+                           next_summary, search_summaries, update_summary)
 
 
 class SummaryServiceTest(unittest.TestCase):
@@ -57,6 +57,29 @@ class SummaryServiceTest(unittest.TestCase):
             self.assertEqual(len(list_summaries(conn, self.category_id)), 2)
             self.assertEqual(len(search_summaries(conn, q="AOF")), 1)
             self.assertEqual(len(search_summaries(conn, q="不存在")), 0)
+    def test_next_summary_follows_list_order(self):
+        with db.db() as conn:
+            a = create_summary(conn, self.category_id, "第一篇", "正文 A")
+            b = create_summary(conn, self.category_id, "第二篇", "正文 B")
+            c = create_summary(conn, self.category_id, "第三篇", "正文 C")
+            # 列表页顺序是 updated_at DESC, id DESC：c、b、a
+            order = [r["id"] for r in list_summaries(conn, self.category_id)]
+            self.assertEqual(order, [c, b, a])
+            # 「下一个」= 列表里排在当前后面的那一篇
+            self.assertEqual(next_summary(conn, c, self.category_id)["id"], b)
+            self.assertEqual(next_summary(conn, b, self.category_id)["id"], a)
+            # 最后一篇没有下一个
+            self.assertIsNone(next_summary(conn, a, self.category_id))
+            # 另一分类的条目不参与
+            other = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('MySQL', 1, ?)",
+                (db.now(),),
+            ).lastrowid
+            d = create_summary(conn, other, "别的分类", "正文 D")
+            self.assertIsNone(next_summary(conn, d, other))
+            self.assertEqual(next_summary(conn, b, self.category_id)["id"], a)
+            # 不存在的条目
+            self.assertIsNone(next_summary(conn, 9999, self.category_id))
 
 
 if __name__ == "__main__":

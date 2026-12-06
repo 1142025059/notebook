@@ -71,7 +71,8 @@ from .imports import (BatchError, approve_batch, approve_item, clear_processed_b
                       get_batch_detail, list_batches, list_pending_batches,
                       reject_batch, save_item)
 from .summaries import (SummaryError, create_summary, get_summary,
-                        list_summaries, load_summary_categories, update_summary)
+                        list_summaries, load_summary_categories, next_summary,
+                        update_summary)
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
@@ -1303,9 +1304,12 @@ def summary_detail_page(request: Request, summary_id: int):
         usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
                  if session else None)
         trash = trash_service.state(conn)
+        # 「下一个」按列表页顺序取同分类的下一篇，没有就不显示按钮
+        nxt = next_summary(conn, summary_id, summary["module_id"])
     return page(request, "summary_detail.html", summary=summary, messages=messages,
                 usage=usage, context_window=get_context_window("summary_ask"),
-                thinking_available=supports_thinking("summary_ask"), trash=trash)
+                thinking_available=supports_thinking("summary_ask"), trash=trash,
+                next_summary=nxt)
 
 
 @app.get("/summaries/{summary_id}/edit")

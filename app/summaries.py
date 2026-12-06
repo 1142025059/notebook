@@ -73,6 +73,31 @@ def list_summaries(conn, category_id: int = 0, q: str = "") -> list:
     return conn.execute(sql, args).fetchall()
 
 
+def next_summary(conn, summary_id: int, module_id: int):
+    """详情页「下一个」：沿用列表页顺序（updated_at DESC, id DESC），取同分类里排在当前条目后面的那篇。
+
+    知识总结几乎不改，updated_at 基本稳定，所以按列表顺序往下走最符合直觉；
+    已经是最后一篇时返回 None，页面就不显示「下一个」。
+    """
+    current = conn.execute(
+        "SELECT updated_at, id FROM knowledge_summaries WHERE id = ?",
+        (summary_id,),
+    ).fetchone()
+    if current is None:
+        return None
+    return conn.execute(
+        """
+        SELECT s.id, s.title
+        FROM knowledge_summaries s
+        WHERE s.module_id = ?
+          AND (s.updated_at < ? OR (s.updated_at = ? AND s.id < ?))
+        ORDER BY s.updated_at DESC, s.id DESC
+        LIMIT 1
+        """,
+        (module_id, current["updated_at"], current["updated_at"], current["id"]),
+    ).fetchone()
+
+
 def search_summaries(conn, q: str = "", category_id: int = 0,
                      limit: int = 50, offset: int = 0) -> list:
     """按标题/正文检索，供 API 和 MCP 使用。"""

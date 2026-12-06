@@ -27,6 +27,11 @@
     <a class="btn ai" href="#summary-qa" id="qa-jump"
        title="跳到下方「AI 问答」，就这篇内容提问">问 AI</a>
     <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
+    {% if next_summary %}
+    {# 顺序同分类列表页（更新时间倒序），最后一篇没有「下一个」 #}
+    <a class="btn" href="/summaries/{{ next_summary.id }}"
+       title="下一篇：{{ next_summary.title }}">下一个</a>
+    {% endif %}
     <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
     <form method="post" action="/summaries/{{ summary.id }}/delete"
           {{ ui.delete_confirm('这篇知识总结', trash) }}>
