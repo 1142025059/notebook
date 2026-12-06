@@ -138,6 +138,14 @@ class KnowledgeAgentTest(unittest.TestCase):
         self.assertIn("[URL] 缓存笔记", system)
         self.assertIn("你是知识问答助手", system)
 
+    def test_system_prompt_asks_for_a_line_before_each_search(self):
+        """界面的时间线靠「说一句 → 调工具」才看得出来：提示词要明确要求。"""
+        captured = []
+        drive(self.sources, [{"text": ["好"]}], captured=captured)
+        system = captured[0]["messages"][0]["content"]
+        self.assertIn("## 输出节奏", system)
+        self.assertIn("每次发起检索之前", system)
+
     def test_empty_kb_tells_model_not_to_search(self):
         captured = []
         drive([], [{"text": ["直接答"]}], captured=captured)
