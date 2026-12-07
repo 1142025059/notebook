@@ -115,94 +115,7 @@
     if (cancel) close(cancel.closest('.cat-card'));
   });
 
-  // 拖拽交换：拖动中源卡片原地不动，悬停的卡片高亮，松手后两者互换位置
   var grid = document.querySelector('.cat-grid');
-  var dragged = null;
-  var target = null;
-  var before = '';
-
-  function cardIds() {
-    return Array.prototype.map.call(grid.querySelectorAll('.cat-card[data-id]'),
-      function (c) { return c.dataset.id; });
-  }
-
-  function saveOrder() {
-    fetch('/modules/reorder', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: cardIds().map(Number) })
-    }).then(function (res) {
-      if (!res.ok) location.reload();  // 保存失败时刷新回服务器上的顺序
-    }).catch(function () { location.reload(); });
-  }
-
-  function setTarget(card) {
-    if (target === card) return;
-    if (target) target.classList.remove('drop-target');
-    target = card;
-    if (target) target.classList.add('drop-target');
-  }
-
-  grid.addEventListener('dragstart', function (e) {
-    var card = e.target.closest('.cat-card');
-    // 按待解决数量排的视图里禁止拖动：那种顺序是算出来的，随手一拖就会把
-    // 用户手工排好的 sort_order 覆盖掉
-    if (grid.dataset.sort !== 'manual' ||
-        !card || !card.dataset.id || card.classList.contains('editing')) {
-      e.preventDefault();
-      return;
-    }
-    dragged = card;
-    target = null;
-    before = cardIds().join(',');
-    card.classList.add('dragging');
-    e.dataTransfer.effectAllowed = 'move';
-    try { e.dataTransfer.setData('text/plain', card.dataset.id); } catch (_) {}
-  });
-
-  grid.addEventListener('dragover', function (e) {
-    if (!dragged) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    // 悬停在「新建分类」上不算有效目标
-    if (e.target.closest('.cat-new')) { setTarget(null); return; }
-    // 高亮离鼠标中心最近的卡片，松手时与它互换
-    var best = null, bestDist = Infinity;
-    var cards = grid.querySelectorAll('.cat-card[data-id]:not(.dragging)');
-    for (var i = 0; i < cards.length; i++) {
-      var r = cards[i].getBoundingClientRect();
-      var dx = e.clientX - (r.left + r.width / 2);
-      var dy = e.clientY - (r.top + r.height / 2);
-      var d = dx * dx + dy * dy;
-      if (d < bestDist) { bestDist = d; best = cards[i]; }
-    }
-    setTarget(best);
-  });
-
-  grid.addEventListener('dragleave', function (e) {
-    // 移出网格区域时取消高亮（进入子元素也会触发 dragleave，用 relatedTarget 过滤）
-    if (dragged && !grid.contains(e.relatedTarget)) setTarget(null);
-  });
-
-  grid.addEventListener('drop', function (e) {
-    e.preventDefault();
-    if (grid.dataset.sort !== 'manual') return;   // 计算出来的顺序不允许回写
-    if (dragged && target && target !== dragged) {
-      // 互换两张卡片的位置
-      var aNext = dragged.nextSibling === target ? dragged : dragged.nextSibling;
-      grid.insertBefore(dragged, target);
-      grid.insertBefore(target, aNext);
-      if (cardIds().join(',') !== before) saveOrder();
-    }
-  });
-
-  grid.addEventListener('dragend', function () {
-    if (!dragged) return;
-    dragged.classList.remove('dragging');
-    setTarget(null);
-    dragged = null;
-    target = null;
-  });
 
   // 新建 / 重命名 / 删除分类改用 fetch 提交：成功后拿服务器返回的最新网格原地替换卡片，
   // 页面不做整页刷新，滚动位置保持不动（整页刷新会弹回顶部）
@@ -223,5 +136,10 @@
       .catch(function () { location.reload(); });  // 网络失败拿不到新页面时，退回整页刷新兜底
   });
 })();
+
+// 拖拽换位：题库 / 知识库 / 知识总结共用一套分类顺序（实现见 app.js）
+document.addEventListener('DOMContentLoaded', function () {
+  nbCatGridSort(document.querySelector('.cat-grid'));
+});
 </script>
 {% endblock %}

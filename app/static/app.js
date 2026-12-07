@@ -1269,6 +1269,101 @@ window.nbFolderPicker = function (openBtn, inputEl) {
   });
 })();
 
+// ---------- 分类卡片拖拽换位：题库 / 知识库 / 知识总结三个首页共用一套顺序 ----------
+// 拖动中源卡片原地不动，鼠标最近的那张高亮，松手后两张互换位置；一松手就把
+// 整串 id 提交给 /modules/reorder，三个首页下次打开都是这个顺序。
+// 题库首页的「待解决最多」视图顺序是算出来的，回写会覆盖用户排好的 sort_order：
+// 那种视图会给网格加 data-sort，值不是 manual 时整块逻辑只读（拖不动也不回写）。
+(function () {
+  window.nbCatGridSort = function (grid) {
+    if (!grid) return;
+    var locked = !!grid.dataset.sort && grid.dataset.sort !== 'manual';
+    var dragged = null;
+    var target = null;
+    var before = '';
+
+    function cardIds() {
+      return Array.prototype.map.call(grid.querySelectorAll('.cat-card[data-id]'),
+        function (c) { return c.dataset.id; });
+    }
+
+    function saveOrder() {
+      fetch('/modules/reorder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: cardIds().map(Number) })
+      }).then(function (res) {
+        if (!res.ok) location.reload();  // 保存失败时刷新回服务器上的顺序
+      }).catch(function () { location.reload(); });
+    }
+
+    function setTarget(card) {
+      if (target === card) return;
+      if (target) target.classList.remove('drop-target');
+      target = card;
+      if (target) target.classList.add('drop-target');
+    }
+
+    grid.addEventListener('dragstart', function (e) {
+      var card = e.target.closest('.cat-card');
+      if (locked || !card || !card.dataset.id || card.classList.contains('editing')) {
+        e.preventDefault();
+        return;
+      }
+      dragged = card;
+      target = null;
+      before = cardIds().join(',');
+      card.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', card.dataset.id); } catch (_) {}
+    });
+
+    grid.addEventListener('dragover', function (e) {
+      if (!dragged) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      // 悬停在「新建分类」上不算有效目标
+      if (e.target.closest('.cat-new')) { setTarget(null); return; }
+      // 高亮离鼠标中心最近的卡片，松手时与它互换
+      var best = null, bestDist = Infinity;
+      var cards = grid.querySelectorAll('.cat-card[data-id]:not(.dragging)');
+      for (var i = 0; i < cards.length; i++) {
+        var r = cards[i].getBoundingClientRect();
+        var dx = e.clientX - (r.left + r.width / 2);
+        var dy = e.clientY - (r.top + r.height / 2);
+        var d = dx * dx + dy * dy;
+        if (d < bestDist) { bestDist = d; best = cards[i]; }
+      }
+      setTarget(best);
+    });
+
+    grid.addEventListener('dragleave', function (e) {
+      // 移出网格区域时取消高亮（进入子元素也会触发 dragleave，用 relatedTarget 过滤）
+      if (dragged && !grid.contains(e.relatedTarget)) setTarget(null);
+    });
+
+    grid.addEventListener('drop', function (e) {
+      e.preventDefault();
+      if (locked) return;
+      if (dragged && target && target !== dragged) {
+        // 互换两张卡片的位置
+        var aNext = dragged.nextSibling === target ? dragged : dragged.nextSibling;
+        grid.insertBefore(dragged, target);
+        grid.insertBefore(target, aNext);
+        if (cardIds().join(',') !== before) saveOrder();
+      }
+    });
+
+    grid.addEventListener('dragend', function () {
+      if (!dragged) return;
+      dragged.classList.remove('dragging');
+      setTarget(null);
+      dragged = null;
+      target = null;
+    });
+  };
+})();
+
 // ---------- 删除确认：文案由服务端写在 data-confirm 上 ----------
 // 删除题目 / 知识总结的确认措辞跟垃圾箱是否还有空位有关（满了就直接彻底删除），
 // 服务端渲染成 data-confirm；标题里可能带引号，拼进内联 onsubmit 会把脚本拼坏，

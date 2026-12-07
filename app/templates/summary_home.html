@@ -17,8 +17,8 @@
 
 <div class="cat-grid">
   {% for c in categories %}
-  <div class="cat-card">
-    <a class="cat-open" href="/summaries/categories/{{ c.id }}">
+  <div class="cat-card" draggable="true" data-id="{{ c.id }}">
+    <a class="cat-open" draggable="false" href="/summaries/categories/{{ c.id }}">
       <div class="cat-name">{{ c.name }}</div>
       <div class="cat-bottom">
         <div class="cat-count">{{ c.total }} 篇</div>
@@ -42,5 +42,12 @@
     </details>
   </div>
 </div>
-<p class="set-hint muted">分类的重命名和删除在题库首页统一管理；这里只负责知识总结的阅读与维护。</p>
+<p class="set-hint muted">拖动卡片可以调整分类顺序，题库、知识库、知识总结三处共用这一套顺序；分类的重命名和删除在题库首页统一管理，这里只负责知识总结的阅读与维护。</p>
+
+<script>
+// 拖拽换位：与题库 / 知识库共用一套分类顺序（实现见 app.js）
+document.addEventListener('DOMContentLoaded', function () {
+  nbCatGridSort(document.querySelector('.cat-grid'));
+});
+</script>
 {% endblock %}
