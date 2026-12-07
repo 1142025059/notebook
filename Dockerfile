@@ -25,7 +25,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Asia/Shanghai
 
 # 非 root 运行。data/ 属主设为 app，命名卷首次挂载时会继承这个属主，非 root 才写得进去
-RUN groupadd --system app \
+# slim 镜像默认没有 tzdata，不装的话 TZ 不生效，时间会差 8 小时
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system app \
     && useradd --system --gid app --home-dir /app app \
     && mkdir -p /app/data \
     && chown -R app:app /app
@@ -39,7 +43,8 @@ COPY --chown=app:app logging.json ./
 
 USER app
 
-EXPOSE 8000
+# api 用 8000，同一镜像跑 mcp 时用 8765
+EXPOSE 8000 8765
 
 # 不用 curl（slim 里没有），直接用 Python 探首页
 HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 \

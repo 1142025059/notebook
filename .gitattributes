@@ -1,0 +1,5 @@
+# 容器相关文件强制 LF：CRLF 会让 Dockerfile 的行继续符（\）失效
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+docker-compose.yml text eol=lf
+*.sh text eol=lf
