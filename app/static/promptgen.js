@@ -44,6 +44,10 @@
   // 记住上次复制的文本，复制失败时退回到选中 + execCommand。
   var lastText = '';
 
+  // 第一次切到动态图页签时自动填微动组合，打开就是一段能直接用的提示词。
+  // 只自动填一次：用户清空或改成动作组合后，切页签不会再被覆盖。
+  var autoFilled = false;
+
   function slotMedium(slot) {
     return slot.getAttribute('data-pg-medium') || 'image';
   }
@@ -148,6 +152,17 @@
     }
     // 两个「一键组合」只对动态图有意义：微动 / 动作各一套推荐项。
     presetBtns.forEach(function (btn) { btn.hidden = mode !== 'i2v'; });
+
+    if (mode === 'i2v' && !autoFilled) {
+      var hasPick = visibleSlots().some(function (slot) {
+        return !!slot.querySelector('[data-pg-input]:checked');
+      });
+      if (!hasPick) {
+        autoFilled = true;
+        var microBtn = root.querySelector('[data-pg-preset="micro"]');
+        if (microBtn) microBtn.click();
+      }
+    }
     render();
   }
 

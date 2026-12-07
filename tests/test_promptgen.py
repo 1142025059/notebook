@@ -42,8 +42,8 @@ class PromptGenTest(unittest.TestCase):
         self.assertNotIn("reference", t2i)
         self.assertEqual(
             i2v,
-            {"v_ref", "v_mode", "v_motion", "v_micro", "v_amplitude",
-             "v_camera", "v_grade", "v_env", "v_physics", "v_negative", "v_output"},
+            {"v_motion_type", "v_motion", "v_pace",
+             "v_stability", "v_negative", "v_output"},
         )
         self.assertFalse(i2v & i2i)
         self.assertFalse(i2v & t2i)
@@ -54,13 +54,10 @@ class PromptGenTest(unittest.TestCase):
             slots = pg.list_slots(conn, "i2v")
             by_key = {s["key"]: s for s in slots}
             picks = [
-                by_key["v_camera"]["fragments"][0]["id"],
-                by_key["v_ref"]["fragments"][0]["id"],
+                by_key["v_pace"]["fragments"][0]["id"],
+                by_key["v_motion_type"]["fragments"][0]["id"],
                 by_key["v_motion"]["fragments"][0]["id"],
-                by_key["v_mode"]["fragments"][0]["id"],
-                by_key["v_amplitude"]["fragments"][0]["id"],
-                by_key["v_grade"]["fragments"][0]["id"],
-                by_key["v_physics"]["fragments"][0]["id"],
+                by_key["v_stability"]["fragments"][0]["id"],
                 by_key["v_negative"]["fragments"][0]["id"],
                 by_key["v_output"]["fragments"][0]["id"],
                 # 故意混入一个静态图片段，拼装时必须被忽略
@@ -73,8 +70,8 @@ class PromptGenTest(unittest.TestCase):
         self.assertIn("固定机位", text)
         self.assertIn("最终交付物必须是 .gif 文件", text)
         self.assertNotIn("以参考图为底图，保持角色的脸", text)
-        # 槽位顺序优先于勾选顺序：首帧锁定在镜头之前，镜头在输出规格之前。
-        self.assertLess(text.index("第一帧"), text.index("固定机位"))
+        # 槽位顺序优先于勾选顺序：运动方式在最前，输出规格在最后。
+        self.assertLess(text.index("运动类型：微动"), text.index("固定机位"))
         self.assertLess(text.index("固定机位"), text.index("最终交付物必须是 .gif 文件"))
 
     def test_video_presets_match_labels(self):
@@ -86,22 +83,21 @@ class PromptGenTest(unittest.TestCase):
             return {f["label"]: f["preset"] for f in slots[key]["fragments"]
                     if f["preset"]}
 
+        self.assertEqual(marked("v_motion_type")["微动 · 场景不变（推荐）"], "micro")
+        self.assertEqual(marked("v_motion_type")["动作 · 身体位移"], "action")
         self.assertEqual(marked("v_motion")["【微动】呼吸 · 胸腔起伏"], "micro")
         self.assertEqual(marked("v_motion")["【动作】抬手 · 手抬到脸侧"], "action")
-        self.assertEqual(marked("v_grade")["严格锁色（推荐）"], "both")
+        self.assertEqual(marked("v_stability")["微动 · 强约束（推荐）"], "micro")
+        self.assertEqual(marked("v_stability")["动作 · 结构约束"], "action")
+        self.assertEqual(marked("v_negative")["全套禁止（推荐）"], "both")
         self.assertEqual(marked("v_output")["无缝循环 GIF · 12fps · 3 秒（推荐）"], "both")
-        self.assertEqual(
-            sorted(l for l, p in marked("v_negative").items() if p == "both"),
-            sorted(["形变禁止（核心）", "色彩漂移禁止（核心）",
-                    "静止禁止（核心）", "格式禁止（核心）"]),
-        )
 
     def test_build_prompt_reports_missing_required(self):
         with db.db() as conn:
             pg.seed_defaults(conn)
             text, missing = pg.build_prompt(conn, [], "i2v")
         self.assertEqual(text, "")
-        self.assertIn("首帧锁定", missing)
+        self.assertIn("运动方式", missing)
         self.assertIn("主动作", missing)
 
     def test_scope_roundtrip(self):
@@ -140,12 +136,12 @@ class PromptGenTest(unittest.TestCase):
                          (pg.VIDEO_VERSION_KEY,))
 
             added = pg.sync_video_defaults(conn)
-            self.assertEqual(added, 11)
-            self.assertEqual(len(pg.list_slots(conn, "i2v")), 11)
+            self.assertEqual(added, 6)
+            self.assertEqual(len(pg.list_slots(conn, "i2v")), 6)
 
             # 第二次调用不应该重复替换
             self.assertEqual(pg.sync_video_defaults(conn), 0)
-            self.assertEqual(len(pg.list_slots(conn, "i2v")), 11)
+            self.assertEqual(len(pg.list_slots(conn, "i2v")), 6)
 
     def test_sync_video_defaults_replaces_old_content(self):
         with db.db() as conn:
@@ -153,16 +149,16 @@ class PromptGenTest(unittest.TestCase):
             # 模拟旧版本库：内容被改过，版本号落后
             conn.execute(
                 "UPDATE prompt_fragments SET text = '旧版内容' "
-                "WHERE slot_id = (SELECT id FROM prompt_slots WHERE key = 'v_amplitude')"
+                "WHERE slot_id = (SELECT id FROM prompt_slots WHERE key = 'v_pace')"
             )
             conn.execute(
                 "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, '1')",
                 (pg.VIDEO_VERSION_KEY,),
             )
 
-            self.assertEqual(pg.sync_video_defaults(conn), 11)
+            self.assertEqual(pg.sync_video_defaults(conn), 6)
             slots = {s["key"]: s for s in pg.list_slots(conn, "i2v")}
-            texts = [f["text"] for f in slots["v_amplitude"]["fragments"]]
+            texts = [f["text"] for f in slots["v_pace"]["fragments"]]
             self.assertNotIn("旧版内容", texts)
             self.assertIn("动作清晰可见", texts[0])
 
@@ -189,10 +185,10 @@ class PromptGenRoutesTest(unittest.TestCase):
         html = resp.text
         self.assertIn("动态图", html)
         self.assertIn('data-pg-mode="i2v"', html)
-        self.assertIn("首帧锁定", html)
-        self.assertIn("运动类型", html)
-        self.assertIn("稳定性约束", html)
-        self.assertIn("色彩与画风锁定", html)
+        self.assertIn("运动方式", html)
+        self.assertIn("节奏与镜头", html)
+        self.assertIn("画面稳定", html)
+        self.assertIn("禁止项", html)
         self.assertIn("输出规格（GIF）", html)
         self.assertIn('data-pg-preset="micro"', html)
         self.assertIn('data-pg-preset="action"', html)
@@ -209,13 +205,13 @@ class PromptGenRoutesTest(unittest.TestCase):
         medium_of = {label: medium for medium, label in pairs}
         self.assertEqual(medium_of["构图与机位"], "image")
         self.assertEqual(medium_of["场景"], "image")
-        self.assertEqual(medium_of["首帧锁定"], "video")
+        self.assertEqual(medium_of["运动方式"], "video")
         self.assertEqual(medium_of["主动作"], "video")
 
     def test_build_endpoint_uses_video_slots(self):
         with db.db() as conn:
             by_key = {s["key"]: s for s in pg.list_slots(conn, "i2v")}
-            picks = [by_key["v_ref"]["fragments"][0]["id"],
+            picks = [by_key["v_motion_type"]["fragments"][0]["id"],
                      by_key["v_motion"]["fragments"][0]["id"]]
         resp = self.client.post("/promptgen/build",
                                 data={"picks": str(picks), "mode": "i2v"})
