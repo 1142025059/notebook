@@ -1554,6 +1554,11 @@ details.aicap { padding: 0; }
   border-radius: var(--radius);
   background: var(--bg);
 }
+/* 弹层里的评价 / 标准回答 / 核心思路是 Markdown：正文已是渲染后的 HTML，
+   取消 pre-wrap 保留原样换行，首尾块的外边距也收掉，折叠面板里不留空白 */
+.stream-text.md { white-space: normal; }
+.stream-text.md > :first-child { margin-top: 0; }
+.stream-text.md > :last-child { margin-bottom: 0; }
 .stream-err {
   padding: 10px 14px;
   border-radius: var(--radius);

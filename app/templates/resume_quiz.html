@@ -35,7 +35,11 @@
 <div class="chat-wrap">
   <div class="chat-log" id="chat-log">
     {% for m in messages %}
-    <div class="chat-msg {{ m.role }}">{{ m.content }}</div>
+    {% if m.role == 'assistant' %}
+    <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+    {% else %}
+    <div class="chat-msg user">{{ m.content }}</div>
+    {% endif %}
     {% endfor %}
     <div class="chat-hint" id="chat-end" hidden>—— 本轮面试到此结束，可继续交流，或「重新开始」再来一场 ——</div>
   </div>
@@ -51,164 +55,31 @@
        data-completion="{{ usage.completion_tokens if usage else 0 }}"
        data-has="{{ 1 if usage else 0 }}"></div>
 </div>
-<p class="muted chat-footnote">回复流式输出；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/resume_quiz">AI 配置</a> 页调整。</p>
+<p class="muted chat-footnote">回复流式输出并实时渲染 Markdown；每轮都会带上简历全文和全部历史消息作为上下文，模型配置在 <a href="/ai-config/resume_quiz">AI 配置</a> 页调整。</p>
 
 <script>
-(function () {
-  var log = document.getElementById('chat-log');
-  var form = document.getElementById('chat-form');
+// 聊天发送：乐观上屏用户消息，面试官回答以 SSE 流式返回。
+// 回答正文是 Markdown（题干常带列表、加粗），增量期间按节流节奏渲染成 HTML
+// （见 app.js 的 nbStreamBubble）；首屏历史消息由服务端 |md 渲染，两边样式一致。
+document.addEventListener('DOMContentLoaded', function () {
   var input = document.getElementById('chat-input');
-  var sendBtn = document.getElementById('chat-send');
   var endHint = document.getElementById('chat-end');
-  var abortCtrl = null;
-  var turnId = '';
-  var composer = null;
-  log.scrollTop = log.scrollHeight;
-
-  function stopTurn() {
-    if (!abortCtrl) return;
-    nbChatStop('/resumes/{{ current.id }}/quiz/stop', turnId);
-    abortCtrl.abort();
-  }
-
-  // 生成中关闭 / 刷新页面：让服务端按停止收尾，已生成的部分留在对话里
-  window.addEventListener('pagehide', function () {
-    if (abortCtrl) nbChatStop('/resumes/{{ current.id }}/quiz/stop', turnId);
-  });
-
-  // app.js 是 defer 加载，晚于模板内联脚本执行：等 DOMContentLoaded 再初始化
-  document.addEventListener('DOMContentLoaded', function () {
-    composer = nbChatInput(form, input, sendBtn, stopTurn);
-    nbCtxInit(document.getElementById('ctx-usage'));
+  nbChatPanel({
+    log: document.getElementById('chat-log'),
+    form: document.getElementById('chat-form'),
+    input: input,
+    sendBtn: document.getElementById('chat-send'),
+    sendUrl: '/resumes/{{ current.id }}/quiz/send',
+    stopUrl: '/resumes/{{ current.id }}/quiz/stop',
+    ctxUsage: document.getElementById('ctx-usage'),
+    savedHint: '本题已存入简历页的「面试题草稿」，可编辑或加入题库',
+    onDone: function (data) { if (data.done) endHint.hidden = false; }
   });
   var ctxForm = document.getElementById('ctx-form');
   if (ctxForm) ctxForm.addEventListener('submit', function () {
     document.getElementById('ctx-draft').value = input.value.trim().slice(0, 4000);
   });
-
-  function bubble(role, text) {
-    var div = document.createElement('div');
-    div.className = 'chat-msg ' + role;
-    div.textContent = text;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
-    return div;
-  }
-
-  function hint(text) {
-    var div = document.createElement('div');
-    div.className = 'chat-hint';
-    div.textContent = text;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
-    return div;
-  }
-
-  function errorTip(text) {
-    var div = document.createElement('div');
-    div.className = 'chat-err';
-    div.textContent = text;
-    log.appendChild(div);
-    log.scrollTop = log.scrollHeight;
-    return div;
-  }
-
-  form.addEventListener('submit', function (e) {
-    e.preventDefault();
-    var content = input.value.trim();
-    if (!content || (composer && composer.busy())) return;
-    if (composer) composer.setBusy(true);
-    input.value = '';
-    if (composer) composer.autosize();
-    var finished = false;
-    var ctrl = new AbortController();
-    abortCtrl = ctrl;
-    turnId = nbTurnId();
-    var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
-    var asstDiv = null;
-    var typing = hint('面试官正在输入…');
-
-    fetch('/resumes/{{ current.id }}/quiz/send', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: content, turn_id: turnId }),
-      signal: ctrl.signal
-    }).then(function (res) {
-      // 表单校验类错误直接回 JSON，不是流
-      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
-        return res.json().then(function (data) {
-          throw new Error(data.error || '调用失败，请重试');
-        });
-      }
-      var reader = res.body.getReader();
-      var decoder = new TextDecoder();
-      var buf = '';
-
-      function handleFrame(frame) {
-        var ev = 'message', dataStr = '';
-        frame.split('\n').forEach(function (line) {
-          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
-          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
-        });
-        if (!dataStr) return;
-        var data;
-        try { data = JSON.parse(dataStr); } catch (_) { return; }
-        if (ev === 'delta') {
-          if (typing) { typing.remove(); typing = null; }
-          if (!asstDiv) asstDiv = bubble('assistant', '');
-          asstDiv.textContent += data.t;
-          log.scrollTop = log.scrollHeight;
-        } else if (ev === 'done') {
-          finished = true;
-          if (typing) { typing.remove(); typing = null; }
-          if (asstDiv) asstDiv.textContent = data.reply;
-          if (data.question_saved) hint('本题已存入简历页的「面试题草稿」，可编辑或加入题库');
-          if (data.usage) nbCtxUpdate(data.usage);
-          if (data.done) endHint.hidden = false;
-        } else if (ev === 'stopped') {
-          ctrl.abort();      // 服务端已收尾，统一走停止后的清理
-        } else if (ev === 'error') {
-          throw new Error(data.error || '调用失败，请重试');
-        }
-      }
-
-      function pump(readerResult) {
-        if (readerResult.done) return;
-        buf += decoder.decode(readerResult.value, { stream: true });
-        var idx;
-        while ((idx = buf.indexOf('\n\n')) !== -1) {
-          handleFrame(buf.slice(0, idx));
-          buf = buf.slice(idx + 2);
-        }
-        return reader.read().then(pump);
-      }
-      return reader.read().then(pump);
-    }).catch(function (err) {
-      if (finished) return;   // done 已处理，停止只是晚到的竞态
-      var stopped = err && err.name === 'AbortError';
-      if (typing) { typing.remove(); typing = null; }
-      if (stopped) {
-        // 停止：服务端已经把说出来的部分落库，气泡留在界面上
-        hint('已停止生成');
-        return;
-      }
-      // 失败：服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
-      if (userDiv) userDiv.remove();
-      if (asstDiv) asstDiv.remove();
-      if (!input.value.trim()) {
-        input.value = content;
-      }
-      if (composer) composer.autosize();
-      errorTip((err && err.message) || '网络异常，请重试');
-    }).finally(function () {
-      abortCtrl = null;
-      turnId = '';
-      if (composer) composer.setBusy(false);
-      input.focus();
-      log.scrollTop = log.scrollHeight;
-    });
-  });
-})();
+});
 </script>
 {% endif %}
 {% endblock %}

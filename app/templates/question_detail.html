@@ -463,15 +463,15 @@
       // 边生成边更新字数，不把弹层顶得老长
       '<details class="fold stream-sec" data-sec="comment" hidden>' +
         '<summary><span class="fold-label">评价</span><span class="fold-meta"></span></summary>' +
-        '<pre class="stream-text"></pre>' +
+        '<div class="stream-text md"></div>' +
       '</details>' +
       '<details class="fold stream-sec" data-sec="answer" hidden>' +
         '<summary><span class="fold-label">标准回答</span><span class="fold-meta"></span></summary>' +
-        '<pre class="stream-text"></pre>' +
+        '<div class="stream-text md"></div>' +
       '</details>' +
       '<details class="fold stream-sec" data-sec="core" hidden>' +
         '<summary><span class="fold-label">核心思路</span><span class="fold-meta"></span></summary>' +
-        '<pre class="stream-text"></pre>' +
+        '<div class="stream-text md"></div>' +
       '</details>' +
       '<div class="stream-err" hidden></div>' +
       '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
@@ -497,11 +497,20 @@
     }, 500);
 
     function sec(name) { return mask.querySelector('[data-sec="' + name + '"]'); }
-    // 折叠段填充：正文只改内容，摘要里同步字数，收起状态下也能看到进度
+    // 折叠段填充：正文是 Markdown（保存后由 |md 渲染），生成过程中也按同一套
+    // 语法实时渲染，别让用户先看到一堆 ** 和 1. ；摘要里同步字数，收起也能看进度。
+    function mdInto(el, text) {
+      if (window.marked && window.marked.parse) {
+        try { el.innerHTML = window.marked.parse(text); } catch (_) { el.textContent = text; }
+        if (window.nbMath) window.nbMath.render(el);
+      } else {
+        el.textContent = text;
+      }
+    }
     function fill(name, text) {
       var box = sec(name);
       box.hidden = false;
-      box.querySelector('.stream-text').textContent = text;
+      mdInto(box.querySelector('.stream-text'), text);
       var meta = box.querySelector('.fold-meta');
       if (meta) meta.textContent = text ? (text.length + ' 字 · 点击展开') : '生成中…';
     }
