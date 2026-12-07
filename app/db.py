@@ -470,7 +470,7 @@ CREATE INDEX IF NOT EXISTS idx_trash_deleted ON trash_items(deleted_at DESC, id 
 -- fragment.label 只是勾选界面上的短标签。
 -- slot.mode 决定这个槽位属于哪种静态图生成方式：'both' 两种都用，'i2i' 只在图生图出现，
 -- 't2i' 只在文生图出现（文生图没有参考图，所以要多一个「角色信息」槽位）。
--- slot.medium 决定它属于静态图还是动态图：'image' 静态图，'video' 动态图（图生视频）。
+-- slot.medium 决定它属于静态图还是动态图：'image' 静态图，'video' 动态图（参考图生成 GIF）。
 -- 动态图槽位统一存 mode='both'，靠 medium 和静态图隔开——动态图的构图、场景、画风
 -- 都由第一帧参考图决定，不能复用静态图那套描述。
 CREATE TABLE IF NOT EXISTS prompt_slots (

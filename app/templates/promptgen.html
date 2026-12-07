@@ -71,7 +71,7 @@
                  name="slot-{{ slot.id }}"
                  value="{{ f.id }}"
                  data-pg-input
-                 {% if slot.medium == 'video' and slot.required and loop.first %}data-pg-default{% endif %}
+                 {% if slot.medium == 'video' and slot.required and (loop.first or (slot.key == 'v_negative' and loop.index <= 4)) %}data-pg-default{% endif %}
                  data-pg-text="{{ f.text }}">
           <span class="pg-option-label">{{ f.label }}</span>
         </label>
@@ -139,7 +139,7 @@
 window.PG_MODE_HINTS = {
   i2i: '图生图：手里已经有参考图。提示词重点写「要改什么」，角色的脸和服装靠参考图锁定，不用再描述角色长什么样。',
   t2i: '文生图：没有参考图。提示词必须自己把角色长什么样说清楚，所以比图生图多一个「角色信息」槽位。',
-  i2v: '动态图：拿一张静态图当第一帧去动。只写「动起来」一定会翻车——模型会把肩膀、胸口的软组织当成可流动的布料，吹成一圈圈波浪。整段只做一件事，并写清哪里动、哪里必须不动。推荐组合：严格首帧 + 呼吸（或眨眼）+ 极轻微 + 固定机位 + 写实人体强约束 + 形变禁止。'
+  i2v: '动态图 GIF：拿一张静态图当第一帧，做成会循环播放的 GIF，不是 mp4。三个最容易翻车的点——动作小到看不出来、整段颜色跑偏、导出成视频。推荐直接点「填入推荐组合」：清晰可见的动作 + 固定机位 + 严格锁色 + 无缝循环 GIF + 强约束 + 四条核心禁止。'
 };
 </script>
 <script src="/static/promptgen.js?v={{ static_v('promptgen.js') }}" defer></script>

@@ -174,14 +174,17 @@
     });
   }
 
-  // 填入推荐组合：每个必选槽位的第一条片段就是推荐项（服务端打了 data-pg-default）。
-  // 只动必选槽位，可选的辅助微动、环境动态留空，避免一上来就堆太多动作。
+  // 填入推荐组合：服务端在每个必选槽位里给推荐片段打了 data-pg-default。
+  // 单选槽位只有一条，多选槽位（动态禁止项）会有多条，全部勾上。
+  // 可选的辅助微动、环境动态留空，避免一上来就堆太多动作。
   if (presetBtn) {
     presetBtn.addEventListener('click', function () {
       visibleSlots().forEach(function (slot) {
         if (slot.getAttribute('data-pg-required') !== '1') return;
-        var def = slot.querySelector('[data-pg-input][data-pg-default]');
-        if (def) def.checked = true;
+        Array.prototype.forEach.call(
+          slot.querySelectorAll('[data-pg-input][data-pg-default]'),
+          function (input) { input.checked = true; }
+        );
       });
       render();
     });

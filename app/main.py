@@ -150,9 +150,10 @@ SCORE_LABELS = {
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    # 老库升级：一次性补入动态图示例槽位。带 app_settings 标记，只执行一次。
+    # 老库升级：把示例动态图槽位同步到当前版本（GIF 版）。版本号记在 app_settings，
+    # 只有版本落后时才替换，不会每次启动都覆盖。
     with db() as conn:
-        promptgen_service.ensure_video_seed(conn)
+        promptgen_service.sync_video_defaults(conn)
     yield
 
 
