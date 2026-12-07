@@ -462,6 +462,55 @@ CREATE TABLE IF NOT EXISTS trash_items (
     deleted_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trash_deleted ON trash_items(deleted_at DESC, id DESC);
+
+-- 提示词生成器：把一条提示词拆成若干「槽位」（slot），每个槽位下挂多个可勾选的
+-- 「片段」（fragment）。用户在页面上勾选，前端按 slot.sort_order 拼成完整提示词。
+-- slot.multi 决定该槽位是单选（radio）还是多选（checkbox）；slot.required 决定
+-- 没选时是否在结果里留占位提示。fragment.text 是拼进提示词的实际文本，
+-- fragment.label 只是勾选界面上的短标签。
+-- slot.mode 决定这个槽位属于哪种静态图生成方式：'both' 两种都用，'i2i' 只在图生图出现，
+-- 't2i' 只在文生图出现（文生图没有参考图，所以要多一个「角色信息」槽位）。
+-- slot.medium 决定它属于静态图还是动态图：'image' 静态图，'video' 动态图（图生视频）。
+-- 动态图槽位统一存 mode='both'，靠 medium 和静态图隔开——动态图的构图、场景、画风
+-- 都由第一帧参考图决定，不能复用静态图那套描述。
+CREATE TABLE IF NOT EXISTS prompt_slots (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    key        TEXT NOT NULL UNIQUE,
+    label      TEXT NOT NULL,
+    hint       TEXT NOT NULL DEFAULT '',
+    multi      INTEGER NOT NULL DEFAULT 1,
+    required   INTEGER NOT NULL DEFAULT 0,
+    mode       TEXT NOT NULL DEFAULT 'both' CHECK (mode IN ('both', 'i2i', 't2i')),
+    medium     TEXT NOT NULL DEFAULT 'image' CHECK (medium IN ('image', 'video')),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prompt_fragments (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id    INTEGER NOT NULL REFERENCES prompt_slots(id) ON DELETE CASCADE,
+    label      TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_fragments_slot
+    ON prompt_fragments(slot_id, sort_order, id);
+
+-- 生成器里保存的「配方」：记下当时勾了哪些片段，下次一键还原。
+-- picks 存 JSON 数组（fragment id 列表），不建外键——片段被删掉时配方仍能打开，
+-- 只是那一项显示为已失效。
+CREATE TABLE IF NOT EXISTS prompt_recipes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    picks      TEXT NOT NULL DEFAULT '[]',
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_recipes_updated
+    ON prompt_recipes(updated_at DESC, id DESC);
 """
 
 
@@ -548,6 +597,35 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_review_reasoning(conn)
     _migrate_debate_reasoning(conn)
     _migrate_seed_review_debate_config(conn)
+    _migrate_prompt_slot_mode(conn)
+    _migrate_prompt_slot_medium(conn)
+
+
+def _migrate_prompt_slot_mode(conn: sqlite3.Connection) -> None:
+    """提示词生成器加「生成方式」：老库里 prompt_slots 没有 mode 列时补上。
+
+    老数据一律算 'both'（两种方式都显示），这样升级后原来的槽位不会凭空消失。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(prompt_slots)")}
+    if not cols or "mode" in cols:
+        return
+    conn.execute(
+        "ALTER TABLE prompt_slots ADD COLUMN mode TEXT NOT NULL DEFAULT 'both'"
+    )
+
+
+def _migrate_prompt_slot_medium(conn: sqlite3.Connection) -> None:
+    """提示词生成器加「动态图」：老库里 prompt_slots 没有 medium 列时补上。
+
+    老数据一律算 'image'（静态图），这样升级后原来的槽位不会跑到动态图页签里。
+    新库由 SCHEMA 直接带上这一列，这里只处理老库。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(prompt_slots)")}
+    if not cols or "medium" in cols:
+        return
+    conn.execute(
+        "ALTER TABLE prompt_slots ADD COLUMN medium TEXT NOT NULL DEFAULT 'image'"
+    )
 
 
 def _migrate_seed_review_debate_config(conn: sqlite3.Connection) -> None:

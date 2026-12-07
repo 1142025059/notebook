@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
@@ -63,6 +63,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
 from .api import router as api_router
 from . import gallery as gallery_service
 from . import mcp_admin
+from . import promptgen as promptgen_service
 from . import similarity as similarity_service
 from . import trash as trash_service
 from .db import backup_to, db, init_db, now, ROOT
@@ -149,6 +150,9 @@ SCORE_LABELS = {
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    # 老库升级：一次性补入动态图示例槽位。带 app_settings 标记，只执行一次。
+    with db() as conn:
+        promptgen_service.ensure_video_seed(conn)
     yield
 
 
@@ -4569,3 +4573,162 @@ def gallery_image_delete(image_id: int):
                 {"error": str(exc)}))
     return redirect(f"/gallery/categories/{category_id}?" + urlencode(
         {"note": "图片已删除"}))
+
+
+# ---------- 提示词生成器 ----------
+
+@app.get("/promptgen")
+def promptgen_page(request: Request):
+    """生成器主页面：左边勾选槽位片段，右边实时拼出完整提示词。
+
+    槽位按生成方式分两组：图生图（有参考图，只写要改什么）和文生图
+    （没有参考图，要多写一段角色信息）。页面一次给出全部槽位，
+    具体显示哪一组由前端切换，前端拼装时也只拼当前这一组。
+    """
+    with db() as conn:
+        slots = promptgen_service.list_slots(conn)
+        recipes = promptgen_service.list_recipes(conn)
+    return page(request, "promptgen.html", slots=slots, recipes=recipes,
+                gen_modes=promptgen_service.GEN_MODES,
+                gen_mode_labels=promptgen_service.GEN_MODE_LABELS,
+                mode_labels=promptgen_service.MODE_LABELS,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.get("/promptgen/manage")
+def promptgen_manage(request: Request):
+    """模块库管理：增删改槽位和片段。"""
+    with db() as conn:
+        slots = promptgen_service.list_slots(conn)
+    return page(request, "promptgen_manage.html", slots=slots,
+                mode_labels=promptgen_service.MODE_LABELS,
+                scope_options=promptgen_service.SCOPE_OPTIONS,
+                slot_scope=promptgen_service.slot_scope,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/promptgen/seed")
+def promptgen_seed(reset: str = Form("")):
+    """灌入示例模块库。
+
+    默认只补不存在的槽位；reset=1 时先清空再灌入（升级示例库内容用）。
+    """
+    with db() as conn:
+        result = promptgen_service.seed_defaults(conn, reset=bool(reset))
+    if result["reset"]:
+        return redirect("/promptgen?" + urlencode({
+            "note": f"示例模块库已重置：{result['slots']} 个槽位、{result['fragments']} 个片段"}))
+    if not result["slots"] and not result["updated"]:
+        return redirect("/promptgen?" + urlencode({"note": "示例模块库已经在了，没有新增"}))
+    return redirect("/promptgen?" + urlencode({
+        "note": f"已载入示例模块库：新增 {result['slots']} 个槽位、"
+                f"{result['fragments']} 个片段"
+                + (f"，同步 {result['updated']} 个槽位的生成方式" if result["updated"] else "")}))
+
+
+@app.post("/promptgen/build")
+def promptgen_build(request: Request, picks: str = Form("[]"), mode: str = Form("")):
+    """服务端拼装：给接口调用和前端校验用，返回拼好的文本和缺失的必选槽位。"""
+    with db() as conn:
+        text, missing = promptgen_service.build_prompt(conn, picks, mode)
+    return JSONResponse({"text": text, "missing": missing})
+
+
+@app.post("/promptgen/recipes")
+def promptgen_recipe_create(name: str = Form(...), picks: str = Form("[]"),
+                            note: str = Form("")):
+    try:
+        with db() as conn:
+            promptgen_service.create_recipe(conn, name, picks, note)
+    except promptgen_service.PromptGenError as exc:
+        return redirect("/promptgen?" + urlencode({"error": str(exc)}))
+    return redirect("/promptgen?" + urlencode({"note": "配方已保存"}))
+
+
+@app.post("/promptgen/recipes/{recipe_id}/delete")
+def promptgen_recipe_delete(recipe_id: int):
+    with db() as conn:
+        promptgen_service.delete_recipe(conn, recipe_id)
+    return redirect("/promptgen?" + urlencode({"note": "配方已删除"}))
+
+
+@app.post("/promptgen/slots")
+def promptgen_slot_create(key: str = Form(...), label: str = Form(...),
+                          hint: str = Form(""), multi: str = Form(""),
+                          required: str = Form(""), scope: str = Form("image:both")):
+    try:
+        medium, mode = promptgen_service.parse_scope(scope)
+        with db() as conn:
+            promptgen_service.create_slot(conn, key, label, hint,
+                                          multi=bool(multi), required=bool(required),
+                                          mode=mode, medium=medium)
+    except promptgen_service.PromptGenError as exc:
+        return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
+    return redirect("/promptgen/manage?" + urlencode({"note": "槽位已创建"}))
+
+
+@app.post("/promptgen/slots/{slot_id}/update")
+def promptgen_slot_update(slot_id: int, label: str = Form(...), hint: str = Form(""),
+                          multi: str = Form(""), required: str = Form(""),
+                          scope: str = Form("image:both")):
+    try:
+        medium, mode = promptgen_service.parse_scope(scope)
+        with db() as conn:
+            promptgen_service.update_slot(conn, slot_id, label, hint,
+                                          multi=bool(multi), required=bool(required),
+                                          mode=mode, medium=medium)
+    except promptgen_service.PromptGenError as exc:
+        return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
+    return redirect("/promptgen/manage?" + urlencode({"note": "槽位已更新"}))
+
+
+@app.post("/promptgen/slots/{slot_id}/delete")
+def promptgen_slot_delete(slot_id: int):
+    with db() as conn:
+        promptgen_service.delete_slot(conn, slot_id)
+    return redirect("/promptgen/manage?" + urlencode({"note": "槽位已删除，连同它下面的片段"}))
+
+
+@app.post("/promptgen/slots/{slot_id}/move")
+def promptgen_slot_move(slot_id: int, direction: str = Form(...)):
+    with db() as conn:
+        promptgen_service.move_slot(conn, slot_id, direction)
+    return redirect("/promptgen/manage")
+
+
+@app.post("/promptgen/slots/{slot_id}/fragments")
+def promptgen_fragment_create(slot_id: int, label: str = Form(...), text: str = Form(...)):
+    try:
+        with db() as conn:
+            promptgen_service.create_fragment(conn, slot_id, label, text)
+    except promptgen_service.PromptGenError as exc:
+        return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
+    return redirect("/promptgen/manage?" + urlencode({"note": "片段已添加"}))
+
+
+@app.post("/promptgen/fragments/{fragment_id}/update")
+def promptgen_fragment_update(fragment_id: int, label: str = Form(...),
+                              text: str = Form(...), back: str = Form("")):
+    try:
+        with db() as conn:
+            promptgen_service.update_fragment(conn, fragment_id, label, text)
+    except promptgen_service.PromptGenError as exc:
+        return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
+    return redirect(safe_back(back, "/promptgen/manage") + "?" + urlencode({"note": "片段已更新"}))
+
+
+@app.post("/promptgen/fragments/{fragment_id}/delete")
+def promptgen_fragment_delete(fragment_id: int, back: str = Form("")):
+    with db() as conn:
+        promptgen_service.delete_fragment(conn, fragment_id)
+    return redirect(safe_back(back, "/promptgen/manage") + "?" + urlencode({"note": "片段已删除"}))
+
+
+@app.post("/promptgen/fragments/{fragment_id}/move")
+def promptgen_fragment_move(fragment_id: int, direction: str = Form(...),
+                            back: str = Form("")):
+    with db() as conn:
+        promptgen_service.move_fragment(conn, fragment_id, direction)
+    return redirect(safe_back(back, "/promptgen/manage"))

@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}提示词生成器 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>提示词生成器</h1>
+    </div>
+    <p class="muted">勾选各槽位的片段，右侧实时拼出完整提示词。槽位顺序就是提示词语序。静态图和动态图各有一套槽位，用上方的页签切换。</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/promptgen/manage">管理模块库</a>
+    {% if not slots %}
+    <form method="post" action="/promptgen/seed">
+      <button class="btn primary" type="submit">载入示例模块库</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+{% if not slots %}
+<div class="empty-state">
+  <p class="muted">模块库还是空的。点右上角「载入示例模块库」，或者去「管理模块库」自己建槽位。</p>
+</div>
+{% else %}
+
+<div class="pg-layout">
+  <div class="pg-picker">
+    <div class="pg-modes" role="tablist">
+      {% for m in gen_modes %}
+      <button class="pg-mode-tab{% if loop.first %} on{% endif %}" type="button"
+              role="tab" data-pg-mode="{{ m }}" aria-selected="{{ 'true' if loop.first else 'false' }}">
+        {{ gen_mode_labels[m] }}
+      </button>
+      {% endfor %}
+    </div>
+    <p class="muted pg-mode-hint" data-pg-mode-hint></p>
+
+    <div class="pg-toolbar">
+      <button class="btn small" type="button" data-pg-clear>清空选择</button>
+      <button class="btn small" type="button" data-pg-preset hidden>填入推荐组合</button>
+      <span class="muted pg-count" data-pg-count>已选 0 项</span>
+    </div>
+
+    {% for slot in slots %}
+    <section class="card pg-slot" data-pg-slot="{{ slot.id }}"
+             data-pg-multi="{{ slot.multi }}" data-pg-required="{{ slot.required }}"
+             data-pg-mode="{{ 'i2v' if slot.medium == 'video' else slot.mode }}"
+             data-pg-label="{{ slot.label }}">
+      <div class="pg-slot-head">
+        <h2>{{ slot.label }}</h2>
+        <span class="pg-mode">{{ '多选' if slot.multi else '单选' }}</span>
+        {% if slot.medium == 'video' %}
+        <span class="pg-slot-scope">动态图</span>
+        {% elif slot.mode != 'both' %}
+        <span class="pg-slot-scope">{{ mode_labels[slot.mode] }}</span>
+        {% endif %}
+        {% if slot.required %}<span class="pg-req">必选</span>{% endif %}
+      </div>
+      {% if slot.hint %}<p class="muted pg-hint">{{ slot.hint }}</p>{% endif %}
+
+      {% if slot.fragments %}
+      <div class="pg-options">
+        {% for f in slot.fragments %}
+        <label class="pg-option">
+          <input type="{{ 'checkbox' if slot.multi else 'radio' }}"
+                 name="slot-{{ slot.id }}"
+                 value="{{ f.id }}"
+                 data-pg-input
+                 {% if slot.medium == 'video' and slot.required and loop.first %}data-pg-default{% endif %}
+                 data-pg-text="{{ f.text }}">
+          <span class="pg-option-label">{{ f.label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      {% else %}
+      <p class="muted pg-empty">这个槽位还没有片段，去「管理模块库」加一个。</p>
+      {% endif %}
+    </section>
+    {% endfor %}
+  </div>
+
+  <aside class="pg-output">
+    <div class="card pg-result">
+      <div class="pg-result-head">
+        <h2>生成结果</h2>
+        <button class="btn small primary" type="button" data-pg-copy>复制</button>
+      </div>
+      <p class="muted pg-missing" data-pg-missing hidden></p>
+      <textarea class="pg-text" data-pg-output rows="18" readonly
+                placeholder="在左边勾选片段，这里会实时拼出完整提示词。"></textarea>
+      <div class="pg-result-foot">
+        <span class="muted" data-pg-chars>0 字</span>
+        <button class="btn small" type="button" data-pg-save-toggle>存为配方</button>
+      </div>
+
+      <form class="pg-save" method="post" action="/promptgen/recipes" data-pg-save-form hidden>
+        <input type="text" name="name" placeholder="配方名称，如「突脸 + 支配」" maxlength="60" required>
+        <input type="text" name="note" placeholder="备注（可不填）" maxlength="500">
+        <input type="hidden" name="picks" data-pg-picks value="[]">
+        <div class="pg-save-actions">
+          <button class="btn small primary" type="submit">保存</button>
+          <button class="btn small ghost" type="button" data-pg-save-cancel>取消</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card pg-recipes">
+      <h2>已存配方</h2>
+      {% if recipes %}
+      <ul class="pg-recipe-list">
+        {% for r in recipes %}
+        <li class="pg-recipe">
+          <button class="pg-recipe-load" type="button"
+                  data-pg-recipe="{{ r.picks|tojson|forceescape }}">{{ r.name }}</button>
+          <span class="muted pg-recipe-meta">{{ r.picks|length }} 项</span>
+          <form method="post" action="/promptgen/recipes/{{ r.id }}/delete"
+                data-confirm="删除配方「{{ r.name }}」？">
+            <button class="btn small ghost danger" type="submit">删除</button>
+          </form>
+        </li>
+        {% else %}
+        <li class="muted">还没有保存的配方。</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="muted">还没有保存的配方。勾好一组片段后点「存为配方」，下次一键还原。</p>
+      {% endif %}
+    </div>
+  </aside>
+</div>
+
+<script>
+// 三种生成方式的说明，切到哪个就显示哪个
+window.PG_MODE_HINTS = {
+  i2i: '图生图：手里已经有参考图。提示词重点写「要改什么」，角色的脸和服装靠参考图锁定，不用再描述角色长什么样。',
+  t2i: '文生图：没有参考图。提示词必须自己把角色长什么样说清楚，所以比图生图多一个「角色信息」槽位。',
+  i2v: '动态图：拿一张静态图当第一帧去动。只写「动起来」一定会翻车——模型会把肩膀、胸口的软组织当成可流动的布料，吹成一圈圈波浪。整段只做一件事，并写清哪里动、哪里必须不动。推荐组合：严格首帧 + 呼吸（或眨眼）+ 极轻微 + 固定机位 + 写实人体强约束 + 形变禁止。'
+};
+</script>
+<script src="/static/promptgen.js?v={{ static_v('promptgen.js') }}" defer></script>
+{% endif %}
+{% endblock %}

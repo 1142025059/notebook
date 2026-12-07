@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}管理模块库 · 提示词生成器 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>管理模块库</h1>
+    </div>
+    <p class="muted">槽位顺序就是提示词语序，用上移 / 下移调整。片段内容会原样拼进提示词。</p>
+  </div>
+  <div class="head-actions">
+    <form method="post" action="/promptgen/seed"
+          data-confirm="重置示例模块库？会清空所有槽位和片段（包括你自己加的），然后重新灌入示例内容。保存的配方不受影响。">
+      <input type="hidden" name="reset" value="1">
+      <button class="btn danger" type="submit">重置示例库</button>
+    </form>
+    <a class="btn primary" href="/promptgen">返回生成器</a>
+  </div>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+{% for slot in slots %}
+<section class="card pg-m-slot">
+  <div class="pg-m-slot-head">
+    <div class="pg-m-slot-title">
+      <h2>{{ slot.label }}</h2>
+      <code class="pg-key">{{ slot.key }}</code>
+      <span class="pg-mode">{{ '多选' if slot.multi else '单选' }}</span>
+      <span class="pg-slot-scope">{{ '动态图' if slot.medium == 'video' else mode_labels[slot.mode] }}</span>
+      {% if slot.required %}<span class="pg-req">必选</span>{% endif %}
+    </div>
+    <div class="pg-m-actions">
+      <form method="post" action="/promptgen/slots/{{ slot.id }}/move">
+        <input type="hidden" name="direction" value="up">
+        <button class="btn small" type="submit" title="上移">↑</button>
+      </form>
+      <form method="post" action="/promptgen/slots/{{ slot.id }}/move">
+        <input type="hidden" name="direction" value="down">
+        <button class="btn small" type="submit" title="下移">↓</button>
+      </form>
+      <form method="post" action="/promptgen/slots/{{ slot.id }}/delete"
+            data-confirm="删除槽位「{{ slot.label }}」？它下面的 {{ slot.fragments|length }} 个片段会一起删除。">
+        <button class="btn small danger" type="submit">删除槽位</button>
+      </form>
+    </div>
+  </div>
+
+  <details class="pg-m-edit">
+    <summary class="muted">编辑槽位信息</summary>
+    <form class="pg-m-form" method="post" action="/promptgen/slots/{{ slot.id }}/update">
+      <label>名称
+        <input type="text" name="label" value="{{ slot.label }}" maxlength="40" required>
+      </label>
+      <label>说明
+        <input type="text" name="hint" value="{{ slot.hint }}" maxlength="200">
+      </label>
+      <label class="pg-check">
+        <input type="checkbox" name="multi" value="1" {% if slot.multi %}checked{% endif %}> 允许多选
+      </label>
+      <label class="pg-check">
+        <input type="checkbox" name="required" value="1" {% if slot.required %}checked{% endif %}> 必选（没勾时给出提示）
+      </label>
+      <label>适用场景
+        <select name="scope">
+          {% for key, text in scope_options %}
+          <option value="{{ key }}" {% if slot_scope(slot) == key %}selected{% endif %}>{{ text }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn small primary" type="submit">保存</button>
+    </form>
+  </details>
+
+  <ul class="pg-m-fragments">
+    {% for f in slot.fragments %}
+    <li class="pg-m-fragment">
+      <div class="pg-m-fragment-head">
+        <strong>{{ f.label }}</strong>
+        <div class="pg-m-actions">
+          <form method="post" action="/promptgen/fragments/{{ f.id }}/move">
+            <input type="hidden" name="direction" value="up">
+            <input type="hidden" name="back" value="/promptgen/manage">
+            <button class="btn small" type="submit" title="上移">↑</button>
+          </form>
+          <form method="post" action="/promptgen/fragments/{{ f.id }}/move">
+            <input type="hidden" name="direction" value="down">
+            <input type="hidden" name="back" value="/promptgen/manage">
+            <button class="btn small" type="submit" title="下移">↓</button>
+          </form>
+          <form method="post" action="/promptgen/fragments/{{ f.id }}/delete"
+                data-confirm="删除片段「{{ f.label }}」？">
+            <input type="hidden" name="back" value="/promptgen/manage">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
+        </div>
+      </div>
+      <details class="pg-m-edit">
+        <summary class="muted">编辑内容</summary>
+        <form class="pg-m-form" method="post" action="/promptgen/fragments/{{ f.id }}/update">
+          <input type="hidden" name="back" value="/promptgen/manage">
+          <label>名称
+            <input type="text" name="label" value="{{ f.label }}" maxlength="60" required>
+          </label>
+          <label>拼进提示词的内容
+            <textarea name="text" rows="5" maxlength="4000" required>{{ f.text }}</textarea>
+          </label>
+          <button class="btn small primary" type="submit">保存</button>
+        </form>
+      </details>
+      <p class="pg-m-text">{{ f.text }}</p>
+    </li>
+    {% else %}
+    <li class="muted">这个槽位还没有片段。</li>
+    {% endfor %}
+  </ul>
+
+  <details class="pg-m-add">
+    <summary class="btn small">＋ 添加片段</summary>
+    <form class="pg-m-form" method="post" action="/promptgen/slots/{{ slot.id }}/fragments">
+      <label>名称
+        <input type="text" name="label" placeholder="如：突脸 · 极近面部特写" maxlength="60" required>
+      </label>
+      <label>拼进提示词的内容
+        <textarea name="text" rows="4" maxlength="4000" required
+                  placeholder="如：极近面部特写，脸部占满画面 80%，只露到锁骨，100mm 微距，f/1.4。"></textarea>
+      </label>
+      <button class="btn small primary" type="submit">添加</button>
+    </form>
+  </details>
+</section>
+{% else %}
+<div class="empty-state">
+  <p class="muted">还没有任何槽位。先在下面新建一个，或者回生成器载入示例模块库。</p>
+</div>
+{% endfor %}
+
+<section class="card pg-m-new">
+  <h2>新建槽位</h2>
+  <form class="pg-m-form" method="post" action="/promptgen/slots">
+    <label>标识（小写字母、数字、下划线）
+      <input type="text" name="key" placeholder="如：costume" maxlength="40" required>
+    </label>
+    <label>名称
+      <input type="text" name="label" placeholder="如：服装" maxlength="40" required>
+    </label>
+    <label>说明
+      <input type="text" name="hint" placeholder="如：单选。同一套服装的不同变体。" maxlength="200">
+    </label>
+    <label class="pg-check">
+      <input type="checkbox" name="multi" value="1"> 允许多选
+    </label>
+    <label class="pg-check">
+      <input type="checkbox" name="required" value="1"> 必选（没勾时给出提示）
+    </label>
+    <label>适用场景
+      <select name="scope">
+        {% for key, text in scope_options %}
+        <option value="{{ key }}" {% if key == 'image:both' %}selected{% endif %}>{{ text }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn primary" type="submit">创建槽位</button>
+  </form>
+</section>
+{% endblock %}

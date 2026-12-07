@@ -2294,3 +2294,122 @@ body.lightbox-open { overflow: hidden; }
 .mcp-pre code { font: inherit; background: none; padding: 0; }
 .mcp-snippet { margin-top: 14px; }
 .mcp-snippet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+
+/* ---------- 提示词生成器 ---------- */
+
+/* 左勾选右结果：结果栏跟随滚动，勾到哪都能看到当前拼出来的东西 */
+.pg-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+.pg-picker { min-width: 0; }
+.pg-output { position: sticky; top: 20px; display: flex; flex-direction: column; gap: 14px; }
+
+.pg-toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.pg-count { font-size: 13px; }
+
+.pg-slot { margin-bottom: 12px; }
+.pg-slot-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pg-slot-head h2 { margin: 0; font-size: 15px; }
+.pg-mode { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+.pg-req { font-size: 12px; color: var(--mid); background: var(--mid-soft); border-radius: 999px; padding: 1px 8px; }
+.pg-hint { margin: 6px 0 0; font-size: 12px; }
+.pg-empty { margin: 10px 0 0; font-size: 13px; }
+
+/* 选项做成可点的标签块：整块可点，勾选状态用描边和底色表达 */
+.pg-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.pg-option {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface);
+  cursor: pointer; user-select: none;
+  font-size: 13px;
+}
+.pg-option:hover { border-color: var(--primary); }
+.pg-option input { margin: 0; cursor: pointer; accent-color: var(--primary); }
+.pg-option:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 500; }
+.pg-option-label { line-height: 1.4; }
+
+.pg-result { margin-bottom: 0; }
+.pg-result-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pg-result-head h2 { margin: 0; font-size: 15px; }
+.pg-missing { margin: 8px 0 0; font-size: 12px; color: var(--mid); }
+.pg-text { margin-top: 10px; min-height: 240px; white-space: pre-wrap; word-break: break-word; }
+.pg-result-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; }
+
+.pg-save { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.pg-save-actions { display: flex; gap: 8px; }
+
+.pg-recipes { margin-bottom: 0; }
+.pg-recipes h2 { margin: 0 0 10px; font-size: 15px; }
+.pg-recipe-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.pg-recipe { display: flex; align-items: center; gap: 8px; }
+.pg-recipe-load {
+  flex: 1; min-width: 0; text-align: left;
+  font: inherit; font-size: 13px; color: var(--text);
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 6px 10px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pg-recipe-load:hover { border-color: var(--primary); color: var(--primary); }
+.pg-recipe-meta { font-size: 12px; flex: 0 0 auto; }
+.pg-recipe form { flex: 0 0 auto; }
+
+/* 管理页 */
+.pg-m-slot { margin-bottom: 14px; }
+.pg-m-slot-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.pg-m-slot-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pg-m-slot-title h2 { margin: 0; font-size: 15px; }
+.pg-key { font: 12px/1.4 "Cascadia Code", Consolas, Menlo, monospace; color: var(--muted); background: var(--bg); border-radius: 6px; padding: 1px 6px; }
+.pg-m-actions { display: flex; gap: 6px; align-items: center; }
+.pg-m-actions form { margin: 0; }
+
+.pg-m-edit { margin-top: 10px; }
+.pg-m-edit > summary { cursor: pointer; font-size: 13px; }
+.pg-m-add { margin-top: 12px; }
+.pg-m-add > summary { cursor: pointer; display: inline-block; }
+.pg-m-form { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; max-width: 640px; }
+.pg-m-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
+.pg-m-form label.pg-check { flex-direction: row; align-items: center; gap: 6px; color: var(--text); }
+.pg-m-form label.pg-check input { width: auto; margin: 0; }
+.pg-m-form button { align-self: flex-start; }
+
+.pg-m-fragments { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pg-m-fragment { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.pg-m-fragment-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.pg-m-fragment-head strong { font-size: 13px; font-weight: 500; }
+.pg-m-text {
+  margin: 8px 0 0;
+  font: 12px/1.6 "Cascadia Code", Consolas, Menlo, monospace;
+  color: var(--muted);
+  white-space: pre-wrap; word-break: break-word;
+}
+.pg-m-new { margin-top: 18px; }
+.pg-m-new h2 { margin-top: 0; font-size: 15px; }
+
+/* 窄屏：结果栏落到勾选区下面 */
+@media (max-width: 900px) {
+  .pg-layout { grid-template-columns: minmax(0, 1fr); }
+  .pg-output { position: static; }
+}
+
+/* 生成方式切换（图生图 / 文生图 / 动态图） */
+.pg-modes { display: inline-flex; gap: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.pg-mode-tab {
+  font: inherit; font-size: 14px;
+  padding: 7px 18px;
+  color: var(--muted); background: transparent;
+  border: none; border-right: 1px solid var(--border);
+  cursor: pointer;
+}
+.pg-mode-tab:last-child { border-right: none; }
+.pg-mode-tab:hover { color: var(--text); background: var(--bg); }
+.pg-mode-tab.on { background: var(--primary); color: #fff; font-weight: 500; }
+.pg-mode-hint { margin: 10px 0 0; font-size: 13px; line-height: 1.6; }
+.pg-slot-scope { font-size: 12px; color: var(--ai); background: var(--ai-soft); border-radius: 999px; padding: 1px 8px; }
+
+/* 提交锁：按钮已提交、等待跳转时的样子。aria-disabled 而非 disabled，
+   这样按钮仍参与表单提交，submit 事件的 submitter 也不会丢。 */
+.btn.is-busy, .btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+  pointer-events: none;
+}
