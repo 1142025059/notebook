@@ -6,9 +6,12 @@
 //   * 每个片段的 text 原样拼进去，片段之间用换行连接。
 // 页面是服务端渲染的，槽位顺序已经正确，所以这里只需要按 DOM 顺序遍历。
 //
-// 生成方式（mode）分两种：i2i 图生图 / t2i 文生图。槽位的 data-pg-mode 决定
-// 它在哪种方式下显示（both 两种都显示）。切换方式时，属于另一种方式的槽位
-// 会隐藏，它们的勾选也一并忽略——这样切回去时勾选还在。
+// 生成方式分三种：i2i 图生图 / t2i 文生图 / i2v 动态图 GIF。槽位有两层归属：
+//   * data-pg-medium：image 静态图 / video 动态图，先按媒介隔离；
+//   * data-pg-mode：静态图内部再分 i2i / t2i / both。
+// 只按 mode 过滤是不够的：静态图里 mode='both' 的槽位（构图、场景、风格…）
+// 会在动态图页签里一起显示出来，而那套描述对 GIF 根本不适用。
+// 所以必须先比 medium，再比 mode。
 (function () {
   'use strict';
 
@@ -23,7 +26,7 @@
   var picksInput = root.querySelector('[data-pg-picks]');
   var copyBtn = root.querySelector('[data-pg-copy]');
   var clearBtn = root.querySelector('[data-pg-clear]');
-  var presetBtn = root.querySelector('[data-pg-preset]');
+  var presetBtns = Array.prototype.slice.call(root.querySelectorAll('[data-pg-preset]'));
   var saveToggle = root.querySelector('[data-pg-save-toggle]');
   var saveForm = root.querySelector('[data-pg-save-form]');
   var saveCancel = root.querySelector('[data-pg-save-cancel]');
@@ -34,14 +37,23 @@
   var modeHint = root.querySelector('[data-pg-mode-hint]');
 
   var currentMode = modeTabs.length ? modeTabs[0].getAttribute('data-pg-mode') : '';
+  var currentMedium = modeTabs.length
+    ? (modeTabs[0].getAttribute('data-pg-medium') || 'image')
+    : 'image';
 
   // 记住上次复制的文本，复制失败时退回到选中 + execCommand。
   var lastText = '';
 
+  function slotMedium(slot) {
+    return slot.getAttribute('data-pg-medium') || 'image';
+  }
+
   // 当前方式下用得上的槽位。allSlots 保持页面顺序，切方式时不重排。
+  // 先按媒介隔离，再按静态图内部的 mode 过滤。
   function visibleSlots() {
     if (!currentMode) return allSlots;
     return allSlots.filter(function (slot) {
+      if (slotMedium(slot) !== currentMedium) return false;
       var m = slot.getAttribute('data-pg-mode') || 'both';
       return m === 'both' || m === currentMode;
     });
@@ -118,8 +130,9 @@
     }
   }
 
-  function applyMode(mode) {
+  function applyMode(mode, medium) {
     currentMode = mode;
+    currentMedium = medium || 'image';
     modeTabs.forEach(function (tab) {
       var on = tab.getAttribute('data-pg-mode') === mode;
       tab.classList.toggle('on', on);
@@ -133,14 +146,15 @@
     if (modeHint && window.PG_MODE_HINTS) {
       modeHint.textContent = window.PG_MODE_HINTS[mode] || '';
     }
-    // 「填入推荐组合」只对动态图有意义：动态图有 6 个必选槽位，一键勾推荐项。
-    if (presetBtn) presetBtn.hidden = mode !== 'i2v';
+    // 两个「一键组合」只对动态图有意义：微动 / 动作各一套推荐项。
+    presetBtns.forEach(function (btn) { btn.hidden = mode !== 'i2v'; });
     render();
   }
 
   modeTabs.forEach(function (tab) {
     tab.addEventListener('click', function () {
-      applyMode(tab.getAttribute('data-pg-mode'));
+      applyMode(tab.getAttribute('data-pg-mode'),
+                tab.getAttribute('data-pg-medium'));
     });
   });
 
@@ -174,21 +188,24 @@
     });
   }
 
-  // 填入推荐组合：服务端在每个必选槽位里给推荐片段打了 data-pg-default。
-  // 单选槽位只有一条，多选槽位（动态禁止项）会有多条，全部勾上。
-  // 可选的辅助微动、环境动态留空，避免一上来就堆太多动作。
-  if (presetBtn) {
-    presetBtn.addEventListener('click', function () {
+  // 一键组合：服务端按片段名称标了 data-pg-default="micro" / "action" / "both"。
+  // 点哪个按钮就勾哪一套，两套共用的片段（锁色、GIF 输出、四条禁止）标 both。
+  // 单选槽位会自动替换；可选的辅助微动、环境动态不动。
+  presetBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var preset = btn.getAttribute('data-pg-preset');
       visibleSlots().forEach(function (slot) {
-        if (slot.getAttribute('data-pg-required') !== '1') return;
         Array.prototype.forEach.call(
           slot.querySelectorAll('[data-pg-input][data-pg-default]'),
-          function (input) { input.checked = true; }
+          function (input) {
+            var p = input.getAttribute('data-pg-default');
+            if (p === preset || p === 'both') input.checked = true;
+          }
         );
       });
       render();
     });
-  }
+  });
 
   if (copyBtn) {
     copyBtn.addEventListener('click', function () {
@@ -256,5 +273,5 @@
     });
   });
 
-  applyMode(currentMode);
+  applyMode(currentMode, currentMedium);
 })();

@@ -33,7 +33,9 @@
     <div class="pg-modes" role="tablist">
       {% for m in gen_modes %}
       <button class="pg-mode-tab{% if loop.first %} on{% endif %}" type="button"
-              role="tab" data-pg-mode="{{ m }}" aria-selected="{{ 'true' if loop.first else 'false' }}">
+              role="tab" data-pg-mode="{{ m }}"
+              data-pg-medium="{{ 'video' if m == 'i2v' else 'image' }}"
+              aria-selected="{{ 'true' if loop.first else 'false' }}">
         {{ gen_mode_labels[m] }}
       </button>
       {% endfor %}
@@ -42,13 +44,15 @@
 
     <div class="pg-toolbar">
       <button class="btn small" type="button" data-pg-clear>清空选择</button>
-      <button class="btn small" type="button" data-pg-preset hidden>填入推荐组合</button>
+      <button class="btn small" type="button" data-pg-preset="micro" hidden>微动组合</button>
+      <button class="btn small" type="button" data-pg-preset="action" hidden>动作组合</button>
       <span class="muted pg-count" data-pg-count>已选 0 项</span>
     </div>
 
     {% for slot in slots %}
     <section class="card pg-slot" data-pg-slot="{{ slot.id }}"
              data-pg-multi="{{ slot.multi }}" data-pg-required="{{ slot.required }}"
+             data-pg-medium="{{ slot.medium }}"
              data-pg-mode="{{ 'i2v' if slot.medium == 'video' else slot.mode }}"
              data-pg-label="{{ slot.label }}">
       <div class="pg-slot-head">
@@ -71,7 +75,7 @@
                  name="slot-{{ slot.id }}"
                  value="{{ f.id }}"
                  data-pg-input
-                 {% if slot.medium == 'video' and slot.required and (loop.first or (slot.key == 'v_negative' and loop.index <= 4)) %}data-pg-default{% endif %}
+                 {% if f.preset %}data-pg-default="{{ f.preset }}"{% endif %}
                  data-pg-text="{{ f.text }}">
           <span class="pg-option-label">{{ f.label }}</span>
         </label>
@@ -139,7 +143,7 @@
 window.PG_MODE_HINTS = {
   i2i: '图生图：手里已经有参考图。提示词重点写「要改什么」，角色的脸和服装靠参考图锁定，不用再描述角色长什么样。',
   t2i: '文生图：没有参考图。提示词必须自己把角色长什么样说清楚，所以比图生图多一个「角色信息」槽位。',
-  i2v: '动态图 GIF：拿一张静态图当第一帧，做成会循环播放的 GIF，不是 mp4。三个最容易翻车的点——动作小到看不出来、整段颜色跑偏、导出成视频。推荐直接点「填入推荐组合」：清晰可见的动作 + 固定机位 + 严格锁色 + 无缝循环 GIF + 强约束 + 四条核心禁止。'
+  i2v: '动态图 GIF：拿一张静态图当第一帧，做成循环 GIF，不是 mp4。先选路径：① 微动——场景、构图、机位全不变，只眨眼 / 呼吸 / 发丝，点「微动组合」一键填好；② 动作——2–3 秒完成一个明确动作，允许身体位移甚至背景变化，点「动作组合」再换主动作。两条路径都锁死颜色和 GIF 格式。'
 };
 </script>
 <script src="/static/promptgen.js?v={{ static_v('promptgen.js') }}" defer></script>
