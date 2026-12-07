@@ -44,8 +44,6 @@
 
     <div class="pg-toolbar">
       <button class="btn small" type="button" data-pg-clear>清空选择</button>
-      <button class="btn small" type="button" data-pg-preset="micro" hidden>微动组合</button>
-      <button class="btn small" type="button" data-pg-preset="action" hidden>动作组合</button>
       <span class="muted pg-count" data-pg-count>已选 0 项</span>
     </div>
 
@@ -75,7 +73,7 @@
                  name="slot-{{ slot.id }}"
                  value="{{ f.id }}"
                  data-pg-input
-                 {% if f.preset %}data-pg-default="{{ f.preset }}"{% endif %}
+                 {% if slot.medium == 'video' and slot.fragments|length == 1 %}checked{% endif %}
                  data-pg-text="{{ f.text }}">
           <span class="pg-option-label">{{ f.label }}</span>
         </label>
@@ -143,7 +141,7 @@
 window.PG_MODE_HINTS = {
   i2i: '图生图：手里已经有参考图。提示词重点写「要改什么」，角色的脸和服装靠参考图锁定，不用再描述角色长什么样。',
   t2i: '文生图：没有参考图。提示词必须自己把角色长什么样说清楚，所以比图生图多一个「角色信息」槽位。',
-  i2v: '动态图 GIF：拿一张静态图当第一帧，做成循环 GIF，不是 mp4。切到本页签会自动填好「微动」组合，直接复制就能用；想换成动作，点「动作组合」再换主动作。微动是场景、构图全不变，只眨眼 / 呼吸 / 发丝；动作是 2–3 秒完成一个明显动作，允许身体位移甚至背景变化。'
+  i2v: '动态图 GIF：这里只给一段基础提示词——参考图钉成第一帧、锁住画风颜色、约束人体稳定、指定 GIF 格式都写好了。具体怎么动留了一行【动作描述】占位，复制后把那一行换成你自己的动作，比如「眨眼 + 发丝被微风吹动」或「缓慢转身，背景随之变化」。'
 };
 </script>
 <script src="/static/promptgen.js?v={{ static_v('promptgen.js') }}" defer></script>

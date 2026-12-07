@@ -26,7 +26,6 @@
   var picksInput = root.querySelector('[data-pg-picks]');
   var copyBtn = root.querySelector('[data-pg-copy]');
   var clearBtn = root.querySelector('[data-pg-clear]');
-  var presetBtns = Array.prototype.slice.call(root.querySelectorAll('[data-pg-preset]'));
   var saveToggle = root.querySelector('[data-pg-save-toggle]');
   var saveForm = root.querySelector('[data-pg-save-form]');
   var saveCancel = root.querySelector('[data-pg-save-cancel]');
@@ -43,10 +42,6 @@
 
   // 记住上次复制的文本，复制失败时退回到选中 + execCommand。
   var lastText = '';
-
-  // 第一次切到动态图页签时自动填微动组合，打开就是一段能直接用的提示词。
-  // 只自动填一次：用户清空或改成动作组合后，切页签不会再被覆盖。
-  var autoFilled = false;
 
   function slotMedium(slot) {
     return slot.getAttribute('data-pg-medium') || 'image';
@@ -150,19 +145,6 @@
     if (modeHint && window.PG_MODE_HINTS) {
       modeHint.textContent = window.PG_MODE_HINTS[mode] || '';
     }
-    // 两个「一键组合」只对动态图有意义：微动 / 动作各一套推荐项。
-    presetBtns.forEach(function (btn) { btn.hidden = mode !== 'i2v'; });
-
-    if (mode === 'i2v' && !autoFilled) {
-      var hasPick = visibleSlots().some(function (slot) {
-        return !!slot.querySelector('[data-pg-input]:checked');
-      });
-      if (!hasPick) {
-        autoFilled = true;
-        var microBtn = root.querySelector('[data-pg-preset="micro"]');
-        if (microBtn) microBtn.click();
-      }
-    }
     render();
   }
 
@@ -202,25 +184,6 @@
       render();
     });
   }
-
-  // 一键组合：服务端按片段名称标了 data-pg-default="micro" / "action" / "both"。
-  // 点哪个按钮就勾哪一套，两套共用的片段（锁色、GIF 输出、四条禁止）标 both。
-  // 单选槽位会自动替换；可选的辅助微动、环境动态不动。
-  presetBtns.forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var preset = btn.getAttribute('data-pg-preset');
-      visibleSlots().forEach(function (slot) {
-        Array.prototype.forEach.call(
-          slot.querySelectorAll('[data-pg-input][data-pg-default]'),
-          function (input) {
-            var p = input.getAttribute('data-pg-default');
-            if (p === preset || p === 'both') input.checked = true;
-          }
-        );
-      });
-      render();
-    });
-  });
 
   if (copyBtn) {
     copyBtn.addEventListener('click', function () {
