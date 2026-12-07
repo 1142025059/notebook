@@ -1,0 +1,48 @@
+# 本地/单机云主机通用编排：docker compose up -d --build
+# 两个进程分开跑（一个容器一个进程），别用 supervisor 塞进同一个容器。
+
+name: notebook
+
+services:
+  api:
+    build: .
+    image: notebook:latest
+    restart: unless-stopped
+    # .env 只放 LLM 兜底配置；没有这个文件也能起（AI 配置可以全在页面里填）
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      # 云上建议改成 "127.0.0.1:8000:8000"，只让反向代理访问，不直接对公网开
+      - "8000:8000"
+    volumes:
+      # 数据库 + 上传文件都在这里；删容器不丢数据，删这个卷才丢
+      - notebook-data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
+    stop_grace_period: 30s
+
+  mcp:
+    image: notebook:latest
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      # 容器间用服务名互相访问，不是 127.0.0.1
+      NOTEBOOK_API_URL: http://api:8000
+      # 容器内必须监听 0.0.0.0，否则端口映射不出去
+      NOTEBOOK_MCP_HOST: 0.0.0.0
+      NOTEBOOK_MCP_PORT: "8765"
+    ports:
+      # 默认只绑本机回环：MCP 无鉴权，别直接暴露到公网
+      - "127.0.0.1:8765:8765"
+
+volumes:
+  notebook-data:

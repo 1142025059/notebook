@@ -1,0 +1,34 @@
+# 构建上下文越小越快；这些内容进镜像要么没用，要么是事故
+
+# 本机虚拟环境 / 缓存（容器里自己装）
+.venv/
+__pycache__/
+*.py[cod]
+
+# 运行时数据：数据库、上传文件、日志 —— 必须走数据卷，不能烤进镜像
+data/
+*.db
+*.db.bak*
+*.log
+
+# 密钥：绝不进镜像层
+.env
+
+# 版本库与工具目录
+.git/
+.gitignore
+.workbuddy/
+.workbuddy-ai/
+.zcode/
+
+# 开发/测试/文档：镜像里用不到
+tests/
+docs/
+dev.ps1
+dev.bat
+_probe_schema.py
+_probe_schema_out.txt
+README.md
+AGENTS.md
+
+# 注意：不要忽略 *.md —— app/prompts/*.md 是运行时提示词

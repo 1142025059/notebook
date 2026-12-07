@@ -149,6 +149,9 @@ mcp_server/          独立 HTTP MCP 服务
   __main__.py        python -m mcp_server
 .env.example        AI 配置模板（复制为 .env 填入真实值）
 logging.json         uvicorn 日志格式（带时间戳）
+Dockerfile           镜像构建：两阶段、非 root、带健康检查
+docker-compose.yml   api + mcp 两个服务，数据落在命名卷 notebook-data
+docs/deploy-docker.md 部署策略与 Docker 实操：层级、命令、备份、踩坑
 data/notebook.db     本地数据库（不入库）
 data/files/gallery/  图库原图与缩略图（不入库）
 
