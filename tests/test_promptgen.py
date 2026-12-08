@@ -127,15 +127,38 @@ class PromptGenTest(unittest.TestCase):
         with db.db() as conn:
             pg.seed_defaults(conn)
             wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
-            edition = wh["wh_edition"]["fragments"][1]["id"]   # 二版 grimdark
+            edition = _frag(wh["wh_edition"], "电影级实拍质感（推荐）")["id"]
             faction = wh["wh_faction"]["fragments"][0]["id"]   # 极限战士
             generic = pg.list_slots(conn, "t2i")[0]["fragments"][0]["id"]
             text, missing = pg.build_prompt(conn, [generic, faction, edition], "wh40k")
 
         self.assertEqual(missing, [])
-        # 顺序按槽位走：版本在阵营之前
-        self.assertTrue(text.index("1993 年第二版") < text.index("极限战士"))
+        # 顺序按槽位走：画风在阵营之前
+        self.assertTrue(text.index("电影剧照") < text.index("极限战士"))
         self.assertNotIn("角色：", text)
+
+    def test_wh40k_style_prefers_modern_quality(self):
+        """画风槽位现代高清优先：电影级/CG 排前，复古做旧标「复古」垫底；
+        禁止项不能禁写实（那会把电影感一起禁掉），但要有专门防老图的条款。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+
+        editions = wh["wh_edition"]["fragments"]
+        self.assertTrue(editions[0]["label"].startswith("电影级"))
+        retro = [f for f in editions if f["label"].startswith("复古")]
+        self.assertGreaterEqual(len(retro), 4)
+        # 复古选项必须全部排在现代选项后面
+        modern = [f for f in editions if not f["label"].startswith("复古")]
+        self.assertEqual(editions[:len(modern)], modern)
+        for f in modern:
+            self.assertNotIn("泛黄", f["text"], f["label"])
+
+        style_ban = _frag(wh["wh_negative"], "风格禁止")
+        self.assertNotIn("写实照片", style_ban["text"])
+        old_ban = _frag(wh["wh_negative"], "旧画质禁止")
+        self.assertIn("泛黄", old_ban["text"])
+        self.assertIn("印刷网点", old_ban["text"])
 
     def test_fragment_tag_roundtrip(self):
         with db.db() as conn:
@@ -374,7 +397,7 @@ class PromptGenRoutesTest(unittest.TestCase):
         self.assertEqual(scope_of["构图与机位"], ("image", ""))
         self.assertEqual(scope_of["场景"], ("image", ""))
         self.assertEqual(scope_of["GIF 基础提示词"], ("video", ""))
-        self.assertEqual(scope_of["版本与画风"], ("image", "wh40k"))
+        self.assertEqual(scope_of["画风与质感"], ("image", "wh40k"))
         self.assertEqual(scope_of["阵营"], ("image", "wh40k"))
 
     def test_page_has_warhammer_tab(self):
@@ -454,7 +477,7 @@ class PromptGenRoutesTest(unittest.TestCase):
     def test_build_endpoint_with_warhammer_mode(self):
         with db.db() as conn:
             wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
-            picks = [wh["wh_edition"]["fragments"][3]["id"],
+            picks = [_frag(wh["wh_edition"], "现代 · 官方数字厚涂（8–10 版）")["id"],
                      _frag(wh["wh_faction"], "异形 · 泰伦虫族")["id"]]
         resp = self.client.post("/promptgen/build",
                                 data={"picks": str(picks), "mode": "wh40k"})
