@@ -124,6 +124,8 @@ app/
   trash.py           垃圾箱 service（删除快照、恢复、彻底删除、容量）
   imports.py         待审批批次与入库 service
   mcp_admin.py       MCP 服务端总览：端点探测、工具清单、接入配置、提交记录统计（只读）
+  promptgen.py       提示词生成器：槽位 / 片段 / 配方的读写与拼装，含战锤模块的联动过滤
+  promptgen_wh40k.py 战锤 40K 数据：38 个阵营 / 180 个兵种 / 192 件武器，按「阵营/兵种/武器」三级 tag 联动
   db.py              SQLite 连接、建表语句、事务
   knowledge.py       知识库内容解析：PDF 文本、网页正文、文件夹聚合
   render.py          Markdown 渲染（markdown-it-py）、标题提取
@@ -153,6 +155,7 @@ logging.json         uvicorn 日志格式（带时间戳）
 Dockerfile           镜像构建：两阶段、非 root、带健康检查
 docker-compose.yml   api + mcp 两个服务，数据落在命名卷 notebook-data
 docs/deploy-docker.md 部署策略与 Docker 实操：层级、命令、备份、踩坑
+docs/wh40k-faction-guide.md 战锤 40K 阵营划分：四神与军团的关系、38 个阵营清单、常见错法与勘误
 data/notebook.db     本地数据库（不入库）
 data/files/gallery/  图库原图与缩略图（不入库）
 
@@ -213,6 +216,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - [x] 知识库：PDF / 网页 / 文件夹来源录入与文本解析，分类网格首页 + 分类页 + 总览（与知识问答共用分类）
 - [x] 知识总结：标题 + Markdown 正文，按分类浏览/新建/编辑/删除/搜索；详情页「AI 问答」以本篇为上下文多轮追问
 - [x] MCP：独立 HTTP 服务，stage 题目/知识总结待审批批次；首页审批列表逐条修改/删除/入库
+- [x] 提示词生成器：图生图 / 文生图 / 动态图 GIF 三套通用槽位，外加战锤 40K 独立模块（阵营 38 个，兵种和武器按三级 tag 逐级联动）
 - [x] MCP 服务端总览页：实时探测在线状态、工具清单与参数 schema、客户端接入配置、提交记录统计
 - [ ] MCP 客户端：登记外部 MCP 服务并接入智能体调用
 - [x] 图库：场景/角色/物品三大类 + 内部命名分类，多图上传、缩略图、原图查看/删除

@@ -75,68 +75,142 @@
     return multi ? all : all.slice(0, 1);
   }
 
-  // 联动归属：片段可以带 data-pg-tag，表示它只在某个归属被选中时才成立。
-  // 战锤模块用它把兵种绑到阵营上——选兽人就只出兽人兵种，不会出现「灵能者」。
-  // active 记着当前生效的 tag 和「提供这个 tag 的槽位」，但槽位本身靠模板上的
-  // data-pg-tag-source 标记来豁免：阵营槽位是自己的过滤源，它自己的选项永远不能被
-  // 自己过滤掉，否则选了兽人之后其他阵营的选项会全部消失，改都改不回来。
-  function activeTag() {
-    var found = { tag: '', slot: null, label: '' };
-    visibleSlots().forEach(function (slot) {
-      if (found.tag) return;
-      pickedOf(slot).forEach(function (input) {
-        if (found.tag) return;
-        var tag = input.getAttribute('data-pg-tag') || '';
-        if (!tag) return;
-        var option = input.closest('[data-pg-option]');
-        found = {
-          tag: tag,
-          slot: slot,
-          label: option ? option.textContent.trim() : '',
-        };
-      });
-    });
-    return found;
+  // 联动归属：片段带 data-pg-tag，表示它只在「直属上级」被选中时才成立。
+  // 战锤模块用的是三级路径（阵营 / 兵种 / 武器），越深越具体：
+  //   orks                阵营
+  //   orks/boys           兵种（上级是阵营）
+  //   orks/boys/choppa    武器（上级是兵种）
+  // 一件武器多个兵种都能拿，就用 | 并列多条路径，任一条的上级命中就显示。
+  //
+  // 规则必须和后端 app/promptgen.py 的 _tag_visible 同口径：
+  //   * 没有 tag 的片段永远显示；
+  //   * 过滤源槽位（阵营）自己的选项永远显示，否则选完兽人其他阵营就全消失了，改不回来；
+  //   * 其余片段：有上级就看上级是否已选中；一级 tag 只看自己被选中。
+  var LEVEL_NAMES = { 1: '阵营', 2: '兵种', 3: '武器' };
+
+  function tagParts(tag) {
+    return (tag || '').split('|').filter(function (t) { return t; });
   }
 
-  function linkedOk(input, active) {
-    var slot = input.closest('[data-pg-slot]');
-    // 过滤源槽位（阵营）本身不受过滤，任何时候都要能改选。
+  function tagParent(tag) {
+    var cut = tag.lastIndexOf('/');
+    return cut < 0 ? '' : tag.slice(0, cut);
+  }
+
+  function tagDepth(tag) {
+    return tag.split('/').length;
+  }
+
+  function tagVisible(slot, tag, selected) {
+    if (!tag) return true;
     if (slot && slot.getAttribute('data-pg-tag-source') === '1') return true;
-    var tag = input.getAttribute('data-pg-tag') || '';
-    // 没有归属的片段永远显示；有归属的必须跟当前选中的归属一致。
-    return !tag || tag === active.tag;
+    var parent = tagParent(tag);
+    if (!parent) return selected.indexOf(tag) >= 0;
+    return selected.indexOf(parent) >= 0;
+  }
+
+  function linkedOk(input, selected) {
+    var slot = input.closest('[data-pg-slot]');
+    var parts = tagParts(input.getAttribute('data-pg-tag'));
+    if (!parts.length) return true;
+    return parts.some(function (tag) { return tagVisible(slot, tag, selected); });
+  }
+
+  // 逐级推导当前生效的 tag：先收阵营，再收命中上级的兵种，再收武器，直到不再变化。
+  // 只用「自己也是可见的」选项参与推导——换了阵营之后，上一轮勾的、已经藏起来的
+  // 兵种不能继续当武器可见的依据，否则会漏出上一个阵营的武器。
+  function activeTags() {
+    var selected = [];
+    var changed = true;
+    while (changed) {
+      changed = false;
+      visibleSlots().forEach(function (slot) {
+        pickedOf(slot).forEach(function (input) {
+          tagParts(input.getAttribute('data-pg-tag')).forEach(function (tag) {
+            if (selected.indexOf(tag) >= 0) return;
+            if (!tagVisible(slot, tag, selected)) return;
+            selected.push(tag);
+            changed = true;
+          });
+        });
+      });
+    }
+    return selected;
+  }
+
+  // 一个 tag 在页面上对应的选项名称，用来在槽位顶部写「当前阵营：兽人」。
+  function labelOfTag(tag) {
+    var label = '';
+    allSlots.forEach(function (slot) {
+      if (label) return;
+      Array.prototype.forEach.call(slot.querySelectorAll('[data-pg-input]'), function (input) {
+        if (label) return;
+        if (tagParts(input.getAttribute('data-pg-tag')).indexOf(tag) < 0) return;
+        var option = input.closest('[data-pg-option]');
+        label = option ? option.textContent.trim() : '';
+      });
+    });
+    return label;
+  }
+
+  // 这个槽位的选项挂在哪个上级下面：在所有已选中的上级里取层级最深的那个。
+  function parentOfSlot(slot, selected) {
+    var best = null;
+    Array.prototype.forEach.call(slot.querySelectorAll('[data-pg-input]'), function (input) {
+      tagParts(input.getAttribute('data-pg-tag')).forEach(function (tag) {
+        var parent = tagParent(tag);
+        if (!parent || selected.indexOf(parent) < 0) return;
+        var depth = tagDepth(parent);
+        if (!best || depth > best.depth) best = { tag: parent, depth: depth };
+      });
+    });
+    return best;
   }
 
   // 按联动结果显隐单个选项；一个槽位全被过滤掉时给一行说明，
-  // 否则用户看到的是空槽位，不知道要先选阵营。
-  function syncLinked(active) {
+  // 否则用户看到的是空槽位，不知道要先选上一级。
+  function syncLinked(selected) {
     visibleSlots().forEach(function (slot) {
       var shown = 0;
+      var need = 0;
       Array.prototype.forEach.call(slot.querySelectorAll('[data-pg-input]'), function (input) {
-        var ok = linkedOk(input, active);
+        var ok = linkedOk(input, selected);
         var option = input.closest('[data-pg-option]');
         if (option) option.hidden = !ok;
         if (ok) shown += 1;
+        // 这个槽位的选项要等哪一级：取所有选项里最浅的那一级上级。
+        var tags = tagParts(input.getAttribute('data-pg-tag'));
+        if (!tags.length) return;
+        var parent = tagParent(tags[0]);
+        var depth = parent ? tagDepth(parent) : 1;
+        if (!need || depth < need) need = depth;
       });
       var hint = slot.querySelector('[data-pg-linked-empty]');
       if (hint) {
         hint.hidden = shown > 0;
-        hint.textContent = shown > 0
-          ? ''
-          : '这个槽位的内容取决于上面选的「阵营」，先选一个阵营，这里就会列出对应的兵种。';
+        if (shown === 0) {
+          var level = LEVEL_NAMES[need] || '上一级';
+          hint.textContent = '这个槽位的内容取决于上面选的「' + level + '」，先选一个'
+            + level + '，这里就会列出对应的选项。';
+        } else {
+          hint.textContent = '';
+        }
       }
-      // 把当前阵营写在选项上面：兵种和组织同名时（战斗修女会 / 战斗修女），
-      // 有了这一行才看得出是上下级而不是重复。
+      // 把上一级写在选项上面：兵种和组织同名时（战斗修女会 / 战斗修女），
+      // 有了这一行才看得出是上下级而不是重复了一项。
       var source = slot.querySelector('[data-pg-linked-source]');
       if (source) {
-        source.hidden = !active.tag;
-        source.textContent = active.tag ? '当前阵营：' + active.label : '';
+        var parent = slot.getAttribute('data-pg-tag-source') === '1'
+          ? null : parentOfSlot(slot, selected);
+        source.hidden = !parent;
+        source.textContent = parent
+          ? '当前' + (LEVEL_NAMES[parent.depth] || '上级') + '：' + labelOfTag(parent.tag)
+          : '';
       }
     });
   }
 
-  function build(active) {
+  function build(selected) {
     var lines = [];
     var missing = [];
 
@@ -149,7 +223,7 @@
         return;
       }
       picked.forEach(function (input) {
-        if (!linkedOk(input, active)) return;
+        if (!linkedOk(input, selected)) return;
         var text = (input.getAttribute('data-pg-text') || '').trim();
         if (text) lines.push(text);
       });
@@ -158,11 +232,11 @@
     return { text: lines.join('\n'), missing: missing };
   }
 
-  function pickedIds(active) {
+  function pickedIds(selected) {
     var ids = [];
     visibleSlots().forEach(function (slot) {
       pickedOf(slot).forEach(function (input) {
-        if (!linkedOk(input, active)) return;
+        if (!linkedOk(input, selected)) return;
         var n = parseInt(input.value, 10);
         if (n > 0) ids.push(n);
       });
@@ -171,10 +245,10 @@
   }
 
   function render() {
-    var active = activeTag();
-    syncLinked(active);
+    var selected = activeTags();
+    syncLinked(selected);
 
-    var result = build(active);
+    var result = build(selected);
     lastText = result.text;
 
     if (output) {
@@ -185,13 +259,13 @@
     }
 
     if (countEl) {
-      countEl.textContent = '已选 ' + pickedIds(active).length + ' 项';
+      countEl.textContent = '已选 ' + pickedIds(selected).length + ' 项';
     }
     if (charsEl) {
       charsEl.textContent = result.text.length + ' 字';
     }
     if (picksInput) {
-      picksInput.value = JSON.stringify(pickedIds(active));
+      picksInput.value = JSON.stringify(pickedIds(selected));
     }
 
     if (missingEl) {
@@ -306,7 +380,7 @@
   }
   if (saveForm) {
     saveForm.addEventListener('submit', function () {
-      if (picksInput) picksInput.value = JSON.stringify(pickedIds());
+      if (picksInput) picksInput.value = JSON.stringify(pickedIds(activeTags()));
     });
   }
 

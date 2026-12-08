@@ -12,6 +12,14 @@ from app import promptgen as pg
 from app.main import app
 
 
+def _frag(slot, label):
+    """按名称取片段——比按索引取稳，示例库加内容时不会连带改测试。"""
+    for f in slot["fragments"]:
+        if f["label"] == label:
+            return f
+    raise AssertionError(f"槽位「{slot['label']}」里没有片段「{label}」")
+
+
 class PromptGenTest(unittest.TestCase):
     """提示词生成器：槽位归属、拼装顺序、动态图一次性补入。"""
 
@@ -146,20 +154,103 @@ class PromptGenTest(unittest.TestCase):
             self.assertEqual(pg.get_fragment(conn, fid)["tag"], "")
 
     def test_warhammer_units_are_linked_to_factions(self):
-        """每个兵种都必须挂在某个真实存在的阵营上，否则界面上永远不会出现。"""
+        """兵种必须挂在真实存在的阵营下（tag 形如 '阵营/兵种'），否则界面上永远不会出现。"""
         with db.db() as conn:
             pg.seed_defaults(conn)
             wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
 
         faction_tags = {f["tag"] for f in wh["wh_faction"]["fragments"]}
         self.assertEqual(len(faction_tags), len(wh["wh_faction"]["fragments"]))
-        unit_tags = {f["tag"] for f in wh["wh_unit"]["fragments"]}
-        self.assertEqual(unit_tags, faction_tags)
-        # 每个阵营至少有一个兵种，且兵种片段没有一个是无归属的
-        self.assertNotIn("", unit_tags)
+        self.assertNotIn("", faction_tags)
+
+        unit_parents = set()
+        for f in wh["wh_unit"]["fragments"]:
+            self.assertIn("/", f["tag"], f"兵种「{f['label']}」没有挂在阵营下")
+            parent = f["tag"].split("/", 1)[0]
+            unit_parents.add(parent)
+        # 每个阵营至少要有一个兵种，多出来的兵种也不能挂到不存在的阵营上
+        self.assertEqual(unit_parents, faction_tags)
         for tag in faction_tags:
             self.assertGreaterEqual(
-                sum(1 for f in wh["wh_unit"]["fragments"] if f["tag"] == tag), 1, tag)
+                sum(1 for f in wh["wh_unit"]["fragments"] if f["tag"].startswith(tag + "/")),
+                1, tag)
+
+    def test_gear_is_bound_to_the_units_that_carry_it(self):
+        """武器要按兵种适配：每条路径的上级只能是这个阵营本身，或者它下面真实存在的兵种。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+
+        unit_tags = {f["tag"] for f in wh["wh_unit"]["fragments"]}
+        faction_tags = {f["tag"] for f in wh["wh_faction"]["fragments"]}
+        for f in wh["wh_gear"]["fragments"]:
+            paths = [p for p in f["tag"].split("|") if p]
+            self.assertTrue(paths, f"武器「{f['label']}」没有联动归属")
+            for path in paths:
+                parts = path.split("/")
+                # 一层是阵营级装备（人人有份），三层是某个兵种的专属装备
+                self.assertIn(len(parts), (1, 3), f"武器「{f['label']}」的 tag 层级不对：{path}")
+                if len(parts) == 1:
+                    self.assertIn(path, faction_tags)
+                else:
+                    self.assertIn("/".join(parts[:2]), unit_tags)
+
+        # 反过来：每个兵种至少有一件专属武器，否则「武器按兵种适配」就是空话
+        covered = set()
+        for f in wh["wh_gear"]["fragments"]:
+            for path in f["tag"].split("|"):
+                if path.count("/") == 2:
+                    covered.add(path.rsplit("/", 1)[0])
+        self.assertEqual(covered, unit_tags)
+
+    def test_build_prompt_drops_gear_of_another_unit(self):
+        """选了兽人小子，就不该出现只有老大才拿的动力爪。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+            faction = _frag(wh["wh_faction"], "异形 · 兽人")
+            boyz = _frag(wh["wh_unit"], "小子")
+            claw = _frag(wh["wh_gear"], "动力爪")          # 挂在 orks/nob 下
+            choppa = _frag(wh["wh_gear"], "砍刀")          # 小子和老大都能拿
+            picks = [faction["id"], boyz["id"], claw["id"], choppa["id"]]
+            text, _ = pg.build_prompt(conn, picks, "wh40k")
+
+        self.assertIn("兽人砍刀", text)
+        self.assertNotIn("动力爪", text)
+
+    def test_build_prompt_drops_gear_of_another_faction(self):
+        """阵营也要隔开：极限战士的提示词里不能混进兽人的武器。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+            faction = _frag(wh["wh_faction"], "星际战士 · 极限战士")
+            unit = _frag(wh["wh_unit"], "星际战士小队")
+            ork_gear = _frag(wh["wh_gear"], "砍刀")
+            marine_gear = _frag(wh["wh_gear"], "爆弹枪")
+            text, _ = pg.build_prompt(
+                conn, [faction["id"], unit["id"], ork_gear["id"], marine_gear["id"]], "wh40k")
+
+        self.assertIn("爆弹枪", text)
+        self.assertNotIn("兽人砍刀", text)
+
+    def test_every_faction_has_enough_units_and_gear(self):
+        """阵营要全、兵种要全：每个阵营至少 4 个兵种、4 件装备，否则这个阵营等于没做完。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+
+        factions = wh["wh_faction"]["fragments"]
+        self.assertGreaterEqual(len(factions), 35)
+        for f in factions:
+            units = [u for u in wh["wh_unit"]["fragments"] if u["tag"].startswith(f["tag"] + "/")]
+            gear = [g for g in wh["wh_gear"]["fragments"]
+                    if any(p.split("/")[0] == f["tag"] for p in g["tag"].split("|"))]
+            self.assertGreaterEqual(len(units), 4, f["label"])
+            self.assertGreaterEqual(len(gear), 4, f["label"])
+        # 三大势力都要有，不能只做帝国
+        labels = [f["label"] for f in factions]
+        for prefix in ("星际战士", "混沌", "异形"):
+            self.assertTrue(any(l.startswith(prefix) for l in labels), prefix)
 
     def test_faction_text_does_not_carry_weapons(self):
         """阵营片段只写视觉语言，武器归「武器与装备」槽位，不能重复。"""
@@ -182,7 +273,8 @@ class PromptGenTest(unittest.TestCase):
         faction_of = {f["tag"]: f["label"] for f in wh["wh_faction"]["fragments"]}
         self.assertEqual(faction_of["sororitas"], "战斗修女会")
         for f in wh["wh_unit"]["fragments"]:
-            self.assertNotEqual(f["label"], faction_of[f["tag"]],
+            parent = f["tag"].split("/", 1)[0]
+            self.assertNotEqual(f["label"], faction_of[parent],
                                 f"兵种「{f['label']}」和它的阵营同名")
 
     def test_sync_wh40k_defaults_fills_old_library(self):
@@ -363,7 +455,7 @@ class PromptGenRoutesTest(unittest.TestCase):
         with db.db() as conn:
             wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
             picks = [wh["wh_edition"]["fragments"][3]["id"],
-                     wh["wh_faction"]["fragments"][16]["id"]]
+                     _frag(wh["wh_faction"], "异形 · 泰伦虫族")["id"]]
         resp = self.client.post("/promptgen/build",
                                 data={"picks": str(picks), "mode": "wh40k"})
         self.assertEqual(resp.status_code, 200)
@@ -387,6 +479,8 @@ class PromptGenRoutesTest(unittest.TestCase):
         self.assertIn("", tags)
         # 阵营槽位要标成过滤源：它自己的选项不能被自己过滤掉，否则选完改不回来
         self.assertRegex(html, r'data-pg-tag-source="1"[^>]*data-pg-label="阵营"')
+        # 武器的 tag 是三段「阵营/兵种/gear」，前端靠它把武器锁到兵种上
+        self.assertRegex(html, r'data-pg-tag="[a-z-]+/[a-z-]+/gear"')
 
     def test_manage_page_shows_link_badge(self):
         resp = self.client.get("/promptgen/manage")

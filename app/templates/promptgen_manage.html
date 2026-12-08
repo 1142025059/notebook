@@ -79,7 +79,7 @@
     <li class="pg-m-fragment">
       <div class="pg-m-fragment-head">
         <strong>{{ f.label }}</strong>
-        {% if f.tag %}<span class="pg-mode" title="只在对应阵营被选中时显示">联动 · {{ f.tag }}</span>{% endif %}
+        {% if f.tag %}<span class="pg-mode" title="只在直属上级被选中时显示：阵营 → 兵种 → 武器，用 / 分层，| 表示多个上级">联动 · {{ f.tag }}</span>{% endif %}
         <div class="pg-m-actions">
           <form method="post" action="/promptgen/fragments/{{ f.id }}/move">
             <input type="hidden" name="direction" value="up">
