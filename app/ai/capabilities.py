@@ -42,6 +42,23 @@ CAPABILITIES = [
         "thinking": True,
     },
     {
+        "key": "reference_answer",
+        "name": "AI 参考答案",
+        "kind": "LLM 调用",
+        "desc": "题目详情页「参考答案」：只看题目生成一份完整、可背的标准答案；"
+                "与评审相互独立，之后仍可人工编辑或辩论修订。",
+        # 参考答案区块里提供「思考模式」按钮：按次决定这一次要不要先思考再写
+        "thinking": True,
+    },
+    {
+        "key": "reference_answer_debate",
+        "name": "AI 参考答案辩论",
+        "kind": "LLM 调用",
+        "desc": "参考答案的「辩论」：用户对这份答案提问或质疑，AI 判定是只解释、"
+                "质疑成立并改写参考答案，还是质疑不成立并说明理由。",
+        "thinking": True,
+    },
+    {
         "key": "resume_quiz",
         "name": "简历 AI 出题",
         "kind": "LLM 调用",

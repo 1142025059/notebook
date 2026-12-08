@@ -48,6 +48,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 
 使用流程：Agent 调 `stage_questions` / `stage_summaries`（带上 `model`，例如 `gpt-6.2-sol`）→ 返回 `approval_url` → 用户打开首页「审批列表」或该链接 → 逐条修改 / 删除 / 入库，或整批入库 / 驳回。
 
+`stage_questions` 的 `items` 每项是 `{title, answer?, reference?}`：`answer` 是回答，`reference` 是参考答案（这道题该怎么答）。`reference` 可以留空；带了就随审批条目一起保存，审批页能改，入库时写成该题的参考答案（`reference_answers`），并在审批页和详情页都能看到。
+
 ## 界面结构
 
 目前有题库、知识总结、知识问答、知识问答 Agent、简历问答、知识库、图库等模块，对应左侧边栏入口。
@@ -66,6 +68,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 新建题目是批量录入：一行一道题，选分类、填题干，可增删行（至少保留一行），底部「批量创建全部题目」一次提交；题干为空会拦住整批创建。从分类页进入时分类已固定，表单里不再显示分类选择。新建的题目状态一律是「正常」。
 
 状态切换、编辑、删除都放在**题目列表每一行的信息行后面**：每行先显示分类（总览页）与创建 / 更新时间的行尾，右侧是三个状态按钮加「编辑」「删除」。操作完成后回到当前列表并保留原来的筛选和搜索条件。题目详情页只用来读题干、看评审。**相似题**：详情页「删除」左边的按钮，点了才去后端取同分类 Top5，结果在右侧边栏展示，不点不发请求、不占宽度；每行标「疑似重复 / 同知识点 / 弱相关」并显示字面分与语义分，便于判断该不该合并。索引的覆盖情况和维护入口在「题库 → 相似题检索」（向量模型也在这个页面里选，只引用「AI 配置 → 全局配置」里的地址 / Key）。**我的回答和评审各有展示 / 编辑两种状态**：默认是渲染后的展示态（阅读舒服），点「编辑回答 / 编辑评审 / 写回答 / 填写评审」进入编辑态，保存或取消后回到展示态。编辑态是「左源码 / 右实时预览」的分屏编辑器：左边直接改 Markdown，右边用和展示态同一个渲染函数（`/markdown/preview`）出效果，工具栏提供标题、加粗、列表、代码块、表格和全屏。**我的回答是「所写即所得」**：输入停顿 800ms 就直接写进正式回答，状态行显示「已保存 05:34」，点「返回 / 完成」会先等最后一次写入落库；清空内容即删除这份回答，没有单独的草稿层。**回答版本**：展示态「编辑回答」左边和编辑态按钮组里都有「持久化回答」，点一次就把当前回答整段存成一个只读版本——版本与回答解耦，之后怎么改回答都不影响它，它本身也不能被修改。回答卡片下方按 v1、v2… 倒序列出所有版本，可展开看原文、用「覆盖当前回答」把内容写回当前回答（版本原样保留，可反复覆盖），或直接删除；内容与最新版本一致时不会重复记录。**评审版本**同理：展示态「编辑评审」左边和编辑态按钮组里都有「持久化评审」，快照存的是整份评审（评分、评价、标准回答、核心思路，连思考过程一起存），所以用「覆盖当前评审」写回来时和快照那一刻完全一致；版本同样只读、只能删除或用来覆盖。编辑态点持久化会先按人工保存的口径把正在写的内容落库再快照，存完留在编辑态继续写（评审的评分是必填项，没选分数会提示先选）。每次操作的结果由页面顶部的一句话回执说明。评审、题目编辑、知识总结、审批条目这类多字段表单仍用浏览器本地草稿兜底（评分这种必填项没法先存半份），刷新或误关后可恢复。保存时自动剔除删光文字后的空标题行，编辑器高度随内容自动增长。
+
+- **参考答案（题目详情页）**：排在「我的回答」「评审」之后的一块，正文**默认折叠**成一行「参考答案 · N 字」，点开才铺开——这题该怎么答不是每次都要逐字读。可为空：没有就提示「还没有参考答案」，只给「AI 生成」和「手动填写」。生成不需要先写回答，弹层里实时出正文，可开「思考模式」（思考过程折叠、随内容落库）；生成后能就地编辑、持久化版本、辩论改写。和评审完全独立：改参考答案不动评审，反之亦然。
 
 所有改动已有数据的操作都会在提交前弹确认：分类改名 / 删除、题目编辑保存、状态切换、删除题目、删除知识总结、垃圾箱里的恢复 / 彻底删除 / 清空、覆盖已保存的回答（含用版本覆盖）、删除回答版本、用版本覆盖评审、删除评审版本、AI 填入评审。创建类操作不弹确认。删除题目 / 知识总结的确认文案跟着垃圾箱的空位走：还有空位就说「会放进垃圾箱，可以恢复」，满了则明确提示「继续删除会直接彻底删除，无法恢复」。
 
@@ -89,6 +93,9 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `reviews` | 评审（挂在题目上，AI 填入或人工填写，可随时编辑；无回答也可先填标准回答） | `question_id`、`score`(0-5)、`comment`、`standard_answer`、`core_idea`、`reasoning`、`reviewed_answer_updated_at`、`model` |
 | `review_versions` | 评审版本：用户主动「持久化评审」时留下的只读快照，整份评审一起存（含思考过程），与评审解耦，只能删除或用它覆盖当前评审 | `question_id`、`score`、`comment`、`standard_answer`、`core_idea`、`reasoning`、`reviewed_answer_updated_at`、`provider`、`model`、`created_at` |
 | `review_debates` | 评审辩论记录：用户对已有评审提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model`、`reasoning` |
+| `reference_answers` | 参考答案（挂在题目上，一题一份；没有这一行表示未填写 / 未生成——「可为空」靠行不存在实现） | `question_id`（唯一）、`content`、`reasoning`、`provider`、`model`、`created_at`、`updated_at` |
+| `reference_answer_versions` | 参考答案版本：用户主动「持久化参考答案」时留下的只读快照，与参考答案解耦，只能删除或用它覆盖当前内容 | `question_id`、`content`、`reasoning`、`provider`、`model`、`created_at` |
+| `reference_answer_debates` | 参考答案辩论记录：用户对参考答案本身提问 / 质疑，AI 给出结论 | `question_id`、`role`(user/assistant)、`content`、`verdict`(explain/accept/reject)、`changed`、`model`、`reasoning` |
 | `question_keyword_index` | 相似题关键词索引：一题一行，存题干解析结果（实体 / 限定词 / 问法）与题干指纹，纯本地可重建 | `question_id`（主键）、`module_id`、`title_hash`、`tokens` |
 | `question_vector_index` | 相似题语义索引：题干向量，float32 存 BLOB | `question_id`（主键）、`module_id`、`title_hash`、`model`、`dim`、`vec` |
 | `app_settings` | 通用键值设置：相似题索引的自动入库开关、最近维护记录、垃圾箱容量 | `key`（主键）、`value` |
@@ -96,7 +103,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
 | `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source`、`agent` / `model`（MCP 入库来源） |
 | `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`agent` / `model`（提交方）、`fingerprint`、`status`(pending/completed/rejected) |
-| `import_items` | 待审批条目，逐条修改/入库/删除 | `batch_id`、`category_id`、`title`、`content`、`status`(pending/approved/skipped)、`target_id` |
+| `import_items` | 待审批条目，逐条修改/入库/删除 | `batch_id`、`category_id`、`title`、`content`、`reference`（仅题目批次：参考答案）、`status`(pending/approved/skipped)、`target_id` |
 | `gallery_categories` | 图库内部分类 | `group_key`(scene/character/item)、`name`（同组唯一） |
 | `gallery_images` | 图库图片元数据 | `category_id`、`file_path`、`thumb_path`、`original_name`、`mime`、`size`、`width`、`height` |
 | `agent_sessions` | 知识问答 Agent 会话（检索范围始终是整个知识库） | `name` |
@@ -107,6 +114,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 
 - 回答与评审相互独立：保存回答不会清除评审；没有回答也可以先填评审（如标准回答）。评审记录它针对的回答版本（`reviewed_answer_updated_at`），与回答的 `updated_at` 不一致时详情页提示「评审可能过时」，为空表示评审未针对任何回答；是否更新（人工微调或 AI 重新填入）由用户决定。回答内容没变时不会刷新修改时间，避免误报过时。
 - AI 评审是单次调用：先写标准回答（和一条速记用的核心思路），再对照用户回答给出 0-5 分和评价，四个字段一次返回；评分由模型给出，人工可改，改分时不再保留「AI 当时的思考过程」，避免结论和依据对不上。
+- 参考答案与评审相互独立：评审回答「你的回答怎么样」（有分数），参考答案回答「这题该怎么答」。两者各存各的表，可以只有参考答案没有评审，也可以反过来；改一个不影响另一个。参考答案不需要先有回答，也不产生分数。
 - 题目列表只展示分类、创建时间、更新时间，以及行尾的状态 / 编辑 / 删除操作。没有描述、标签这类附加信息。
 - 空分类才能删除；删除题目会把题目连同回答、评审、版本、辩论和浏览记录整份快照进垃圾箱（可恢复），在垃圾箱里再删才是彻底删除。删除分类时还会检查知识总结和待审批条目，避免留下孤儿数据。
 - MCP 只能创建待审批批次；审批入库后才写入正式表。同一内容重复 stage 会复用现有 pending 批次（`fingerprint`），审批动作按条目状态幂等，不会重复入库。提交方 `agent` / `model` 随批次记录，知识总结审批入库时一起抄进 `knowledge_summaries`，之后在详情页也能追溯是哪只 Agent、哪个模型提交的。
@@ -135,6 +143,8 @@ app/
   ai/tool_settings.py 智能体可用工具名单的读写（存 ai_capability_settings.tools）
   ai/reviewer.py     AI 评审：单次调用生成评分 / 评价 / 标准回答 / 核心思路
   ai/review_debate.py AI 评审辩论：解释 / 质疑成立并改评审 / 质疑不成立
+  ai/reference_answer.py AI 参考答案：只看题目写一份完整答案
+  ai/reference_debate.py AI 参考答案辩论：解释 / 质疑成立并改写答案 / 质疑不成立
   ai/qa_chat.py      知识问答：多轮上下文组装（简历询问 / 知识总结问答共用）
   ai/resume_ask.py   简历询问 AI：以简历全文为上下文的问答
   ai/summary_ask.py  知识总结问答：以单篇总结的标题与正文为上下文
@@ -143,6 +153,8 @@ app/
   static/            样式、代码高亮与分屏 Markdown 编辑器
   prompts/reviewer.md AI 评审：先写标准回答与核心思路，再打分并写评价
   prompts/review_debate.md 评审辩论：三种结论的判定与输出协议
+  prompts/reference_answer.md 参考答案：只按题目写一份可背的标准答案
+  prompts/reference_answer_debate.md 参考答案辩论：三种结论的判定与输出协议
   prompts/importer.md 面经拆题智能体的提示词
   prompts/summary_ask.md 知识总结问答：以本篇为上下文作答的输出协议
 mcp_server/          独立 HTTP MCP 服务
@@ -199,6 +211,9 @@ data/files/gallery/  图库原图与缩略图（不入库）
   - `reject`：质疑不成立 → **不动评审**，说明理由。
   - 辩论记录存 `review_debates`，详情页可展开查看、可清空；改过评审的那一轮页面会自动刷新。弹层底部「思考模式」开关可让这一轮先深度思考再下结论（见上文「辩论的思考模式」）。这一轮同样带 strict schema（`verdict` 是枚举，`review` 只含分数 / 评价 / 标准回答，允许 null），模型不会漂移成纯文本。API 配置首次启动时从 AI 评审当前方案复制一份，之后两者独立。
 
+- **AI 参考答案**（LLM 调用，能力 `reference_answer`）：详情页「参考答案」区块的「AI 生成」。只看题目和分类，不喂用户回答——避免答案被用户的表述带偏。输出一份可直接背、可按面试口述顺序讲的 Markdown（提示词 `app/prompts/reference_answer.md`），带 strict schema（`reference_answer` 单字段）。正文**默认折叠**（摘要一行「参考答案 · N 字」），点开才铺开；思考模式按次开关，思考过程随正文一起存进 `reference_answers.reasoning` 并折叠展示。API 配置首次启动时从 AI 评审当前方案复制一份，之后两者独立。
+- **AI 参考答案辩论**（LLM 调用，能力 `reference_answer_debate`）：参考答案区块的「辩论」按钮，结论与评审辩论同构（`explain` / `accept` / `reject`），区别是 `accept` 返回的是**整份改写后的参考答案**而不是带分数的评审；改写内容为空时整轮作废、不落库。记录存 `reference_answer_debates`，思考模式按轮开关（状态记在 `nb:think:reference_answer_debate`）。
+
 ## 当前进度
 
 - [x] 分类：新建、重命名、删除
@@ -209,6 +224,7 @@ data/files/gallery/  图库原图与缩略图（不入库）
 - [x] 回答版本：主动把当前回答存成只读快照，编辑回答不影响已存版本；可覆盖当前回答或删除，版本本身不可修改
 - [x] 评审：AI 一次调用生成评分 / 评价 / 标准回答 / 核心思路，四项都可人工修改
 - [x] 评审版本：主动把当前评审整份存成只读快照（含思考过程），改评审不影响已存版本；可覆盖当前评审或删除，版本本身不可修改
+- [x] 参考答案：一题一份、默认折叠、可为空；只看题目 AI 生成（流式 + 思考模式），可人工编辑、持久化版本、辩论改写；MCP `stage_questions` 可随题目提交
 - [x] AI 一键导入：链接 / 粘贴文本 / 截图三种输入 → LLM 拆题并挑分类 → 批量创建页人工微调后入库
 - [x] AI 评审接入模型（单次调用）
 - [x] 评审辩论：对已有评审提问 / 质疑，只解释 / 质疑成立改评审 / 质疑不成立说明理由

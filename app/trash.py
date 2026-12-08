@@ -2,7 +2,8 @@
 
 删除时把整份内容快照成 JSON 存进 `trash_items.payload`，恢复时原样写回：
 
-- 题目：题目本身 + 回答 + 回答版本 + 评审 + 评审版本 + 评审辩论 + 浏览记录；
+- 题目：题目本身 + 回答 + 回答版本 + 评审 + 评审版本 + 评审辩论 +
+  参考答案 + 参考答案版本 + 参考答案辩论 + 浏览记录；
 - 知识总结：总结本身 + 它的「AI 问答」会话（消息和沉淀的草稿题）。
 
 快照里保留删除前的主键（target_id / payload 里的 id）：原 id 还空着就直接复用，
@@ -192,6 +193,14 @@ def _question_payload(conn, question_id: int) -> dict:
         "review_debates": _rows(
             conn, "SELECT * FROM review_debates WHERE question_id = ? ORDER BY id",
             (question_id,)),
+        "reference": _one(
+            conn, "SELECT * FROM reference_answers WHERE question_id = ?", (question_id,)),
+        "reference_versions": _rows(
+            conn, "SELECT * FROM reference_answer_versions WHERE question_id = ? ORDER BY id",
+            (question_id,)),
+        "reference_debates": _rows(
+            conn, "SELECT * FROM reference_answer_debates WHERE question_id = ? ORDER BY id",
+            (question_id,)),
         "view": _one(
             conn, "SELECT * FROM question_views WHERE question_id = ?", (question_id,)),
     }
@@ -326,6 +335,13 @@ def _restore_question(conn, payload: dict) -> tuple[int, bool]:
         _insert(conn, "review_versions", item, {"question_id": question_id})
     for item in payload.get("review_debates") or []:
         _insert(conn, "review_debates", item, {"question_id": question_id})
+    if payload.get("reference"):
+        _insert(conn, "reference_answers", payload["reference"],
+                {"question_id": question_id})
+    for item in payload.get("reference_versions") or []:
+        _insert(conn, "reference_answer_versions", item, {"question_id": question_id})
+    for item in payload.get("reference_debates") or []:
+        _insert(conn, "reference_answer_debates", item, {"question_id": question_id})
     view = payload.get("view")
     if view:
         conn.execute(

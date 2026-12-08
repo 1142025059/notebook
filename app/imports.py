@@ -88,10 +88,17 @@ def _normalize_items(conn, kind: str, items: list, category_id: int) -> list[dic
         if len(content) > MAX_CONTENT:
             errors.append(f"第 {i} 条正文超过 {MAX_CONTENT} 个字符")
 
+        # 参考答案只对题目批次有意义：提交时带了就存，入库时写成该题的参考答案；
+        # 为空表示这条提交没带，入库后题目照旧只有回答。
+        reference = _clean_content(item.get("reference")) if kind == "question" else ""
+        if len(reference) > MAX_CONTENT:
+            errors.append(f"第 {i} 条参考答案超过 {MAX_CONTENT} 个字符")
+
         rows.append({
             "category_id": category_id,
             "title": title,
             "content": content,
+            "reference": reference,
         })
 
     if errors:
@@ -104,7 +111,8 @@ def _fingerprint(kind: str, category_id: int, label: str, rows: list[dict]) -> s
         "kind": kind,
         "category_id": category_id,
         "label": label,
-        "items": [{"title": r["title"], "content": r["content"]} for r in rows],
+        "items": [{"title": r["title"], "content": r["content"],
+                   "reference": r.get("reference", "")} for r in rows],
     }
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -227,9 +235,10 @@ def _stage(conn, kind: str, category, items: list, label: str = "",
     for row in rows:
         conn.execute(
             "INSERT INTO import_items "
-            "(batch_id, category_id, title, content, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, 'pending', ?, ?)",
-            (batch_id, row["category_id"], row["title"], row["content"], ts, ts),
+            "(batch_id, category_id, title, content, reference, status, created_at, "
+            " updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
+            (batch_id, row["category_id"], row["title"], row["content"],
+             row.get("reference", ""), ts, ts),
         )
 
     data = get_batch(conn, batch_id)
@@ -274,7 +283,9 @@ def _refresh_batch_status(conn, batch_id: int) -> str:
     return status
 
 
-def save_item(conn, item_id: int, category_id: int, title: str, content: str) -> None:
+def save_item(conn, item_id: int, category_id: int, title: str, content: str,
+              reference: str | None = None) -> None:
+    """保存待审批条目的修改；reference 只对题目批次生效（None = 不改这一列）。"""
     item = _load_item(conn, item_id)
     if item is None:
         raise BatchError("条目不存在")
@@ -293,11 +304,22 @@ def save_item(conn, item_id: int, category_id: int, title: str, content: str) ->
         raise BatchError("正文不能为空")
     if len(content) > MAX_CONTENT:
         raise BatchError(f"正文不能超过 {MAX_CONTENT} 个字符")
+    if reference is not None:
+        reference = _clean_content(reference)
+        if len(reference) > MAX_CONTENT:
+            raise BatchError(f"参考答案不能超过 {MAX_CONTENT} 个字符")
 
+    if reference is None:
+        conn.execute(
+            "UPDATE import_items SET category_id = ?, title = ?, content = ?, "
+            "error = '', updated_at = ? WHERE id = ? AND status = 'pending'",
+            (category_id, title, content, now(), item_id),
+        )
+        return
     conn.execute(
         "UPDATE import_items SET category_id = ?, title = ?, content = ?, "
-        "error = '', updated_at = ? WHERE id = ? AND status = 'pending'",
-        (category_id, title, content, now(), item_id),
+        "reference = ?, error = '', updated_at = ? WHERE id = ? AND status = 'pending'",
+        (category_id, title, content, reference, now(), item_id),
     )
 
 
@@ -319,8 +341,13 @@ def delete_item(conn, item_id: int) -> dict:
 
 
 def approve_item(conn, item_id: int, category_id: int = 0,
-                 title: str = "", content: str = "") -> dict:
-    """把一条待审批内容写入题库或知识总结；重复调用返回已有结果。"""
+                 title: str = "", content: str = "",
+                 reference: str | None = None) -> dict:
+    """把一条待审批内容写入题库或知识总结；重复调用返回已有结果。
+
+    题目批次如果带了参考答案（提交时带来的，或审批页里补的），入库时一并写成
+    该题的参考答案；没带就不建 reference_answers 行，题目只有回答。
+    """
     item = _load_item(conn, item_id)
     if item is None:
         raise BatchError("条目不存在")
@@ -334,6 +361,7 @@ def approve_item(conn, item_id: int, category_id: int = 0,
         raise BatchError("分类不存在")
     title = normalize_title(title or item["title"])
     content = _clean_content(content or item["content"])
+    reference = _clean_content(item["reference"] if reference is None else reference)
     if not title:
         raise BatchError("标题不能为空")
     if len(title) > MAX_TITLE:
@@ -342,12 +370,15 @@ def approve_item(conn, item_id: int, category_id: int = 0,
         raise BatchError("正文不能为空")
     if len(content) > MAX_CONTENT:
         raise BatchError(f"正文不能超过 {MAX_CONTENT} 个字符")
+    if len(reference) > MAX_CONTENT:
+        raise BatchError(f"参考答案不能超过 {MAX_CONTENT} 个字符")
 
     ts = now()
     cur = conn.execute(
         "UPDATE import_items SET status = 'approved', category_id = ?, title = ?, "
-        "content = ?, error = '', updated_at = ? WHERE id = ? AND status = 'pending'",
-        (category_id, title, content, ts, item_id),
+        "content = ?, reference = ?, error = '', updated_at = ? "
+        "WHERE id = ? AND status = 'pending'",
+        (category_id, title, content, reference, ts, item_id),
     )
     if cur.rowcount == 0:
         current = _load_item(conn, item_id)
@@ -366,6 +397,14 @@ def approve_item(conn, item_id: int, category_id: int = 0,
                 "INSERT INTO answers (question_id, content, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?)",
                 (target_id, content, ts, ts),
+            )
+        if reference:
+            # 生成方记 MCP 上报的模型名，方便日后看出这份答案是谁写的
+            conn.execute(
+                "INSERT INTO reference_answers "
+                "(question_id, content, provider, model, created_at, updated_at) "
+                "VALUES (?, ?, '', ?, ?, ?)",
+                (target_id, reference, item["model"] or "", ts, ts),
             )
     else:
         scur = conn.execute(

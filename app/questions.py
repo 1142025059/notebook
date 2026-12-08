@@ -42,7 +42,7 @@ def get_question(conn, question_id: int):
 
 
 def get_question_detail(conn, question_id: int):
-    """题目详情：题目、分类、回答、清单；题目不存在返回 None。"""
+    """题目详情：题目、分类、回答、参考答案、清单；题目不存在返回 None。"""
     question = get_question(conn, question_id)
     if question is None:
         return None
@@ -50,6 +50,7 @@ def get_question_detail(conn, question_id: int):
     answer = conn.execute(
         "SELECT * FROM answers WHERE question_id = ?", (question_id,)
     ).fetchone()
+    reference = get_reference_answer(conn, question_id)
     question_set = None
     if question["set_id"]:
         question_set = conn.execute(
@@ -59,6 +60,7 @@ def get_question_detail(conn, question_id: int):
         "question": question,
         "category": category,
         "answer": answer,
+        "reference": reference,
         "set": question_set,
     }
 
@@ -380,6 +382,180 @@ def apply_review_version(conn, question_id: int, version_id: int) -> str:
         """,
         (question_id, *[row[f] for f in REVIEW_FIELDS], now()),
     )
+    return "applied"
+
+
+# ---------- 参考答案：一题一份，与评审相互独立 ----------
+# 评审回答「你的回答怎么样」（有分数、评语、标准回答），参考答案回答「这题该怎么答」。
+# 两者各存各的表：可以只有参考答案没有评审，也可以反过来；改一个不影响另一个。
+
+# 快照要存的参考答案字段（不含 created_at：版本自己的 created_at 才是「什么时候存的」）
+REFERENCE_FIELDS = ("content", "reasoning", "provider", "model")
+
+
+def get_reference_answer(conn, question_id: int):
+    """这道题的参考答案；没有就返回 None（页面上按「还没填写」处理）。"""
+    return conn.execute(
+        "SELECT * FROM reference_answers WHERE question_id = ?", (question_id,)
+    ).fetchone()
+
+
+def clear_reference_answer(conn, question_id: int) -> None:
+    """删掉这份参考答案（编辑器里清空即视为没有），题目更新时间跟着刷新。"""
+    cur = conn.execute(
+        "DELETE FROM reference_answers WHERE question_id = ?", (question_id,))
+    if cur.rowcount:
+        conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?",
+                     (now(), question_id))
+
+
+def save_reference_answer(conn, question_id: int, content: str) -> str:
+    """人工保存参考答案，返回 missing / empty / same / saved。
+
+    内容没变化时不刷新更新时间；人工改写会把 AI 的思考过程丢掉——那段描述的是
+    「AI 当时怎么想的」，内容被改成另一份之后再挂着只会误导。
+    """
+    content = clean_empty_headings((content or "").strip())
+    if not content:
+        return "empty"
+    if get_question(conn, question_id) is None:
+        return "missing"
+
+    existing = get_reference_answer(conn, question_id)
+    if existing is not None and existing["content"] == content:
+        return "same"
+
+    ts = now()
+    if existing is None:
+        conn.execute(
+            "INSERT INTO reference_answers "
+            "(question_id, content, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (question_id, content, ts, ts),
+        )
+    else:
+        conn.execute(
+            "UPDATE reference_answers SET content = ?, reasoning = '', updated_at = ? "
+            "WHERE id = ?",
+            (content, ts, existing["id"]),
+        )
+    conn.execute(
+        "UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
+    return "saved"
+
+
+def upsert_reference_answer(conn, question_id: int, content: str,
+                            reasoning: str = "", provider: str = "",
+                            model: str = "") -> None:
+    """AI 生成 / 辩论修订后的落库口径：整份覆盖，连思考过程一起换。
+
+    没有就新建（参考答案不依赖回答存在），有就整份覆盖；更新时间一律刷新，
+    因为这是用户刚刚主动触发的一次写入。
+    """
+    ts = now()
+    conn.execute(
+        """
+        INSERT INTO reference_answers
+            (question_id, content, reasoning, provider, model, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(question_id) DO UPDATE SET
+            content = excluded.content,
+            reasoning = excluded.reasoning,
+            provider = excluded.provider,
+            model = excluded.model,
+            updated_at = excluded.updated_at
+        """,
+        (question_id, content, reasoning or "", provider or "", model or "", ts, ts),
+    )
+    conn.execute(
+        "UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
+
+
+# ---------- 参考答案版本：用户主动持久化的只读快照 ----------
+# 与 reference_answers 完全解耦：内容随时可改（人工编辑 / AI 重新生成 / 辩论修订），
+# 版本只在用户点「持久化参考答案」时新增一条，之后既不会被任何写入流程碰到，
+# 也不会随内容一起变化；只能删除，或拿来覆盖当前参考答案。
+
+def list_reference_versions(conn, question_id: int) -> list:
+    """这道题的持久化参考答案版本，最新的在前，并补上从 1 开始的版本号。"""
+    rows = conn.execute(
+        "SELECT * FROM reference_answer_versions WHERE question_id = ? ORDER BY id DESC",
+        (question_id,),
+    ).fetchall()
+    total = len(rows)
+    return [dict(row, no=total - i) for i, row in enumerate(rows)]
+
+
+def create_reference_version(conn, question_id: int,
+                             content: str | None = None) -> str:
+    """把当前参考答案存成一个版本，返回 missing / empty / same / saved。
+
+    content 为 None 表示「按库里已保存的内容快照」（详情页点按钮）；传字符串
+    表示「按编辑器里的内容快照」（编辑态点按钮，先落库再存版本）。编辑器里是空的
+    就返回 empty，不拿库里的旧内容冒充当前内容；与最新版本一致时不重复记录。
+    """
+    if get_question(conn, question_id) is None:
+        return "missing"
+    if content is not None:
+        content = clean_empty_headings(content.strip())
+        if not content:
+            return "empty"
+        save_reference_answer(conn, question_id, content)
+    reference = get_reference_answer(conn, question_id)
+    if reference is None or not (reference["content"] or "").strip():
+        return "empty"
+    latest = conn.execute(
+        "SELECT * FROM reference_answer_versions WHERE question_id = ? "
+        "ORDER BY id DESC LIMIT 1",
+        (question_id,),
+    ).fetchone()
+    if latest is not None and all(latest[f] == reference[f] for f in REFERENCE_FIELDS):
+        return "same"
+    columns = ", ".join(("question_id",) + REFERENCE_FIELDS + ("created_at",))
+    marks = ", ".join("?" * (len(REFERENCE_FIELDS) + 2))
+    conn.execute(
+        f"INSERT INTO reference_answer_versions ({columns}) VALUES ({marks})",
+        (question_id, *[reference[f] for f in REFERENCE_FIELDS], now()),
+    )
+    return "saved"
+
+
+def delete_reference_version(conn, question_id: int, version_id: int) -> bool:
+    """删掉一个版本；当前参考答案不受影响。版本不属于这道题时不删。"""
+    cur = conn.execute(
+        "DELETE FROM reference_answer_versions WHERE id = ? AND question_id = ?",
+        (version_id, question_id),
+    )
+    return bool(cur.rowcount)
+
+
+def apply_reference_version(conn, question_id: int, version_id: int) -> str:
+    """用版本内容覆盖当前参考答案，返回 missing / same / applied。
+
+    只写 reference_answers：版本本身原样保留，之后还能再覆盖回来。整份覆盖
+    （连思考过程），不会出现「内容是旧的、思考是新的」这种矛盾；题目当前
+    没有参考答案时按版本新建一份。
+    """
+    row = conn.execute(
+        "SELECT * FROM reference_answer_versions WHERE id = ? AND question_id = ?",
+        (version_id, question_id),
+    ).fetchone()
+    if row is None:
+        return "missing"
+    current = get_reference_answer(conn, question_id)
+    if current is not None and all(current[f] == row[f] for f in REFERENCE_FIELDS):
+        return "same"
+    ts = now()
+    updates = ", ".join(f"{f} = excluded.{f}" for f in REFERENCE_FIELDS)
+    columns = ", ".join(("question_id",) + REFERENCE_FIELDS + ("created_at", "updated_at"))
+    marks = ", ".join("?" * (len(REFERENCE_FIELDS) + 3))
+    conn.execute(
+        f"""
+        INSERT INTO reference_answers ({columns}) VALUES ({marks})
+        ON CONFLICT(question_id) DO UPDATE SET {updates}, updated_at = excluded.updated_at
+        """,
+        (question_id, *[row[f] for f in REFERENCE_FIELDS], ts, ts),
+    )
+    conn.execute("UPDATE questions SET updated_at = ? WHERE id = ?", (ts, question_id))
     return "applied"
 
 

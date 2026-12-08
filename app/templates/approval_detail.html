@@ -99,6 +99,13 @@
         <textarea name="content" rows="{{ 5 if batch.kind == 'question' else 10 }}" data-md
                   {% if batch.kind == 'summary' %}required{% endif %}>{{ item.content }}</textarea>
       </label>
+      {% if batch.kind == 'question' %}
+      {# 参考答案是题目规格的一部分：提交方带了就随题目一起入库，这里也能补写或改写 #}
+      <label>参考答案（可选，Markdown；入库时写成这道题的参考答案）
+        <textarea name="reference" rows="6" data-md
+                  placeholder="这道题该怎么答：先给结论，再分点展开">{{ item.reference }}</textarea>
+      </label>
+      {% endif %}
     </div>
     <div class="approval-item-actions">
       <button class="btn small" type="submit" name="action" value="save">保存修改</button>
@@ -116,6 +123,12 @@
     <details>
       <summary class="muted">查看内容</summary>
       <div class="md">{{ item.content|md }}</div>
+    </details>
+    {% endif %}
+    {% if item.reference %}
+    <details>
+      <summary class="muted">查看参考答案</summary>
+      <div class="md">{{ item.reference|md }}</div>
     </details>
     {% endif %}
   </div>

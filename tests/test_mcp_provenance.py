@@ -91,3 +91,38 @@ class ToolInjectionTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuestionReferenceToolTest(unittest.IsolatedAsyncioTestCase):
+    """stage_questions 也要能把参考答案一起提交上去（题目规格含三项：题干/回答/参考答案）。"""
+
+    async def test_reference_is_forwarded(self):
+        captured = {}
+
+        def fake_stage(category, items, label, agent, model):
+            captured["items"] = items
+            return {"ok": True, "import": {"id": 1}, "approval_url": "http://x/approvals/1"}
+
+        with patch.object(mcp_server.client, "stage_questions", fake_stage):
+            async with Client(mcp_server.mcp) as client:
+                await client.call_tool("stage_questions", {
+                    "category": "Redis",
+                    "items": [{"title": "题目", "answer": "我的回答",
+                               "reference": "参考答案正文"}],
+                })
+        self.assertEqual(captured["items"][0]["reference"], "参考答案正文")
+        self.assertEqual(captured["items"][0]["answer"], "我的回答")
+
+    async def test_reference_defaults_to_empty(self):
+        captured = {}
+
+        def fake_stage(category, items, label, agent, model):
+            captured["items"] = items
+            return {"ok": True, "import": {"id": 1}, "approval_url": "http://x/approvals/1"}
+
+        with patch.object(mcp_server.client, "stage_questions", fake_stage):
+            async with Client(mcp_server.mcp) as client:
+                await client.call_tool("stage_questions", {
+                    "category": "Redis", "items": [{"title": "题目"}],
+                })
+        self.assertEqual(captured["items"][0]["reference"], "")

@@ -44,3 +44,72 @@ data-confirm="{% if trash and trash.full %}垃圾箱已满（{{ trash.count }}/{
   {% endif %}
 </span>
 {%- endmacro %}
+
+{# 辩论记录区块：每轮一条，AI 那条带结论标记（只解释 / 质疑成立 / 质疑不成立）。
+   prefix 用来区分评审（debate）和参考答案（refdebate）两套记录，id 不能撞；
+   没有记录时整块隐藏，辩论完成后由 static/app.js 的 nbDebate 直接追加。 #}
+{% macro debate_records(prefix, debates, verdict_labels, changed_label, clear_url, detail_url, clear_confirm) -%}
+<details class="debate-records" id="{{ prefix }}-records"{% if not debates %} hidden{% endif %}>
+  <summary>辩论记录（<span id="{{ prefix }}-count">{{ debates|length }}</span> 条）</summary>
+  <div class="debate-list" id="{{ prefix }}-list">
+    {% for d in debates %}
+    <div class="debate-item {{ d.role }}">
+      <div class="debate-meta">
+        <span class="debate-who">{{ '我' if d.role == 'user' else 'AI' }}</span>
+        {% if d.verdict %}
+        <span class="badge {{ 'badge-mastered' if d.verdict == 'accept' else ('badge-mid' if d.verdict == 'explain' else 'badge-wrong') }}">{{ verdict_labels.get(d.verdict, d.verdict) }}{% if d.changed %} · {{ changed_label }}{% endif %}</span>
+        {% endif %}
+        <span class="muted">{{ d.created_at[:16] }}{% if d.model %} · {{ d.model }}{% endif %}</span>
+      </div>
+      {% if d.reasoning %}
+      {# 这一轮开了思考模式：思考过程折叠在回应上方，不占版面 #}
+      <details class="fold">
+        <summary>
+          <span class="fold-label">思考过程</span>
+          <span class="fold-meta">{{ d.reasoning|length }} 字 · 点击展开</span>
+        </summary>
+        <div class="think-body">{{ d.reasoning }}</div>
+      </details>
+      {% endif %}
+      <div class="md">{{ d.content|md }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  <form method="post" action="{{ clear_url }}" onsubmit="return confirm('{{ clear_confirm }}')">
+    <input type="hidden" name="back" value="{{ detail_url }}">
+    <button class="btn small ghost" type="submit">清空辩论记录</button>
+  </form>
+</details>
+{%- endmacro %}
+
+{# 辩论弹层：历史记录 + 输入框，AI 回应流式展示；逻辑在 static/app.js 的 nbDebate，
+   这里只按 prefix 生成 id。thinking_available 决定有没有「思考模式」开关。 #}
+{% macro debate_panel(prefix, history, verdict_labels, thinking_available, sub, placeholder='', title='与 AI 辩论') -%}
+<div class="debate-mask" id="{{ prefix }}-mask" hidden>
+  <div class="debate-panel card">
+    <div class="stream-head">
+      <span class="stream-title">{{ title }}</span>
+      <span class="stream-stat" id="{{ prefix }}-stat">{{ sub }}</span>
+    </div>
+    <div class="chat-log debate-log" id="{{ prefix }}-log"></div>
+    <form class="chat-input-row stacked" id="{{ prefix }}-form">
+      <textarea id="{{ prefix }}-input" rows="2" maxlength="4000" autocomplete="off"
+                title="Enter 发送，Shift+Enter 换行"
+                placeholder="{{ placeholder }}"></textarea>
+      {# 底部一行放完：左边思考开关，右边「关闭 / 发送」并排（靠右由
+         .debate-panel .chat-tools 的 justify-content 控制，见 app.css） #}
+      <div class="chat-tools">
+        {% if thinking_available %}
+        {# 思考模式：按轮开关（状态记在本地），只影响这一轮辩论；点击不提交表单 #}
+        <button class="btn toggle" type="button" id="{{ prefix }}-think" aria-pressed="false"
+                title="开启后这一轮先深度思考再下结论（更慢、更费 token）；思考过程默认折叠">思考模式</button>
+        {% endif %}
+        <button type="button" class="btn small ghost" id="{{ prefix }}-close">关闭</button>
+        <button class="btn primary" type="submit" id="{{ prefix }}-send">发送</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script type="application/json" id="{{ prefix }}-history">{{ history|tojson }}</script>
+<script type="application/json" id="{{ prefix }}-verdicts">{{ verdict_labels|tojson }}</script>
+{%- endmacro %}

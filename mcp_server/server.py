@@ -32,6 +32,8 @@ client = NotebookClient()
 class QuestionItem(BaseModel):
     title: str = Field(..., description="题干，支持 Markdown")
     answer: str = Field("", description="可选回答，支持 Markdown")
+    reference: str = Field(
+        "", description="可选参考答案（这道题该怎么答），支持 Markdown；入库时写成该题的参考答案")
 
 
 class SummaryItem(BaseModel):
@@ -91,7 +93,9 @@ def list_categories() -> dict:
 
 @mcp.tool(
     description=(
-        "提交题目到待审批批次，不会直接写入题库。items 每项是 {title, answer?}。"
+        "提交题目到待审批批次，不会直接写入题库。items 每项是 "
+        "{title, answer?, reference?}：answer 是用户自己的回答，reference 是参考答案"
+        "（这道题该怎么答），两者都可省略。"
         "调用后必须把返回的 approval_url 展示给用户，等用户在网页审批；"
         "审批前不得声称题目已加入。model 请填你当前使用的模型名，方便网页显示来源。"
     ),

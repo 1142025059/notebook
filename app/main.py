@@ -56,6 +56,10 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.summary_ask import build_messages as build_summary_ask_messages
 from .ai.reviewer import review_answer, stream_review
+from .ai.reference_answer import generate_reference, stream_reference
+from .ai.reference_debate import (MAX_USER_CHARS as MAX_REFERENCE_DEBATE_CHARS,
+                                  build_messages as build_reference_debate_messages,
+                                  stream_turn as stream_reference_debate_turn)
 from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                VERDICT_LABELS as DEBATE_VERDICT_LABELS,
                                build_messages as build_debate_messages,
@@ -73,7 +77,7 @@ from .imports import (BatchError, approve_batch, approve_item, clear_processed_b
                       reject_batch, save_item)
 from .summaries import (SummaryError, create_summary, get_summary,
                         list_summaries, load_summary_categories, next_summary,
-                        update_summary)
+                        prev_summary, update_summary)
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
@@ -83,14 +87,16 @@ from .knowledge import (
     fetch_url,
     source_dir,
 )
-from .questions import (apply_answer_version, apply_review_version,
-                        bulk_create_questions, clear_answer, clear_views,
-                        create_answer_version, create_review_version,
-                        delete_answer_version, delete_review_version,
-                        ensure_question_set, get_category, get_question,
-                        list_answer_versions, list_recent_views,
+from .questions import (apply_answer_version, apply_reference_version,
+                        apply_review_version, bulk_create_questions, clear_answer,
+                        clear_reference_answer, clear_views, create_answer_version,
+                        create_reference_version, create_review_version,
+                        delete_answer_version, delete_reference_version,
+                        delete_review_version, ensure_question_set, get_category,
+                        get_question, get_reference_answer, list_answer_versions,
+                        list_recent_views, list_reference_versions,
                         list_review_versions, load_categories, record_view,
-                        save_answer)
+                        save_answer, save_reference_answer, upsert_reference_answer)
 from .render import clean_empty_headings, first_line, render_md
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -288,7 +294,8 @@ def approval_detail_page(request: Request, batch_id: int, back: str = ""):
 @app.post("/approvals/items/{item_id}/action")
 def approval_item_action(item_id: int, action: str = Form(...),
                          category_id: int = Form(0), title: str = Form(""),
-                         content: str = Form(""), back: str = Form("")):
+                         content: str = Form(""), reference: str | None = Form(None),
+                         back: str = Form("")):
     back = safe_back(back, "/")
     with db() as conn:
         row = conn.execute(
@@ -309,10 +316,11 @@ def approval_item_action(item_id: int, action: str = Form(...),
                     return _approval_redirect(None, back, note="批次已清空并删除")
                 note = "已删除该条目"
             elif action == "save":
-                save_item(conn, item_id, category_id, title, content)
+                save_item(conn, item_id, category_id, title, content, reference)
                 note = "已保存修改"
             else:
-                result = approve_item(conn, item_id, category_id, title, content)
+                result = approve_item(conn, item_id, category_id, title, content,
+                                      reference)
                 note = "该条目已入库" if result.get("already") else "已入库"
                 if not result.get("already") and result.get("kind") == "question":
                     created_ids = [result["target_id"]]
@@ -1312,12 +1320,13 @@ def summary_detail_page(request: Request, summary_id: int):
         usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
                  if session else None)
         trash = trash_service.state(conn)
-        # 「下一个」按列表页顺序取同分类的下一篇，没有就不显示按钮
+        # 「上一个 / 下一个」按列表页顺序取同分类的相邻两篇，没有就不显示按钮
         nxt = next_summary(conn, summary_id, summary["module_id"])
+        prv = prev_summary(conn, summary_id, summary["module_id"])
     return page(request, "summary_detail.html", summary=summary, messages=messages,
                 usage=usage, context_window=get_context_window("summary_ask"),
                 thinking_available=supports_thinking("summary_ask"), trash=trash,
-                next_summary=nxt)
+                next_summary=nxt, prev_summary=prv)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -1776,6 +1785,14 @@ def question_detail(request: Request, question_id: int):
             "FROM review_debates WHERE question_id = ? ORDER BY id",
             (question_id,),
         )]
+        # 参考答案与评审各自独立：可以为空（没有行），也可以只有它没有评审
+        reference = get_reference_answer(conn, question_id)
+        reference_versions = list_reference_versions(conn, question_id)
+        reference_debates = [dict(row) for row in conn.execute(
+            "SELECT id, role, content, verdict, changed, model, reasoning, created_at "
+            "FROM reference_answer_debates WHERE question_id = ? ORDER BY id",
+            (question_id,),
+        )]
         # 打开详情就记一条浏览历史：一题只留一条，重复访问只刷新时间
         record_view(conn, question_id)
         trash = trash_service.state(conn)
@@ -1796,17 +1813,26 @@ def question_detail(request: Request, question_id: int):
                 back_url=back_url, detail_url=detail_url,
                 edit_answer_url=f"{detail_url}{sep}edit=answer",
                 edit_review_url=f"{detail_url}{sep}edit=review",
+                edit_reference_url=f"{detail_url}{sep}edit=reference",
                 answer=answer, review=review,
                 versions=versions, review_versions=review_versions,
+                reference=reference, reference_versions=reference_versions,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""),
                 debates=debates, debate_verdict_labels=DEBATE_VERDICT_LABELS,
+                reference_debates=reference_debates,
                 thinking_available=supports_thinking("reviewer"),
                 debate_thinking_available=supports_thinking("review_debate"),
+                reference_thinking_available=supports_thinking("reference_answer"),
+                reference_debate_thinking_available=supports_thinking(
+                    "reference_answer_debate"),
                 edit_answer=edit == "answer", edit_review=edit == "review",
+                edit_reference=edit == "reference",
                 trash=trash,
                 ai_error=request.query_params.get("ai_error", ""),
-                ai_done=request.query_params.get("ai_done", ""))
+                ai_done=request.query_params.get("ai_done", ""),
+                reference_error=request.query_params.get("reference_error", ""),
+                reference_done=request.query_params.get("reference_done", ""))
 
 
 @app.get("/questions/{question_id}/similar")
@@ -2336,6 +2362,337 @@ def review_debate_clear(question_id: int, back: str = Form("")):
         if get_question(conn, question_id) is None:
             return redirect("/")
         conn.execute("DELETE FROM review_debates WHERE question_id = ?", (question_id,))
+    return redirect(safe_back(back, f"/questions/{question_id}"))
+
+
+# ---------- 参考答案：AI 只负责生成，人工可随时改写 ----------
+# 和评审是两件事：评审要拿用户回答去对照打分，参考答案只看题目。所以这一套
+# 不依赖回答存在，也没有分数；其余能力（生成、持久化版本、编辑、思考模式、
+# 辩论）与评审一一对应。
+
+def _reference_back(back: str, question_id: int, **params) -> str:
+    """参考答案操作后跳回原页面；params 作为查询参数带回，供页面顶部显示结果提示。"""
+    url = safe_back(back, f"/questions/{question_id}")
+    if params:
+        url += ("&" if "?" in url else "?") + urlencode(params)
+    return url
+
+
+@app.post("/questions/{question_id}/reference/save")
+def reference_save(question_id: int, content: str = Form(""),
+                   detail: str = Form("")):
+    """人工保存参考答案；清空后保存等于删掉这份参考答案。"""
+    target = safe_back(detail, f"/questions/{question_id}")
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            return redirect("/")
+        result = save_reference_answer(conn, question_id, content)
+        if result == "empty":
+            clear_reference_answer(conn, question_id)
+    return redirect(target)
+
+
+@app.post("/questions/{question_id}/reference/ai")
+def reference_generate(question_id: int, back: str = Form("")):
+    """AI 生成同步版（无 JS 时的兜底）：一次调用写回，之后仍可手动改写。"""
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT q.id, q.title, m.name AS category_name
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            WHERE q.id = ?
+            """,
+            (question_id,),
+        ).fetchone()
+    if row is None:
+        return redirect("/")
+
+    try:
+        result = generate_reference(row["title"], row["category_name"])
+    except AIError as exc:
+        return redirect(_reference_back(
+            back, question_id, reference_error=str(exc)))
+
+    with db() as conn:
+        upsert_reference_answer(
+            conn, question_id, result.content,
+            reasoning=result.reasoning, provider=result.provider, model=result.model,
+        )
+    return redirect(_reference_back(back, question_id, reference_done="1"))
+
+
+@app.post("/questions/{question_id}/reference/ai/stream")
+def reference_generate_stream(question_id: int, back: str = Form(""),
+                              thinking: int = Form(0)):
+    """AI 生成流式版：delta 外发模型增量文本，前端弹层实时展示生成过程。
+
+    收完后解析落库，done 事件带跳转地址；中途失败或客户端断开都不落库，
+    已有参考答案保持不动。thinking=1 是前端「思考模式」按钮的逐次开关。
+    """
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT q.id, q.title, m.name AS category_name
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            WHERE q.id = ?
+            """,
+            (question_id,),
+        ).fetchone()
+    if row is None:
+        return {"ok": False, "error": "题目不存在"}
+    think = bool(thinking) and supports_thinking("reference_answer")
+
+    def sse():
+        try:
+            for event in stream_reference(row["title"], row["category_name"],
+                                          thinking=think):
+                kind = event["type"]
+                if kind == "status":
+                    yield _sse_event("status", {"text": event["text"]})
+                elif kind == "reasoning":
+                    yield _sse_event("reasoning", {"t": event["text"]})
+                elif kind == "delta":
+                    yield _sse_event("delta", {"t": event["text"]})
+                elif kind == "result":
+                    result = event["result"]
+                    with db() as conn:
+                        upsert_reference_answer(
+                            conn, question_id, result.content,
+                            reasoning=result.reasoning,
+                            provider=result.provider, model=result.model,
+                        )
+                    yield _sse_event("done", {
+                        "redirect": _reference_back(back, question_id,
+                                                    reference_done="1"),
+                    })
+        except AIError as exc:
+            yield _sse_event("error", {"error": str(exc)})
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---------- 参考答案版本：用户主动持久化，只读快照 ----------
+
+@app.post("/questions/{question_id}/reference/versions")
+def reference_version_create(question_id: int, content: str = Form(""),
+                             detail: str = Form(""), stay: int = 0):
+    """把当前参考答案存成一个版本；编辑态提交时带上正在写的内容，先落库再快照。"""
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            return redirect("/")
+        result = create_reference_version(conn, question_id, content if stay else None)
+        total = len(list_reference_versions(conn, question_id))
+    if result == "empty":
+        return redirect(_version_back(
+            detail, question_id, stay, "reference",
+            error="还没有参考答案内容，先写点东西再持久化。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, "reference",
+            note="当前参考答案与最新版本一致，没有重复记录。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "reference",
+        note=f"已持久化为 v{total}，之后修改参考答案不会影响这个版本。"))
+
+
+@app.post("/questions/{question_id}/reference/versions/{version_id}/apply")
+def reference_version_apply(question_id: int, version_id: int,
+                            detail: str = Form(""), stay: int = 0):
+    """用版本内容覆盖当前参考答案；版本本身原样保留，之后还能再覆盖回来。"""
+    with db() as conn:
+        result = apply_reference_version(conn, question_id, version_id)
+    if result == "missing":
+        return redirect(_version_back(
+            detail, question_id, stay, "reference",
+            error="这个版本不存在或已被删除。"))
+    if result == "same":
+        return redirect(_version_back(
+            detail, question_id, stay, "reference",
+            note="当前参考答案已经是这个版本的内容，没有改动。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "reference",
+        note="已用该版本覆盖当前参考答案，版本本身保持不变。"))
+
+
+@app.post("/questions/{question_id}/reference/versions/{version_id}/delete")
+def reference_version_delete(question_id: int, version_id: int,
+                             detail: str = Form(""), stay: int = 0):
+    """删掉一个版本；当前参考答案不受影响。"""
+    with db() as conn:
+        deleted = delete_reference_version(conn, question_id, version_id)
+    if not deleted:
+        return redirect(_version_back(
+            detail, question_id, stay, "reference",
+            error="这个版本不存在或已被删除。"))
+    return redirect(_version_back(
+        detail, question_id, stay, "reference",
+        note="已删除该版本，当前参考答案不受影响。"))
+
+
+# ---------- 参考答案辩论：对答案本身提问 / 质疑，只有「质疑成立」才改答案 ----------
+
+def _apply_reference_debate(conn, question_id: int, result) -> bool:
+    """把「质疑成立」的改写内容写回 reference_answers，返回是否真的换了内容。
+
+    参考答案没有分数和评语，改的就是正文本身。思考过程只解释「上一次生成时
+    怎么想的」，正文被换了就清掉，否则页面上会挂一段和当前内容对不上的思考。
+    生成方 / 模型保持原样：这里记的是这份答案最初由谁写的。
+    """
+    row = get_reference_answer(conn, question_id)
+    if row is None:
+        return False
+    content = clean_empty_headings(result.content.strip())
+    if not content:
+        return False
+    changed = (row["content"] or "") != content
+    if not changed:
+        return False
+    conn.execute(
+        "UPDATE reference_answers SET content = ?, reasoning = '', updated_at = ? "
+        "WHERE question_id = ?",
+        (content, now(), question_id),
+    )
+    return True
+
+
+class ReferenceDebateIn(BaseModel):
+    content: str = ""
+    # 思考模式：按轮开关，前端随本轮发言一起下发；只影响这一轮的辩论
+    thinking: bool = False
+
+
+@app.post("/questions/{question_id}/reference/debate/stream")
+def reference_debate_stream(question_id: int, body: ReferenceDebateIn):
+    """参考答案辩论一轮：SSE 流式回传 AI 的回应，done 事件带结论和是否改了答案。
+
+    结论三种：explain（只解释）、accept（质疑成立并改写答案）、reject
+    （质疑不成立）。explain / reject 绝不碰 reference_answers；accept 但改写内容
+    为空时整轮作废、不落库，用户消息也回滚。
+    """
+    content = (body.content or "").strip()
+    if not content:
+        return {"ok": False, "error": "先写下你的疑问或质疑"}
+    if len(content) > MAX_REFERENCE_DEBATE_CHARS:
+        return {"ok": False, "error": f"内容太长了（最多 {MAX_REFERENCE_DEBATE_CHARS} 字）"}
+    think = bool(body.thinking) and supports_thinking("reference_answer_debate")
+
+    with db() as conn:
+        row = conn.execute(
+            """
+            SELECT q.id, q.title, m.name AS category_name, a.content AS answer_content,
+                   r.content AS reference_content
+            FROM questions q JOIN modules m ON m.id = q.module_id
+            LEFT JOIN answers a ON a.question_id = q.id
+            LEFT JOIN reference_answers r ON r.question_id = q.id
+            WHERE q.id = ?
+            """,
+            (question_id,),
+        ).fetchone()
+        if row is None:
+            return {"ok": False, "error": "题目不存在"}
+        if row["reference_content"] is None:
+            return {"ok": False, "error": "这道题还没有参考答案，先生成或填写一份再来辩论"}
+        history = [
+            {"role": m["role"], "content": m["content"], "verdict": m["verdict"]}
+            for m in conn.execute(
+                "SELECT role, content, verdict FROM reference_answer_debates "
+                "WHERE question_id = ? ORDER BY id",
+                (question_id,),
+            )
+        ]
+        user_created = now()
+        user_msg_id = conn.execute(
+            "INSERT INTO reference_answer_debates "
+            "(question_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+            (question_id, content, user_created),
+        ).lastrowid
+
+    answer_content = row["answer_content"] or ""
+    reference_content = row["reference_content"] or ""
+
+    def rollback():
+        with db() as conn:
+            conn.execute("DELETE FROM reference_answer_debates WHERE id = ?",
+                         (user_msg_id,))
+
+    def sse():
+        try:
+            try:
+                cfgs = resolve_configs("reference_answer_debate")
+                messages = build_reference_debate_messages(
+                    row["title"], row["category_name"], answer_content,
+                    reference_content, history, content,
+                )
+            except AIError as exc:
+                rollback()
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            gen = None
+            try:
+                gen = stream_reference_debate_turn(messages, cfgs, thinking=think)
+                while True:
+                    try:
+                        event = next(gen)
+                    except StopIteration as stop:
+                        result = stop.value
+                        break
+                    kind = event["type"]
+                    yield _sse_event("reasoning" if kind == "reasoning" else "delta",
+                                     {"t": event["text"]})
+            except GeneratorExit:
+                # 客户端中途断开：本轮没有结论，回滚用户消息保持对话一致
+                if gen is not None:
+                    gen.close()
+                rollback()
+                raise
+            except AIError as exc:
+                rollback()
+                yield _sse_event("error", {"error": str(exc)})
+                return
+
+            with db() as conn:
+                changed = False
+                if result.changed:
+                    changed = _apply_reference_debate(conn, question_id, result)
+                ai_created = now()
+                conn.execute(
+                    "INSERT INTO reference_answer_debates "
+                    "(question_id, role, content, verdict, changed, model, reasoning, "
+                    " created_at) VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
+                    (question_id, result.reply, result.verdict, 1 if changed else 0,
+                     result.model, result.reasoning, ai_created),
+                )
+            yield _sse_event("done", {
+                "reply": result.reply,
+                "verdict": result.verdict,
+                "verdict_label": DEBATE_VERDICT_LABELS.get(result.verdict, result.verdict),
+                "changed": changed,
+                "reasoning": result.reasoning,
+                "model": result.model or "",
+                "created_at": ai_created,
+                "user_created_at": user_created,
+            })
+        finally:
+            pass
+
+    return StreamingResponse(
+        sse(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/questions/{question_id}/reference/debate/clear")
+def reference_debate_clear(question_id: int, back: str = Form("")):
+    """清空这道题的参考答案辩论记录；参考答案内容不动。"""
+    with db() as conn:
+        if get_question(conn, question_id) is None:
+            return redirect("/")
+        conn.execute("DELETE FROM reference_answer_debates WHERE question_id = ?",
+                     (question_id,))
     return redirect(safe_back(back, f"/questions/{question_id}"))
 
 
@@ -4473,6 +4830,7 @@ async def gallery_upload(category_id: int, files: list[UploadFile] = File(...)):
             gallery_service.save_image(conn, category_id, raw, original_name, ext)
 
     saved = 0
+    skipped = 0
     errors: list[str] = []
     for upload in files:
         filename = Path(upload.filename or "").name
@@ -4491,14 +4849,23 @@ async def gallery_upload(category_id: int, files: list[UploadFile] = File(...)):
         try:
             await run_in_threadpool(_save, raw, filename, ext)
             saved += 1
+        except gallery_service.DuplicateImageError:
+            # 同分类里已经有内容相同的图：连点上传时每次都会走到这里，
+            # 属于正常跳过而不是错误。
+            skipped += 1
         except gallery_service.GalleryError as exc:
             errors.append(f"{filename}：{exc}")
         except Exception:
             errors.append(f"{filename}：保存失败")
 
     params: dict[str, str] = {}
+    notes: list[str] = []
     if saved:
-        params["note"] = f"已上传 {saved} 张图片"
+        notes.append(f"已上传 {saved} 张图片")
+    if skipped:
+        notes.append(f"跳过 {skipped} 张重复图片（内容完全相同，分类里已经有了）")
+    if notes:
+        params["note"] = "；".join(notes)
     if errors:
         params["error"] = "；".join(errors[:5]) + ("…" if len(errors) > 5 else "")
     if not params:
@@ -4554,11 +4921,13 @@ def gallery_image_file(image_id: int):
 def gallery_image_page(request: Request, image_id: int):
     with db() as conn:
         image = gallery_service.get_image(conn, image_id)
-    if image is None:
-        return redirect("/gallery")
+        if image is None:
+            return redirect("/gallery")
+        prev_image, next_image = gallery_service.image_neighbors(conn, image_id)
     return page(request, "gallery_image.html", image=image,
                 group_label=gallery_service.GROUP_LABELS.get(
                     image["group_key"], image["group_key"]),
+                prev_image=prev_image, next_image=next_image,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 

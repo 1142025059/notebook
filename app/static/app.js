@@ -1248,7 +1248,7 @@ window.nbFolderPicker = function (openBtn, inputEl) {
   }
 
   // 回执不打断操作：几秒后自动淡出，鼠标悬停时不收走，点一下也能立刻关掉
-  toasts.forEach(function (el) {
+  function wireToast(el) {
     var isErr = el.classList.contains('toast-err');
     var life = (isErr ? 6000 : 3200) + Math.min(2600, (el.textContent || '').length * 40);
     var timer = null;
@@ -1266,6 +1266,36 @@ window.nbFolderPicker = function (openBtn, inputEl) {
     el.addEventListener('mouseenter', function () { clearTimeout(timer); });
     el.addEventListener('mouseleave', function () { clearTimeout(timer); start(); });
     start();
+  }
+  toasts.forEach(wireToast);
+
+  // 前端主动弹一条回执（不经过表单提交）：nbToast('ok', '已经是第一张了')。
+  // 复用同一套样式和淡出规则，所以外观和停留时长跟服务端渲染的回执一致。
+  window.nbToast = function (kind, text) {
+    if (!text) return null;
+    var host = document.querySelector('.toast-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.className = 'toast-host';
+      document.body.appendChild(host);
+    }
+    var el = document.createElement('div');
+    el.className = 'toast toast-' + (kind === 'err' ? 'err' : 'ok');
+    el.setAttribute('data-toast', '');
+    el.setAttribute('role', kind === 'err' ? 'alert' : 'status');
+    el.textContent = text;
+    host.appendChild(el);
+    wireToast(el);
+    return el;
+  };
+
+  // 「到头了」的按钮：位置固定保留、视觉弱化，但依然可点——点一下用回执说明
+  // 已经是最前/最后一篇。比直接不渲染更好：按钮不跳动，用户也不会以为功能坏了。
+  document.addEventListener('click', function (e) {
+    var el = e.target && e.target.closest && e.target.closest('[data-edge-toast]');
+    if (!el) return;
+    e.preventDefault();
+    window.nbToast('ok', el.getAttribute('data-edge-toast'));
   });
 })();
 
@@ -1377,3 +1407,568 @@ window.nbFolderPicker = function (openBtn, inputEl) {
     e.stopImmediatePropagation();
   }, true);
 })();
+
+// ---------- 提交锁：防连点重复提交 ----------
+// 表单带 data-submit-lock 时，第一次提交就把提交按钮禁用并改文案，
+// 后续连点直接忽略。服务端另有幂等兜底（图库按内容哈希去重），
+// 这里只是省掉无谓的请求和「点了没反应」的错觉。
+// 不用 disabled 的原因：disabled 的按钮不参与表单提交，且在部分浏览器里
+// 会让 submit 事件的 submitter 变空；改用 aria-disabled + 拦截 click。
+(function () {
+  var locked = new WeakSet();
+
+  document.addEventListener('submit', function (e) {
+    var form = e.target;
+    if (!form || !form.hasAttribute || !form.hasAttribute('data-submit-lock')) return;
+    if (locked.has(form)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
+    locked.add(form);
+
+    var btn = (e.submitter && e.submitter.form === form)
+      ? e.submitter
+      : form.querySelector('button[type="submit"], input[type="submit"]');
+    if (!btn) return;
+
+    var busyText = btn.getAttribute('data-busy-text');
+    if (busyText) {
+      btn.setAttribute('data-idle-text', btn.textContent);
+      btn.textContent = busyText;
+    }
+    btn.setAttribute('aria-disabled', 'true');
+    btn.classList.add('is-busy');
+
+    // 表单被拦截（比如 data-confirm 点了取消）时把锁解开，否则用户再也点不动。
+    // 下一轮任务里检查：如果 preventDefault 生效了，submit 事件之后不会再跳转，
+    // 这里用微任务兜底还原。
+    Promise.resolve().then(function () {
+      if (e.defaultPrevented) unlock(form, btn);
+    });
+  }, true);
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest && e.target.closest('[aria-disabled="true"]');
+    if (!btn || !btn.form) return;
+    if (locked.has(btn.form)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+
+  function unlock(form, btn) {
+    locked.delete(form);
+    var idle = btn.getAttribute('data-idle-text');
+    if (idle !== null) {
+      btn.textContent = idle;
+      btn.removeAttribute('data-idle-text');
+    }
+    btn.removeAttribute('aria-disabled');
+    btn.classList.remove('is-busy');
+  }
+
+  // 页面从往返缓存（bfcache）恢复时表单已经提交过，锁要解开，否则第二次上传点不动
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    document.querySelectorAll('form[data-submit-lock]').forEach(function (form) {
+      var btn = form.querySelector('[aria-disabled="true"]');
+      if (btn) unlock(form, btn);
+    });
+  });
+})();
+
+// ============ 生成弹层：一段长文本的流式生成（参考答案等） ============
+// 和评审弹层（question_detail 里的多字段版）分开：这里只有一段正文 + 可选思考过程，
+// 适合「一次调用只产出一段 Markdown」的能力。做法一致：POST 表单拿 SSE，
+// delta 增量实时拼成 Markdown，reasoning 单独折叠，done 后整页跳转。
+// opts：url / back / thinking / title / statusText / doneText / thinkKey
+window.nbGenStream = function (opts) {
+  var mask = document.createElement('div');
+  mask.className = 'stream-mask';
+  mask.innerHTML =
+    '<div class="stream-panel card">' +
+    '<div class="stream-head"><span class="stream-title">正在连接模型…</span><span class="stream-stat"></span></div>' +
+    '<details class="think inline" data-sec="think" hidden>' +
+      '<summary><span class="think-label">思考中</span><span class="think-meta"></span></summary>' +
+      '<div class="think-body"></div>' +
+    '</details>' +
+    '<details class="fold stream-sec" data-sec="body" hidden>' +
+      '<summary><span class="fold-label">' + (opts.label || '内容') + '</span><span class="fold-meta"></span></summary>' +
+      '<div class="stream-text md"></div>' +
+    '</details>' +
+    '<div class="stream-err" hidden></div>' +
+    '<div class="stream-foot"><button type="button" class="btn small ghost stream-close">关闭</button></div>' +
+    '</div>';
+  document.body.appendChild(mask);
+
+  var panel = mask.querySelector('.stream-panel');
+  var title = mask.querySelector('.stream-title');
+  var stat = mask.querySelector('.stream-stat');
+  var err = mask.querySelector('.stream-err');
+  var thinkBox = mask.querySelector('[data-sec="think"]');
+  var thinkBody = thinkBox.querySelector('.think-body');
+  var thinkLabel = thinkBox.querySelector('.think-label');
+  var thinkMeta = thinkBox.querySelector('.think-meta');
+  var bodyBox = mask.querySelector('[data-sec="body"]');
+  var bodyEl = bodyBox.querySelector('.stream-text');
+  var bodyMeta = bodyBox.querySelector('.fold-meta');
+  var raw = '';
+  var done = false;
+  var started = Date.now();
+  var timer = setInterval(function () {
+    var secs = Math.floor((Date.now() - started) / 1000);
+    var thinkChars = thinkBody.textContent.length;
+    stat.textContent = raw ? ('已接收 ' + raw.length + ' 字 · ' + secs + ' 秒')
+      : (thinkChars ? ('思考 ' + thinkChars + ' 字 · ' + secs + ' 秒')
+                    : ('已等待 ' + secs + ' 秒'));
+  }, 500);
+
+  function mdInto(el, text) {
+    if (window.marked && window.marked.parse) {
+      try { el.innerHTML = window.marked.parse(text); } catch (_) { el.textContent = text; }
+      if (window.nbMath) window.nbMath.render(el);
+    } else {
+      el.textContent = text;
+    }
+  }
+
+  var abort = new AbortController();
+  mask.querySelector('.stream-close').addEventListener('click', function () {
+    done = true;
+    clearInterval(timer);
+    abort.abort();
+    mask.remove();
+  });
+
+  var body = new FormData();
+  if (opts.back) body.append('back', opts.back);
+  body.append('thinking', opts.thinking ? '1' : '0');
+
+  fetch(opts.url, { method: 'POST', body: body, signal: abort.signal })
+    .then(function (res) {
+      // 表单校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'status') {
+          title.textContent = data.text || opts.statusText || '生成中…';
+        } else if (ev === 'reasoning') {
+          if (!raw) title.textContent = 'AI 正在思考…';
+          thinkBox.hidden = false;
+          thinkBody.textContent += data.t;
+          thinkMeta.textContent = thinkBody.textContent.length + ' 字 · 点击展开';
+          if (thinkBox.open) thinkBody.scrollTop = thinkBody.scrollHeight;
+          else panel.scrollTop = panel.scrollHeight;
+        } else if (ev === 'delta') {
+          title.textContent = opts.statusText || '生成中…';
+          if (!thinkBox.hidden) thinkLabel.textContent = '思考过程';
+          raw += data.t;
+          bodyBox.hidden = false;
+          mdInto(bodyEl, raw);
+          bodyMeta.textContent = raw.length + ' 字 · 点击展开';
+          panel.scrollTop = panel.scrollHeight;
+        } else if (ev === 'done') {
+          done = true;
+          clearInterval(timer);
+          if (!thinkBox.hidden) thinkLabel.textContent = '思考过程';
+          title.textContent = opts.doneText || '已保存，正在跳转…';
+          stat.textContent = '';
+          // AI 结果会整份覆盖内容，旧草稿必须丢弃，否则下次进编辑态会「恢复」回旧内容
+          if (opts.form && window.nbDraftDrop) window.nbDraftDrop(opts.form);
+          setTimeout(function () { location.href = data.redirect; }, 600);
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
+        }
+      }
+
+      function pump(chunk) {
+        if (chunk.done) return;
+        buf += decoder.decode(chunk.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    })
+    .catch(function (e) {
+      // 关闭弹层是我们自己 abort 的，不算错误，不要再往已经移除的弹层里写
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      title.textContent = '生成失败';
+      err.textContent = e && e.name === 'AbortError'
+        ? '已取消，没有写入任何内容'
+        : (e && e.message || '网络异常，请重试');
+      err.hidden = false;
+    });
+};
+
+// ============ 辩论弹层（评审 / 参考答案共用一套逻辑） ============
+// DOM 在 templates/_macros.html 的 debate_panel / debate_records 里，按 prefix 生成 id；
+// 这里按同一个 prefix 取元素、发 SSE、把结论追加到页面上的「辩论记录」区块。
+// opts：
+//   prefix        元素 id 前缀（评审 'debate'、参考答案 'refdebate'）
+//   url           POST 地址（SSE）
+//   qid           题目 id，用来区分「刷新回来自动重开弹层」的 sessionStorage 键
+//   thinkKey      思考模式开关的 localStorage 键
+//   changedLabel  记录徽标后半句（「已修改评审」/「已修改参考答案」）
+//   changedNote / explainNote / rejectNote / noVerdictNote  状态栏文案
+window.nbDebate = function (opts) {
+  var p = opts.prefix;
+  var byId = function (suffix) { return document.getElementById(p + (suffix || '')); };
+  var openBtn = byId('-open');
+  var mask = byId('-mask');
+  if (!openBtn || !mask) return;
+
+  var log = byId('-log');
+  var form = byId('-form');
+  var input = byId('-input');
+  var sendBtn = byId('-send');
+  var closeBtn = byId('-close');
+  var stat = byId('-stat');
+  var thinkBtn = byId('-think');
+  var url = opts.url || openBtn.getAttribute('data-debate-url');
+  var qid = opts.qid || openBtn.getAttribute('data-debate-qid');
+  var storeKey = 'nb:debate-open:' + p + ':' + qid;
+  var changedLabel = opts.changedLabel || '已修改';
+  var VERDICT_CLASS = { explain: 'badge-mid', accept: 'badge-mastered', reject: 'badge-wrong' };
+  var VERDICT_LABEL = {};
+  try {
+    VERDICT_LABEL = JSON.parse((byId('-verdicts') || {}).textContent || '{}');
+  } catch (_) {}
+
+  // 思考模式：按轮开关，状态记在本地（和问答页「深度思考」同一套约定），
+  // 只影响这一轮辩论，不写进 AI 配置
+  var thinkOn = false;
+  try { thinkOn = localStorage.getItem(opts.thinkKey) === '1'; } catch (_) {}
+  function syncThink() {
+    if (!thinkBtn) return;
+    thinkBtn.classList.toggle('on', thinkOn);
+    thinkBtn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
+    thinkBtn.title = thinkOn
+      ? '这一轮会先深度思考再下结论（点击关闭）；思考过程在回应上方折叠展示'
+      : '开启后这一轮先深度思考再下结论（更慢、更费 token）；思考过程默认折叠';
+  }
+  if (thinkBtn) {
+    thinkBtn.addEventListener('click', function () {
+      thinkOn = !thinkOn;
+      try { localStorage.setItem(opts.thinkKey, thinkOn ? '1' : '0'); } catch (_) {}
+      syncThink();
+      input.focus();
+    });
+  }
+  syncThink();
+
+  var abort = null;
+  var painted = false;
+  var chat = window.nbChatInput
+    ? window.nbChatInput(form, input, sendBtn, function () { if (abort) abort.abort(); })
+    : null;
+
+  function setBusy(on) {
+    if (chat) chat.setBusy(on);
+    else sendBtn.disabled = !!on;
+  }
+
+  function mdInto(el, text) {
+    if (window.marked && window.marked.parse) {
+      try { el.innerHTML = window.marked.parse(text); } catch (_) { el.textContent = text; }
+      if (window.nbMath) window.nbMath.render(el);
+    } else {
+      el.textContent = text;
+    }
+  }
+
+  function makeItem(role) {
+    var item = document.createElement('div');
+    item.className = 'debate-item ' + role;
+    var meta = document.createElement('div');
+    meta.className = 'debate-meta';
+    var who = document.createElement('span');
+    who.className = 'debate-who';
+    who.textContent = role === 'user' ? '我' : 'AI';
+    meta.appendChild(who);
+    item.appendChild(meta);
+    var body = document.createElement('div');
+    body.className = role === 'user' ? 'debate-text' : 'debate-body';
+    item.appendChild(body);
+    log.appendChild(item);
+    log.scrollTop = log.scrollHeight;
+    return { item: item, meta: meta, body: body };
+  }
+
+  // 思考块：和结论上方同一个 .fold 折叠块，插在回应正文上方。
+  // 生成中展开、只更新摘要里的字数，开始出正文就收起。
+  function makeThink(host, before, text) {
+    var box = document.createElement('details');
+    box.className = 'fold';
+    box.open = !text;
+    var sum = document.createElement('summary');
+    var label = document.createElement('span');
+    label.className = 'fold-label';
+    label.textContent = text ? '思考过程' : '思考中';
+    var meta = document.createElement('span');
+    meta.className = 'fold-meta';
+    meta.textContent = text ? text.length + ' 字 · 点击展开' : '';
+    sum.appendChild(label);
+    sum.appendChild(meta);
+    box.appendChild(sum);
+    var body = document.createElement('div');
+    body.className = 'think-body';
+    body.textContent = text || '';
+    box.appendChild(body);
+    if (before && before.parentNode === host) host.insertBefore(box, before);
+    else host.appendChild(box);
+    return { box: box, body: body, meta: meta, label: label };
+  }
+
+  function paintHistory() {
+    if (painted) return;
+    painted = true;
+    var rows = [];
+    try {
+      rows = JSON.parse((byId('-history') || {}).textContent || '[]');
+    } catch (_) {}
+    rows.forEach(function (row) {
+      var made = makeItem(row.role);
+      if (row.verdict) {
+        var badge = document.createElement('span');
+        badge.className = 'badge ' + (VERDICT_CLASS[row.verdict] || 'badge-mid');
+        badge.textContent = (VERDICT_LABEL[row.verdict] || row.verdict) +
+                            (row.changed ? ' · ' + changedLabel : '');
+        made.meta.appendChild(badge);
+      }
+      if (row.reasoning) makeThink(made.item, made.body, row.reasoning);
+      if (row.role === 'user') made.body.textContent = row.content;
+      else mdInto(made.body, row.content || '');
+    });
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // 页面上的「辩论记录」区块：辩论完成后直接追加，省得刷新页面
+  var recordsBox = byId('-records');
+  var recordsList = byId('-list');
+  var recordsCount = byId('-count');
+
+  function appendRecord(row) {
+    if (!recordsList || !row) return;
+    var item = document.createElement('div');
+    item.className = 'debate-item ' + row.role;
+    var meta = document.createElement('div');
+    meta.className = 'debate-meta';
+    var who = document.createElement('span');
+    who.className = 'debate-who';
+    who.textContent = row.role === 'user' ? '我' : 'AI';
+    meta.appendChild(who);
+    if (row.verdict) {
+      var badge = document.createElement('span');
+      badge.className = 'badge ' + (VERDICT_CLASS[row.verdict] || 'badge-mid');
+      badge.textContent = (VERDICT_LABEL[row.verdict] || row.verdict) +
+                          (row.changed ? ' · ' + changedLabel : '');
+      meta.appendChild(badge);
+    }
+    var time = document.createElement('span');
+    time.className = 'muted';
+    time.textContent = (row.created_at || '').slice(0, 16) +
+                       (row.model ? ' · ' + row.model : '');
+    meta.appendChild(time);
+    item.appendChild(meta);
+    var body = document.createElement('div');
+    body.className = 'md';
+    mdInto(body, row.content || '');
+    item.appendChild(body);
+    if (row.reasoning) makeThink(item, body, row.reasoning);
+    recordsList.appendChild(item);
+    if (recordsBox) recordsBox.hidden = false;
+    if (recordsCount) {
+      recordsCount.textContent = recordsList.querySelectorAll('.debate-item').length;
+    }
+  }
+
+  function open() {
+    paintHistory();
+    mask.hidden = false;
+    input.focus();
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function close() {
+    if (abort) { abort.abort(); abort = null; }
+    mask.hidden = true;
+  }
+
+  function fail(userItem, aiItem, message) {
+    abort = null;
+    setBusy(false);
+    // 服务端这轮没落库（AI 报错 / 改写内容没通过校验 / 被取消），界面也一起撤掉
+    if (userItem) userItem.remove();
+    if (aiItem) aiItem.remove();
+    var err = document.createElement('div');
+    err.className = 'debate-err';
+    err.textContent = message;
+    log.appendChild(err);
+    log.scrollTop = log.scrollHeight;
+    stat.textContent = opts.noVerdictNote || '这一轮没有结论，内容没有被修改';
+  }
+
+  function send() {
+    var text = input.value.trim();
+    if (!text || abort) return;
+    input.value = '';
+    if (chat) chat.autosize();
+
+    var user = makeItem('user');
+    user.body.textContent = text;
+    var ai = makeItem('assistant');
+    // 正文气泡和思考块都按需创建：开了思考模式先出思考块，第一段正文到了再起气泡
+    var bubble = null;
+    var think = null;
+
+    function ensureBubble() {
+      if (!bubble && window.nbStreamBubble) bubble = window.nbStreamBubble(ai.body);
+      return bubble;
+    }
+    function ensureThink() {
+      if (!think) think = makeThink(ai.item, ai.body);
+      return think;
+    }
+    function finishThink() {
+      if (!think || !think.box.open) return;
+      think.box.open = false;
+      think.label.textContent = '思考过程';
+      think.meta.textContent = think.body.textContent.length + ' 字 · 点击展开';
+    }
+
+    var ctrl = new AbortController();
+    abort = ctrl;
+    setBusy(true);
+    stat.textContent = thinkOn ? 'AI 正在思考…' : 'AI 正在判断…';
+
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: text, thinking: thinkOn }),
+      signal: ctrl.signal
+    }).then(function (res) {
+      // 校验类错误直接回 JSON，不是流
+      if ((res.headers.get('content-type') || '').indexOf('application/json') !== -1) {
+        return res.json().then(function (data) {
+          throw new Error(data.error || '调用失败，请重试');
+        });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+
+      function handleFrame(frame) {
+        var ev = 'message', dataStr = '';
+        frame.split('\n').forEach(function (line) {
+          if (line.indexOf('event:') === 0) ev = line.slice(6).trim();
+          else if (line.indexOf('data:') === 0) dataStr += line.slice(5).trim();
+        });
+        if (!dataStr) return;
+        var data;
+        try { data = JSON.parse(dataStr); } catch (_) { return; }
+        if (ev === 'reasoning') {
+          var made = ensureThink();
+          made.body.textContent += data.t;
+          made.meta.textContent = made.body.textContent.length + ' 字';
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'delta') {
+          finishThink();          // 开始出正文就收起思考，避免一直占着屏幕
+          var live = ensureBubble();
+          if (live) live.push(data.t);
+          else ai.body.textContent += data.t;
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'done') {
+          abort = null;
+          setBusy(false);
+          if (data.reasoning) ensureThink().body.textContent = data.reasoning;
+          finishThink();
+          var out = ensureBubble();
+          if (out) out.finish(data.reply || '');
+          else ai.body.textContent = data.reply || '';
+          var badge = document.createElement('span');
+          badge.className = 'badge ' + (VERDICT_CLASS[data.verdict] || 'badge-mid');
+          badge.textContent = (data.verdict_label || data.verdict) +
+                              (data.changed ? ' · ' + changedLabel : '');
+          ai.meta.appendChild(badge);
+          log.scrollTop = log.scrollHeight;
+          // 这一轮服务端已落库：页面上的「辩论记录」同步追加，不用等刷新
+          appendRecord({ role: 'user', content: text,
+                         created_at: data.user_created_at || '' });
+          appendRecord({ role: 'assistant', content: data.reply || '',
+                         verdict: data.verdict, changed: data.changed,
+                         model: data.model || '', created_at: data.created_at || '',
+                         reasoning: data.reasoning || '' });
+          if (data.changed) {
+            stat.textContent = opts.changedNote || '内容已按你的质疑修改，页面即将刷新…';
+            try { sessionStorage.setItem(storeKey, '1'); } catch (_) {}
+            setTimeout(function () { location.reload(); }, 1200);
+          } else {
+            stat.textContent = data.verdict === 'reject'
+              ? (opts.rejectNote || '质疑不成立，内容没有修改')
+              : (opts.explainNote || '只是解释，内容没有修改');
+          }
+        } else if (ev === 'error') {
+          throw new Error(data.error || '调用失败，请重试');
+        }
+      }
+
+      function pump(chunk) {
+        if (chunk.done) return;
+        buf += decoder.decode(chunk.value, { stream: true });
+        var idx;
+        while ((idx = buf.indexOf('\n\n')) !== -1) {
+          handleFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+        }
+        return reader.read().then(pump);
+      }
+      return reader.read().then(pump);
+    }).catch(function (err) {
+      var message = err && err.name === 'AbortError'
+        ? '已取消，这一轮没有保存'
+        : (err && err.message || '网络异常，请重试');
+      fail(user.item, ai.item, message);
+    });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    send();
+  });
+  openBtn.addEventListener('click', open);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !mask.hidden) close();
+  });
+
+  // 改过内容会整页刷新：刷新回来自动把弹层再打开，历史记录已在页面里
+  try {
+    if (sessionStorage.getItem(storeKey)) {
+      sessionStorage.removeItem(storeKey);
+      open();
+    }
+  } catch (_) {}
+};

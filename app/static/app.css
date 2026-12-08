@@ -65,12 +65,23 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .t-mastered-border.on { border-color: var(--good); color: var(--good); }
 .t-wrong-border.on { border-color: var(--bad); color: var(--bad); }
 
-.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+/* 标题区可伸缩、可换行；按钮区不参与压缩，也不在行内断开。
+   之前两边都是默认的 flex: 0 1 auto，标题一长就按比例去挤按钮，按钮组
+   （flex-wrap: wrap）于是被压成两行——布局被文案长度决定，这是不对的。
+   现在：按钮永远占一整排（flex: 0 0 auto + nowrap），位置固定；标题区给一个
+   320px 的下限，放不下时整排按钮落到第二行并贴右，而不是在行内断开、
+   也不是把标题挤成一列字。 */
+.page-head > :first-child { flex: 1 1 320px; min-width: 320px; }
 .page-head p { margin: 0; font-size: 13px; }
 /* 标题右边一排小入口：宁可让按钮换行，也别把标题挤成竖排 */
-.head-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.head-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
 .head-main h1 { margin-bottom: 0; white-space: nowrap; }
-.head-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.head-actions { display: flex; gap: 8px; flex-wrap: nowrap; justify-content: flex-end; flex: 0 0 auto; margin-left: auto; }
+/* 手机宽度下按钮实在放不下一排，才允许行内换行 */
+@media (max-width: 560px) {
+  .head-actions { flex-wrap: wrap; }
+}
 
 /* 题库首页「排序」下拉：贴着页头那排小按钮的尺寸，选中即跳转（服务端按新顺序渲染） */
 .sort-picker { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
@@ -795,8 +806,12 @@ details.aicap { padding: 0; }
   .cfg-row { grid-template-columns: 1fr; align-items: stretch; }
   .cfg-row-no { padding-bottom: 0; text-align: left; }
 }
-.review-block .section-title { margin-top: 0; }
-.review-block h2 { margin-top: 0; }
+.review-block .section-title,
+.reference-block .section-title { margin-top: 0; }
+.review-block h2,
+.reference-block h2 { margin-top: 0; }
+/* 参考答案默认折叠：摘要当标题用，正文展开后才铺开（.fold 已在上面定义） */
+.reference-fold > summary { color: var(--text); }
 .card > h2:first-child { margin-top: 0; }
 
 /* 与源码栏（.md-src）同一字体栈：栈里只有等宽拉丁字体、不声明中文字体，
@@ -2433,4 +2448,56 @@ body.lightbox-open { overflow: hidden; }
   opacity: 0.6;
   cursor: progress;
   pointer-events: none;
+}
+
+/* 「到头了」的翻页按钮：位置保留、视觉弱化，但仍然可点——点一下弹回执说明
+   已经是最前/最后一篇。不用 disabled / pointer-events:none，否则点不动、
+   也就没法解释「为什么没反应」。 */
+.btn.is-edge {
+  color: var(--muted);
+  border-style: dashed;
+  background: transparent;
+  cursor: default;
+}
+.btn.is-edge:hover { border-color: var(--border); color: var(--muted); }
+
+/* 灯箱内左右切图：只在「同组多张」时出现（图库分类页网格、正文多图）。
+   放在 panel 里绝对定位，不放进 stage——stage 上有拖拽/双指手势的指针监听，
+   按钮做子元素会被当成拖拽起点。 */
+.lightbox-panel { position: relative; }
+.lightbox-index {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+  font-variant-numeric: tabular-nums;
+  margin-right: 2px;
+}
+.lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  font: inherit;
+  font-size: 30px;
+  line-height: 1;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 10px;
+  cursor: pointer;
+  z-index: 2;
+}
+.lightbox-nav:hover { background: rgba(255, 255, 255, 0.2); }
+.lightbox-nav.prev { left: 18px; }
+.lightbox-nav.next { right: 18px; }
+/* 到头：弱化但仍可点（点了弹回执），不做 disabled，否则点不动也说不清原因 */
+.lightbox-nav[aria-disabled="true"] { opacity: 0.3; }
+.lightbox-nav[aria-disabled="true"]:hover { background: rgba(255, 255, 255, 0.08); }
+@media (max-width: 640px) {
+  .lightbox-nav { width: 36px; height: 56px; font-size: 24px; }
+  .lightbox-nav.prev { left: 8px; }
+  .lightbox-nav.next { right: 8px; }
 }

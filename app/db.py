@@ -76,9 +76,13 @@ CREATE TABLE IF NOT EXISTS gallery_images (
     size          INTEGER NOT NULL DEFAULT 0,
     width         INTEGER NOT NULL DEFAULT 0,
     height        INTEGER NOT NULL DEFAULT 0,
+    content_hash  TEXT NOT NULL DEFAULT '',
     created_at    TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_gallery_images_category ON gallery_images(category_id, id);
+-- 上传幂等用的唯一索引 idx_gallery_images_hash 不放在这里：老库要先由
+-- _migrate_gallery_content_hash 补 content_hash 列并回填，之后才建得起来。
+-- 放在 SCHEMA 里的话，executescript 会在补列之前就建索引直接报错。
 
 -- 导入审批批次：MCP 只能提交待审批内容，由用户在网页逐条修改 / 入库 / 删除。
 -- kind: question(题目) / summary(知识总结)；fingerprint 用来拦截同一内容的重复待审批批次。
@@ -102,7 +106,9 @@ CREATE TABLE IF NOT EXISTS import_batches (
 CREATE INDEX IF NOT EXISTS idx_import_batches_status ON import_batches(status, created_at);
 CREATE INDEX IF NOT EXISTS idx_import_batches_fingerprint ON import_batches(fingerprint, status);
 
--- 审批条目：content 在题目批次里是回答，在总结批次里是正文。
+-- 审批条目：content 在题目批次里是回答，在总结批次里是正文；
+-- reference 只对题目批次有意义：MCP 提交时一并带来的参考答案（Markdown），
+-- 入库时写成该题的参考答案；为空表示这条提交没带参考答案。
 -- status: pending(待审批) / approved(已入库) / skipped(已跳过)
 CREATE TABLE IF NOT EXISTS import_items (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +116,7 @@ CREATE TABLE IF NOT EXISTS import_items (
     category_id INTEGER NOT NULL REFERENCES modules(id),
     title       TEXT NOT NULL,
     content     TEXT NOT NULL DEFAULT '',
+    reference   TEXT NOT NULL DEFAULT '',
     status      TEXT NOT NULL DEFAULT 'pending'
                 CHECK (status IN ('pending', 'approved', 'skipped')),
     target_id   INTEGER,
@@ -194,6 +201,54 @@ CREATE TABLE IF NOT EXISTS review_debates (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_debates_question ON review_debates(question_id, id);
+
+-- 参考答案：一题至多一份的「这道题该怎么答」正文，与评审各行其道——
+-- 评审说的是「你的回答怎么样」，参考答案只放最完整的那份答案。
+-- 没有这一行就表示还没填写 / 生成（页面按 null 处理），所以「可为空」不靠字段，
+-- 靠行不存在；正常也不会存一行空内容。
+-- reasoning 存思考模式下模型的思考过程，只用于折叠展示，不回放给模型。
+CREATE TABLE IF NOT EXISTS reference_answers (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
+    content     TEXT NOT NULL,
+    reasoning   TEXT NOT NULL DEFAULT '',
+    provider    TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 参考答案版本：用户主动点「持久化参考答案」时整份存下来的只读快照。
+-- 与 reference_answers 完全解耦：之后继续编辑 / 重新生成参考答案不影响已存的版本，
+-- 版本本身也不可修改，只能删除或用它覆盖当前参考答案（覆盖后版本原样保留）。
+CREATE TABLE IF NOT EXISTS reference_answer_versions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    content     TEXT NOT NULL,
+    reasoning   TEXT NOT NULL DEFAULT '',
+    provider    TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reference_versions_question
+    ON reference_answer_versions(question_id, id DESC);
+
+-- 参考答案辩论：用户对参考答案本身提问 / 质疑，AI 判定「只解释」「质疑成立并改
+-- 参考答案」还是「质疑不成立」，只有 accept 会改 reference_answers。
+-- 结构与 review_debates 同构：verdict 只对 assistant 消息有意义。
+CREATE TABLE IF NOT EXISTS reference_answer_debates (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content     TEXT NOT NULL DEFAULT '',
+    verdict     TEXT NOT NULL DEFAULT '',
+    changed     INTEGER NOT NULL DEFAULT 0,
+    model       TEXT NOT NULL DEFAULT '',
+    reasoning   TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_reference_debates_question
+    ON reference_answer_debates(question_id, id);
 
 -- 知识库：领域知识的来源清单，module_id 可为空（不挂在某个分类下）。
 -- content 存解析出的纯文本，供预览和后续 AI 问答引用；meta 存 JSON
@@ -615,7 +670,63 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_prompt_slot_medium(conn)
     _migrate_prompt_slot_module(conn)
     _migrate_prompt_fragment_tag(conn)
+    _migrate_gallery_content_hash(conn)
     _migrate_import_provenance(conn)
+    _migrate_import_item_reference(conn)
+    _migrate_seed_reference_answer_configs(conn)
+
+
+def _migrate_import_item_reference(conn: sqlite3.Connection) -> None:
+    """审批条目加一列「参考答案」：老库补空串，等于这批提交都没带参考答案。
+
+    新库由 SCHEMA 直接带上这一列，这里只处理老库。空串入库时不写
+    reference_answers，题目照旧只有回答，行为与升级前一致。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(import_items)")}
+    if cols and "reference" not in cols:
+        conn.execute(
+            "ALTER TABLE import_items ADD COLUMN reference TEXT NOT NULL DEFAULT ''"
+        )
+
+
+def _migrate_seed_reference_answer_configs(conn: sqlite3.Connection) -> None:
+    """「AI 参考答案」和「AI 参考答案辩论」首次出现时，各复制一份相邻能力的配置。
+
+    参考答案和评审、参考答案辩论和评审辩论是同两个场景的邻居，用户不该为了
+    点一次「生成参考答案」再去配置页配一遍模型。只在对应能力还没有任何配置行时
+    复制一次；此后各能力的配置完全独立，改哪个都不影响另一个。
+    """
+    pairs = {
+        # 参考答案生成 从 AI 评审 抄
+        "reference_answer": "reviewer",
+        # 参考答案辩论 从 评审辩论 抄
+        "reference_answer_debate": "review_debate",
+    }
+    ts = now()
+    for capability, source_capability in pairs.items():
+        if conn.execute(
+            "SELECT 1 FROM ai_capability_configs WHERE capability = ?", (capability,)
+        ).fetchone():
+            continue
+        row = conn.execute(
+            "SELECT active_scheme FROM ai_capability_settings WHERE capability = ?",
+            (source_capability,),
+        ).fetchone()
+        scheme = (row["active_scheme"] if row is not None else "") or "default"
+        src = conn.execute(
+            "SELECT provider_id, model, context_window, sort_order "
+            "FROM ai_capability_configs WHERE capability = ? AND scheme = ? "
+            "ORDER BY sort_order, id",
+            (source_capability, scheme),
+        ).fetchall()
+        for item in src:
+            conn.execute(
+                "INSERT INTO ai_capability_configs "
+                "(capability, scheme, provider_id, model, context_window, sort_order, "
+                " created_at, updated_at) VALUES (?, 'default', ?, ?, ?, ?, ?, ?)",
+                (capability, item["provider_id"], item["model"],
+                 item["context_window"], item["sort_order"], ts, ts),
+            )
 
 
 def _migrate_import_provenance(conn: sqlite3.Connection) -> None:
@@ -633,6 +744,55 @@ def _migrate_import_provenance(conn: sqlite3.Connection) -> None:
                 conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
                 )
+
+
+def _migrate_gallery_content_hash(conn: sqlite3.Connection) -> None:
+    """图库上传幂等：给 gallery_images 补 content_hash 列、回填，并建唯一索引。
+
+    老库没有这一列，回填时按落盘原文件算 SHA-256。文件已经不在的（被手工删过）
+    留空串——空串不参与唯一索引，不会互相冲突，也就不会让建索引失败。
+
+    唯一索引必须等补列和回填都做完再建：老库里若已有内容重复的图，
+    回填时每组只给第一条写哈希，其余留空串，这样索引一定建得起来。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(gallery_images)")}
+    if not cols:
+        return
+    if "content_hash" not in cols:
+        conn.execute(
+            "ALTER TABLE gallery_images ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"
+        )
+
+    rows = conn.execute(
+        "SELECT id, category_id, file_path FROM gallery_images "
+        "WHERE content_hash = '' ORDER BY id"
+    ).fetchall()
+    if rows:
+        import hashlib
+
+        seen: set[tuple[int, str]] = set()
+        for row in rows:
+            path = ROOT / row["file_path"]
+            try:
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            except OSError:
+                continue
+            key = (row["category_id"], digest)
+            if key in seen:
+                continue
+            seen.add(key)
+            conn.execute(
+                "UPDATE gallery_images SET content_hash = ? WHERE id = ?",
+                (digest, row["id"]),
+            )
+
+    # 上传幂等：同一分类里内容完全相同的图片只允许存在一条。
+    # 连点上传时多个请求并发到达，「先查后插」会一起通过检查然后各插一条，
+    # 靠这个唯一索引在数据库层兜底。空串不参与约束（读不到文件的那几行）。
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_gallery_images_hash "
+        "ON gallery_images(category_id, content_hash) WHERE content_hash != ''"
+    )
 
 
 def _migrate_prompt_slot_mode(conn: sqlite3.Connection) -> None:

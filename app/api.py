@@ -17,6 +17,7 @@ router = APIRouter(prefix="/api/v1", tags=["api"])
 class QuestionItemIn(BaseModel):
     title: str = Field(..., description="题干，支持 Markdown")
     answer: str = Field("", description="可选回答，支持 Markdown")
+    reference: str = Field("", description="可选参考答案，支持 Markdown；入库时写成该题的参考答案")
 
 
 class SummaryItemIn(BaseModel):
@@ -83,7 +84,8 @@ def create_question_import(body: StageQuestionsIn, request: Request):
         with db() as conn:
             data = stage_questions(
                 conn, body.category,
-                [{"title": i.title, "answer": i.answer} for i in body.items],
+                [{"title": i.title, "answer": i.answer, "reference": i.reference}
+                 for i in body.items],
                 label=body.label, source=body.source,
                 agent=body.agent, model=body.model,
             )
@@ -159,6 +161,7 @@ def get_question_api(question_id: int):
             "created_at": question["created_at"],
             "updated_at": question["updated_at"],
             "answer": _row(detail["answer"]).get("content", ""),
+            "reference_answer": _row(detail.get("reference")).get("content", ""),
         },
     }
 
