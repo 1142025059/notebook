@@ -195,6 +195,23 @@ class ImportApprovalTest(unittest.TestCase):
             with self.assertRaises(BatchError):
                 delete_item(conn, item_id)
 
+    def test_item_count_limit(self):
+        """上限 1000 条：正好 1000 能进，1001 整批拒绝且不落任何数据。"""
+        with db.db() as conn:
+            full = stage_questions(conn, "Redis",
+                                   [{"title": f"题{i}"} for i in range(1000)])
+            self.assertEqual(full["counts"]["total"], 1000)
+
+            with self.assertRaises(BatchError):
+                stage_questions(conn, "Redis",
+                                [{"title": f"超限{i}"} for i in range(1001)])
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM import_batches"
+            ).fetchone()["c"], 1)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM import_items"
+            ).fetchone()["c"], 1000)
+
 
 if __name__ == "__main__":
     unittest.main()

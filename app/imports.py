@@ -11,7 +11,7 @@ from .questions import ensure_question_set, get_category, normalize_title
 from .render import clean_empty_headings
 
 KIND_LABELS = {"question": "题目", "summary": "知识总结"}
-MAX_ITEMS = 100
+MAX_ITEMS = 1000  # 与 AI 导入的单次解析上限对齐（app/ai/importer.py 的 MAX_QUESTIONS）
 MAX_LABEL = 80
 MAX_TITLE = 2000
 MAX_CONTENT = 100000
