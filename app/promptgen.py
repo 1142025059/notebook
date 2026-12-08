@@ -930,6 +930,16 @@ DEFAULT_SLOTS = [
             ("极简线条",
              "极简线条风格。用最少的连续线条勾勒形体，线条流畅，一笔画完的感觉。"
              "大面积留白，几乎不上色，只有极少处点色。背景纯色或留白，不画细节。"),
+            ("暗调街拍大片",
+             "暗调街拍时尚大片的质感，接近时装杂志的夜间外景大片。"
+             "主体是接近真人的比例和体态，皮肤干净但保留软组织的体积、微弱的肤色起伏和关节处的阴影，"
+             "不打磨成塑料感，也不做毛孔级的高频纹理。"
+             "光是一盏从前侧上方打下来的硬质冷白主光，明暗交界清楚，暗部大面积压住，"
+             "靠环境反射光和一条细窄的轮廓光勾出边缘；漆面、镀铬、化纤亮面这些高反射材质"
+             "会留下干净细长的条状高光，湿润地面照出镜像倒影。"
+             "色彩低饱和偏青灰，只有光源附近和少量暖色物件带一点橙黄。"
+             "镜头有真实的光学痕迹：浅景深、轻微眩光、暗角和细颗粒，主体边缘锐利但不过度锐化，"
+             "不 HDR、不刻意提高对比，整体是冷、暗、干净。"),
         ],
     },
     {
@@ -1025,7 +1035,8 @@ def seed_defaults(conn, reset: bool = False) -> dict:
             added_fragments += 1
     # 整套示例库已经包含当前版本的动态图 / 战锤槽位，记下版本号，启动时不用再替换。
     for key, version in ((VIDEO_VERSION_KEY, VIDEO_VERSION),
-                         (WH40K_VERSION_KEY, WH40K_VERSION)):
+                         (WH40K_VERSION_KEY, WH40K_VERSION),
+                         (EXTRA_VERSION_KEY, EXTRA_VERSION)):
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
             (key, str(version)),
@@ -1142,3 +1153,62 @@ def sync_wh40k_defaults(conn) -> int:
         legacy_keys=WH40K_LEGACY_KEYS,
         match=lambda spec: spec.get("module") == WH40K_MODULE,
     )
+
+
+EXTRA_VERSION_KEY = "promptgen_extra_version"
+# 「只补不删」的增量片段版本号。给老库补新增的示例片段用：改了 EXTRA_FRAGMENTS 就 +1。
+EXTRA_VERSION = 1
+# 这些片段是按需追加到某个已有槽位（按 slot key）里的，只补缺失的条目，
+# 不删不改——整槽替换会冲掉用户在管理页里对同一个槽位做的改动。
+# 全新库不需要它：seed_defaults 灌的 DEFAULT_SLOTS 里已经包含同样内容。
+EXTRA_FRAGMENTS = (
+    ("style", "暗调街拍大片",
+     "暗调街拍时尚大片的质感，接近时装杂志的夜间外景大片。"
+     "主体是接近真人的比例和体态，皮肤干净但保留软组织的体积、微弱的肤色起伏和关节处的阴影，"
+     "不打磨成塑料感，也不做毛孔级的高频纹理。"
+     "光是一盏从前侧上方打下来的硬质冷白主光，明暗交界清楚，暗部大面积压住，"
+     "靠环境反射光和一条细窄的轮廓光勾出边缘；漆面、镀铬、化纤亮面这些高反射材质"
+     "会留下干净细长的条状高光，湿润地面照出镜像倒影。"
+     "色彩低饱和偏青灰，只有光源附近和少量暖色物件带一点橙黄。"
+     "镜头有真实的光学痕迹：浅景深、轻微眩光、暗角和细颗粒，主体边缘锐利但不过度锐化，"
+     "不 HDR、不刻意提高对比，整体是冷、暗、干净。"),
+)
+
+
+def sync_extra_fragments(conn) -> int:
+    """把 EXTRA_FRAGMENTS 里新增的示例片段补进已有槽位，返回补了几条。
+
+    只按 (槽位 key, 片段名) 判重后追加，不动任何已有片段；槽位不存在（用户删了
+    或者还没 seed）就跳过，等下次 seed 时随整套一起灌进去。
+    """
+    row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (EXTRA_VERSION_KEY,)
+    ).fetchone()
+    try:
+        current = int(row["value"]) if row else 0
+    except (TypeError, ValueError):
+        current = 0
+    if current >= EXTRA_VERSION:
+        return 0
+
+    added = 0
+    for slot_key, label, text in EXTRA_FRAGMENTS:
+        slot = conn.execute(
+            "SELECT id FROM prompt_slots WHERE key = ?", (slot_key,)
+        ).fetchone()
+        if not slot:
+            continue
+        dup = conn.execute(
+            "SELECT 1 FROM prompt_fragments WHERE slot_id = ? AND label = ?",
+            (slot["id"], label),
+        ).fetchone()
+        if dup:
+            continue
+        create_fragment(conn, slot["id"], label, text)
+        added += 1
+
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)",
+        (EXTRA_VERSION_KEY, str(EXTRA_VERSION)),
+    )
+    return added

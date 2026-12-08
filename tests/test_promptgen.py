@@ -338,6 +338,42 @@ class PromptGenTest(unittest.TestCase):
             self.assertEqual(pg.sync_video_defaults(conn), 0)
             self.assertEqual(len(pg.list_slots(conn, "i2v")), 1)
 
+    def test_sync_extra_fragments_adds_new_style(self):
+        """老库升级：风格槽位已经存在时，新增的示例风格要补进去。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            style = {s["key"]: s for s in pg.list_slots(conn)}["style"]
+            conn.execute("DELETE FROM prompt_fragments WHERE id = ?",
+                         (_frag(style, "暗调街拍大片")["id"],))
+            conn.execute("DELETE FROM app_settings WHERE key = ?",
+                         (pg.EXTRA_VERSION_KEY,))
+
+            self.assertEqual(pg.sync_extra_fragments(conn), 1)
+            style = {s["key"]: s for s in pg.list_slots(conn)}["style"]
+            self.assertIn("暗调街拍大片", [f["label"] for f in style["fragments"]])
+
+            # 补过一次就不再重复追加
+            self.assertEqual(pg.sync_extra_fragments(conn), 0)
+            style = {s["key"]: s for s in pg.list_slots(conn)}["style"]
+            labels = [f["label"] for f in style["fragments"]]
+            self.assertEqual(labels.count("暗调街拍大片"), 1)
+
+    def test_sync_extra_fragments_keeps_user_edits(self):
+        """只补缺失的片段，用户在同槽位改过的内容不能被冲掉。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            conn.execute(
+                "UPDATE prompt_fragments SET text = '我改过的水彩' "
+                "WHERE slot_id = (SELECT id FROM prompt_slots WHERE key = 'style') "
+                "AND label = '水彩'"
+            )
+            conn.execute("DELETE FROM app_settings WHERE key = ?",
+                         (pg.EXTRA_VERSION_KEY,))
+
+            pg.sync_extra_fragments(conn)
+            style = {s["key"]: s for s in pg.list_slots(conn)}["style"]
+            self.assertEqual(_frag(style, "水彩")["text"], "我改过的水彩")
+
     def test_sync_video_defaults_replaces_old_content(self):
         with db.db() as conn:
             pg.seed_defaults(conn)

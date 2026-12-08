@@ -155,6 +155,8 @@ async def lifespan(_: FastAPI):
     with db() as conn:
         promptgen_service.sync_video_defaults(conn)
         promptgen_service.sync_wh40k_defaults(conn)
+        # 只补不删：往已有槽位里追加后来新增的示例片段（例如新的风格）
+        promptgen_service.sync_extra_fragments(conn)
     yield
 
 
