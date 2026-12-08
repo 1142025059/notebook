@@ -2345,6 +2345,8 @@ body.lightbox-open { overflow: hidden; }
 .pg-option[hidden] { display: none; }
 /* 一个槽位的选项全被联动过滤掉时（比如还没选阵营），给一行说明。 */
 .pg-linked-empty { margin: 10px 0 0; font-size: 13px; }
+/* 联动槽位顶上的「当前阵营：X」，说明这些选项是从属于谁的。 */
+.pg-linked-source { margin: 8px 0 0; font-size: 13px; color: var(--ai); }
 .pg-option-label { line-height: 1.4; }
 
 .pg-result { margin-bottom: 0; }

@@ -81,13 +81,19 @@
   // data-pg-tag-source 标记来豁免：阵营槽位是自己的过滤源，它自己的选项永远不能被
   // 自己过滤掉，否则选了兽人之后其他阵营的选项会全部消失，改都改不回来。
   function activeTag() {
-    var found = { tag: '', slot: null };
+    var found = { tag: '', slot: null, label: '' };
     visibleSlots().forEach(function (slot) {
       if (found.tag) return;
       pickedOf(slot).forEach(function (input) {
         if (found.tag) return;
         var tag = input.getAttribute('data-pg-tag') || '';
-        if (tag) found = { tag: tag, slot: slot };
+        if (!tag) return;
+        var option = input.closest('[data-pg-option]');
+        found = {
+          tag: tag,
+          slot: slot,
+          label: option ? option.textContent.trim() : '',
+        };
       });
     });
     return found;
@@ -119,6 +125,13 @@
         hint.textContent = shown > 0
           ? ''
           : '这个槽位的内容取决于上面选的「阵营」，先选一个阵营，这里就会列出对应的兵种。';
+      }
+      // 把当前阵营写在选项上面：兵种和组织同名时（战斗修女会 / 战斗修女），
+      // 有了这一行才看得出是上下级而不是重复。
+      var source = slot.querySelector('[data-pg-linked-source]');
+      if (source) {
+        source.hidden = !active.tag;
+        source.textContent = active.tag ? '当前阵营：' + active.label : '';
       }
     });
   }

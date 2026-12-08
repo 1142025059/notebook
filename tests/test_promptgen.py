@@ -170,6 +170,21 @@ class PromptGenTest(unittest.TestCase):
             for word in ("武器是", "手里是", "手里握着", "手里握着"):
                 self.assertNotIn(word, f["text"], f["label"])
 
+    def test_unit_label_differs_from_its_faction(self):
+        """兵种不能和所属阵营同名，否则页面上看起来像重复了一项。
+
+        战斗修女会是组织，战斗修女是它的基层兵种——层级是对的，但名字必须拉开，
+        所以阵营写全称「战斗修女会」。
+        """
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+        faction_of = {f["tag"]: f["label"] for f in wh["wh_faction"]["fragments"]}
+        self.assertEqual(faction_of["sororitas"], "战斗修女会")
+        for f in wh["wh_unit"]["fragments"]:
+            self.assertNotEqual(f["label"], faction_of[f["tag"]],
+                                f"兵种「{f['label']}」和它的阵营同名")
+
     def test_sync_wh40k_defaults_fills_old_library(self):
         """老库升级：只有通用槽位时，启动同步要把整套战锤模块灌进来。"""
         with db.db() as conn:

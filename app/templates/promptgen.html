@@ -69,6 +69,11 @@
         {% if slot.required %}<span class="pg-req">必选</span>{% endif %}
       </div>
       {% if slot.hint %}<p class="muted pg-hint">{{ slot.hint }}</p>{% endif %}
+      {# 兵种这类「跟着阵营变」的槽位，把当前阵营写在选项上面，
+         省得「战斗修女会」下面再出现一个「战斗修女」时看不出是上下级。 #}
+      {% if slot.key not in tag_source_keys and slot.fragments | selectattr('tag') | list %}
+      <p class="muted pg-linked-source" data-pg-linked-source hidden></p>
+      {% endif %}
 
       {% if slot.fragments %}
       <div class="pg-options">
