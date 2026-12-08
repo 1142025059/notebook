@@ -21,11 +21,19 @@
     <a class="cat-open" draggable="false" href="/knowledge/categories/{{ c.id }}">
       <div class="cat-name">{{ c.name }}</div>
       <div class="cat-bottom">
-        <div class="cat-count">{{ c.ktotal }} 份</div>
+        {% set total = c.ktotal or 0 %}
+        {% set failed = c.failed or 0 %}
+        <div class="cat-count"><b>{{ total }}</b>份</div>
         <div class="cat-flags">
           <span>可用 {{ c.ready or 0 }}</span>
-          <span>失败 {{ c.failed or 0 }}</span>
+          <span>失败 {{ failed }}</span>
         </div>
+        {% if total %}
+        <div class="cat-meter">
+          <i class="m-wrong" style="flex: {{ failed }}"></i>
+          <i class="m-mastered" style="flex: {{ total - failed }}"></i>
+        </div>
+        {% endif %}
       </div>
     </a>
 

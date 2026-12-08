@@ -1,20 +1,53 @@
+/* ============================================================
+   设计令牌
+   色板按「中性 / 主色 / 语义 / AI」四组拆开，每组都是「文字色 + 浅底色」成对，
+   保证任何状态标签都是「浅底 + 深字」，对比度不掉。原先只有 --primary-soft 等
+   零散变量，缺一档更浅的分隔色和阴影体系，页面因此只能靠 1px 灰边框堆层次。
+   ============================================================ */
 :root {
-  --bg: #f6f7f9;
+  /* 中性：背景比表面略深一点，卡片才浮得起来；边框分两档，重的用于输入框 */
+  --bg: #f4f5f7;
   --surface: #ffffff;
-  --text: #1f2329;
-  --muted: #6b7280;
-  --border: #e3e6eb;
-  --primary: #2f6fed;
-  --primary-soft: #e8effd;
-  --good: #0f6e56;
-  --good-soft: #e1f5ee;
-  --bad: #a32d2d;
-  --bad-soft: #fcebeb;
-  --mid: #854f0b;
-  --mid-soft: #faeeda;
-  --ai: #534ab7;
-  --ai-soft: #eeedfe;
+  --surface-sunken: #fafbfc;
+  --text: #16181d;
+  --text-2: #4a4f5a;
+  --muted: #7a808c;
+  --faint: #a2a8b4;
+  --border: #e6e8ec;
+  --border-strong: #d3d7de;
+
+  /* 主色：靛蓝，比原来的 #2f6fed 少一点荧光感，和暖色状态色放一起不打架 */
+  --primary: #3b5bdb;
+  --primary-hover: #2f4bc4;
+  --primary-soft: #eef1fd;
+  --primary-border: #c7d0f7;
+
+  /* 语义色：掌握 / 错题 / 待处理 */
+  --good: #0b6b52;
+  --good-soft: #e3f5ef;
+  --bad: #a52f2f;
+  --bad-soft: #fdecec;
+  --mid: #8a5208;
+  --mid-soft: #fbf0dc;
+
+  /* AI 相关动作统一走紫色，和「用户自己点的」蓝按钮区分开 */
+  --ai: #5346b8;
+  --ai-soft: #efedfd;
+  --ai-border: #cfcbf6;
+
+  --radius-sm: 6px;
   --radius: 10px;
+  --radius-lg: 14px;
+
+  /* 阴影只给「浮起来」的东西（弹层、下拉、hover 中的卡片），
+     静态卡片仍然靠边框——满屏阴影会让页面发脏 */
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, .05);
+  --shadow: 0 4px 12px rgba(16, 24, 40, .08), 0 1px 2px rgba(16, 24, 40, .04);
+  --shadow-lg: 0 16px 40px rgba(16, 24, 40, .16), 0 2px 6px rgba(16, 24, 40, .06);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+               "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace;
 }
 
 * { box-sizing: border-box; }
@@ -23,41 +56,124 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  font: 14px/1.6 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 a { color: var(--primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
+/* ============================================================
+   骨架：左侧导航 + 右侧内容
+   ============================================================ */
 .shell { display: flex; min-height: 100vh; }
 
 .sidebar {
-  flex: 0 0 208px;
-  width: 208px;
+  flex: 0 0 232px;
+  width: 232px;
   position: sticky;
   top: 0;
   align-self: flex-start;
   height: 100vh;
-  padding: 18px 12px;
+  padding: 18px 12px 14px;
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
+  overflow-y: auto;
 }
-.brand { display: block; padding: 0 10px; font-size: 17px; font-weight: 600; color: var(--text); }
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 10px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
 .brand:hover { text-decoration: none; }
-.sidenav { display: flex; flex-direction: column; gap: 2px; }
-.nav-link { padding: 7px 10px; border-radius: 8px; color: var(--muted); font-size: 14px; }
+/* 品牌标：一个小方块里嵌「N」，用主色实心，和导航项的描边图标区分开 */
+.brand-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff;
+  background: linear-gradient(145deg, #4c6ef5, #364fc7);
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(54, 79, 199, .35);
+}
+.brand-sub {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--faint);
+  letter-spacing: 0;
+}
+
+.sidenav { display: flex; flex-direction: column; gap: 14px; }
+/* 导航分组：标题很小很淡，把 11 个入口切成几组后，一眼能定位到要找的模块 */
+.nav-group { display: flex; flex-direction: column; gap: 1px; }
+.nav-group-title {
+  padding: 0 10px 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--faint);
+}
+.nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 14px;
+  transition: background .12s ease, color .12s ease;
+}
+.nav-link svg { flex: none; width: 16px; height: 16px; color: var(--faint); transition: color .12s ease; }
 .nav-link:hover { background: var(--bg); color: var(--text); text-decoration: none; }
-.nav-link.active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
+.nav-link:hover svg { color: var(--text-2); }
+/* 当前项：浅底 + 左侧指示条。指示条让「我在哪」在余光里也能看到，
+   只靠底色的话，浅蓝和灰背景在小屏上区分度不够 */
+.nav-link.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.nav-link.active svg { color: var(--primary); }
+.nav-link.active::before {
+  content: '';
+  position: absolute;
+  left: -12px;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  transform: translateY(-50%);
+  background: var(--primary);
+  border-radius: 0 3px 3px 0;
+}
 .nav-link.active:hover { background: var(--primary-soft); color: var(--primary); }
+.nav-link .nav-count {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--primary);
+  background: #fff;
+  border-radius: 999px;
+}
 
-.content { flex: 1; min-width: 0; max-width: 980px; padding: 28px 32px 60px; }
+.content { flex: 1; min-width: 0; max-width: 1040px; padding: 30px 36px 64px; }
 
-h1 { font-size: 22px; margin: 0 0 4px; }
-h2 { font-size: 16px; margin: 24px 0 12px; }
-h4 { font-size: 14px; margin: 16px 0 6px; }
+h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; margin: 0 0 4px; }
+h2 { font-size: 16px; font-weight: 650; margin: 24px 0 12px; }
+h4 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
+
 .muted { color: var(--muted); }
 .push-right { margin-left: auto; }
 .t-mastered { color: var(--good); }
@@ -65,7 +181,14 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 .t-mastered-border.on { border-color: var(--good); color: var(--good); }
 .t-wrong-border.on { border-color: var(--bad); color: var(--bad); }
 
-.page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; flex-wrap: wrap; }
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px 24px;
+  margin-bottom: 22px;
+  flex-wrap: wrap;
+}
 /* 标题区可伸缩、可换行；按钮区不参与压缩，也不在行内断开。
    之前两边都是默认的 flex: 0 1 auto，标题一长就按比例去挤按钮，按钮组
    （flex-wrap: wrap）于是被压成两行——布局被文案长度决定，这是不对的。
@@ -74,9 +197,12 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
    也不是把标题挤成一列字。 */
 .page-head > :first-child { flex: 1 1 320px; min-width: 320px; }
 .page-head p { margin: 0; font-size: 13px; }
+/* 标题下面那行说明：和标题拉开一点距离，字色比正文淡一档 */
+.page-head > :first-child > p { margin-top: 6px; color: var(--muted); }
+
 /* 标题右边一排小入口：宁可让按钮换行，也别把标题挤成竖排 */
-.head-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
-.head-main h1 { margin-bottom: 0; white-space: nowrap; }
+.head-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.head-main h1 { margin-bottom: 0; white-space: nowrap; margin-right: 4px; }
 .head-actions { display: flex; gap: 8px; flex-wrap: nowrap; justify-content: flex-end; flex: 0 0 auto; margin-left: auto; }
 /* 手机宽度下按钮实在放不下一排，才允许行内换行 */
 @media (max-width: 560px) {
@@ -84,13 +210,21 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
 }
 
 /* 题库首页「排序」下拉：贴着页头那排小按钮的尺寸，选中即跳转（服务端按新顺序渲染） */
-.sort-picker { display: inline-flex; align-items: center; gap: 6px; margin-left: 4px; }
+.sort-picker { display: inline-flex; align-items: center; gap: 6px; margin-left: 2px; }
 .sort-picker .muted { font-size: 12px; }
 .sort-picker select { padding: 4px 8px; font-size: 13px; }
 .sort-hint { margin: 10px 0 0; font-size: 12px; }
 
 /* 常驻/上下文相关的说明条：跟着内容排版走（解析失败、上下文截断这类不是「操作回执」） */
-.flash { padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--good-soft); color: var(--good); }
+.flash {
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  font-size: 13.5px;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  background: var(--good-soft);
+  color: var(--good);
+}
 .flash.err { background: var(--bad-soft); color: var(--bad); }
 
 /* 操作回执：右下角浮动的提示栏。fixed 不进文档流——点完按钮，正文内容和
@@ -114,51 +248,88 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
   font-size: 13px;
   line-height: 1.55;
   color: var(--good);
-  background: var(--good-soft);
+  background: var(--surface);
   border: 1px solid var(--border);
+  border-left: 3px solid var(--good);
   border-radius: var(--radius);
-  box-shadow: 0 10px 24px rgba(20, 28, 45, .14);
+  box-shadow: var(--shadow-lg);
   cursor: pointer;
   animation: toast-in .18s ease-out;
 }
-.toast-err { color: var(--bad); background: var(--bad-soft); }
+.toast-err { color: var(--bad); border-left-color: var(--bad); }
 .toast-out { opacity: 0; transform: translateY(4px); transition: opacity .16s ease, transform .16s ease; }
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
 
-.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 14px; }
+/* ============================================================
+   分类网格：题库 / 知识库 / 知识总结 / 图库首页共用
+   卡片不再是 1:1 的空方块——「名字 + 底部两行小字」撑不满一个正方形，
+   中间大片空白看着像没做完。改成按内容取高的紧凑卡片：名字、总数的
+   大数字、三态占比条各占一层，一眼能看出「这个分类有多少、掌握得怎样」。
+   ============================================================ */
+.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(212px, 1fr)); gap: 12px; }
 .cat-card {
   position: relative;
-  aspect-ratio: 1 / 1;
+  min-height: 116px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   color: var(--text);
   overflow: hidden;
+  transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease;
 }
-.cat-card:hover { border-color: var(--primary); box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06); }
+.cat-card:hover {
+  border-color: var(--primary-border);
+  box-shadow: var(--shadow);
+  transform: translateY(-1px);
+}
 .cat-card[data-id], .cat-card[data-id] .cat-open { cursor: grab; }
-.cat-card.dragging { opacity: 0.4; border-style: dashed; }
+.cat-card.dragging { opacity: 0.4; border-style: dashed; transform: none; box-shadow: none; }
 .cat-card.dragging .cat-actions { opacity: 0; }
 .cat-card.drop-target { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
-.cat-open { display: flex; flex-direction: column; justify-content: space-between; height: 100%; padding: 16px; color: var(--text); }
+.cat-open { display: flex; flex-direction: column; gap: 12px; height: 100%; padding: 14px 16px 15px; color: var(--text); }
 .cat-open:hover { text-decoration: none; }
-.cat-name { font-size: 16px; font-weight: 600; line-height: 1.4; word-break: break-word; padding-right: 44px; }
+.cat-name {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+  word-break: break-word;
+  /* 给右上角的重命名/删除图标留位，名字再长也不会压到图标下面 */
+  padding-right: 46px;
+}
+/* 卡片下半部分：总数（主）+ 三态小字（次）+ 占比条，整体贴底 */
+.cat-bottom { margin-top: auto; display: flex; flex-direction: column; gap: 6px; }
 .cat-count { font-size: 13px; color: var(--muted); }
-.cat-flags { display: flex; gap: 10px; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.cat-count b {
+  margin-right: 3px;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+.cat-flags { display: flex; gap: 10px; font-size: 12px; color: var(--muted); }
+.cat-flags span { display: inline-flex; align-items: center; gap: 4px; }
+/* 三态占比条：错题红 / 待解决灰 / 已掌握绿，顺序固定，和上方小字的顺序一致。
+   放在卡片最底部当收尾，窄窄一条不抢数字的戏 */
+.cat-meter { display: flex; gap: 2px; height: 4px; margin-top: 3px; border-radius: 999px; overflow: hidden; background: var(--border); }
+.cat-meter i { display: block; height: 100%; min-width: 0; }
+.cat-meter .m-wrong { background: #e08b8b; }
+.cat-meter .m-normal { background: var(--border-strong); }
+.cat-meter .m-mastered { background: #4fb99b; }
 
-.cat-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 2px; z-index: 2; opacity: 0; transition: opacity 0.15s; }
+.cat-actions { position: absolute; top: 9px; right: 9px; display: flex; gap: 2px; z-index: 2; opacity: 0; transition: opacity 0.15s; }
 .cat-card:hover .cat-actions, .cat-card:focus-within .cat-actions { opacity: 1; }
 .cat-card.editing .cat-actions { opacity: 0; pointer-events: none; }
 .cat-actions form { display: contents; }
 .icon-btn {
-  width: 24px; height: 24px; padding: 0;
+  width: 26px; height: 26px; padding: 0;
   display: grid; place-items: center;
   font: inherit; font-size: 13px; line-height: 1;
-  color: var(--muted); background: transparent;
-  border: none; border-radius: 6px; cursor: pointer;
+  color: var(--faint); background: var(--surface);
+  border: none; border-radius: 7px; cursor: pointer;
+  transition: background .12s ease, color .12s ease;
 }
 .icon-btn:hover { background: var(--bg); color: var(--text); }
 .icon-btn.danger:hover { color: var(--bad); background: var(--bad-soft); }
@@ -169,19 +340,29 @@ h4 { font-size: 14px; margin: 16px 0 6px; }
   padding: 14px; background: var(--surface);
 }
 .cat-panel-actions { display: flex; gap: 6px; }
-.cat-new { border-style: dashed; background: transparent; }
-.cat-new:hover { border-color: var(--primary); box-shadow: none; }
+/* 「新建分类」占位卡：虚线框、不填底，和真实卡片一眼分得开 */
+.cat-new { border-style: dashed; background: transparent; box-shadow: none; }
+.cat-new:hover { border-color: var(--primary-border); box-shadow: none; transform: none; }
 .cat-new-open {
   width: 100%; height: 100%;
+  min-height: 114px;
   display: flex; align-items: center; justify-content: center;
-  font: inherit; color: var(--muted);
+  font: inherit; font-size: 14px; color: var(--muted);
   background: transparent; border: none; border-radius: inherit; cursor: pointer;
 }
 .cat-new-open:hover { color: var(--primary); }
 
 [hidden] { display: none !important; }
-.empty-state { padding: 32px; text-align: center; background: var(--surface); border: 1px dashed var(--border); border-radius: var(--radius); }
+.empty-state {
+  padding: 40px 32px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+}
 .empty-state p { margin: 0; }
+
 
 input[type="text"], input[type="search"], input[type="url"], input[type="email"],
 input[type="number"], input[type="tel"], input[type="password"], select, textarea {
@@ -194,59 +375,80 @@ input[type="number"], input[type="tel"], input[type="password"], select, textare
   border-radius: 8px;
   outline: none;
 }
-input:focus, select:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary-soft); }
-textarea { resize: vertical; font-family: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace; font-size: 13px; line-height: 1.6; }
+input:focus, select:focus, textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+textarea { resize: vertical; font-family: var(--font-mono); font-size: 13px; line-height: 1.6; }
 select { width: auto; }
 
 .btn {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 14px;
   font: inherit;
-  color: var(--text);
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-2);
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 8px;
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
   white-space: nowrap;
+  transition: background .12s ease, border-color .12s ease, color .12s ease, box-shadow .12s ease;
 }
-.btn:hover { border-color: var(--primary); color: var(--primary); text-decoration: none; }
-.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-.btn.primary:hover { opacity: 0.9; color: #fff; }
-.btn.ghost { border-color: transparent; color: var(--muted); }
+.btn:hover { border-color: var(--primary-border); color: var(--primary); background: var(--primary-soft); text-decoration: none; }
+.btn:active { transform: translateY(0.5px); }
+/* 主操作：整页只有一个，用实心主色；其余一律描边，主次一眼分明 */
+.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 1px 2px rgba(59, 91, 219, .3); }
+.btn.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+.btn.ghost { border-color: transparent; background: transparent; box-shadow: none; color: var(--muted); }
+.btn.ghost:hover { background: var(--bg); color: var(--text); }
 .btn.danger { color: var(--bad); }
-.btn.danger:hover { border-color: var(--bad); color: var(--bad); }
-.btn.ai { background: var(--ai-soft); border-color: #cecbf6; color: var(--ai); }
-.btn.ai:hover { border-color: var(--ai); color: var(--ai); }
+.btn.danger:hover { border-color: #eab5b5; background: var(--bad-soft); color: var(--bad); }
+.btn.ai { background: var(--ai-soft); border-color: var(--ai-border); color: var(--ai); }
+.btn.ai:hover { border-color: var(--ai); background: #e5e2fb; color: var(--ai); }
 /* 主 AI 动作（如「AI 填入」）：实心，和次要 AI 动作（描边）在同一行里分得清主次 */
 .btn.ai.solid { background: var(--ai); border-color: var(--ai); color: #fff; }
-.btn.ai.solid:hover { background: var(--ai); border-color: var(--ai); color: #fff; opacity: .9; }
+.btn.ai.solid:hover { background: #453aa6; border-color: #453aa6; color: #fff; }
 /* 按次 / 按轮开关（如「思考模式」）：小圆点指示开没开，形状和同排按钮一致 */
 .btn.toggle::before {
   content: '';
   display: inline-block;
   width: 7px;
   height: 7px;
-  margin-right: 7px;
-  vertical-align: 1px;
+  margin-right: 2px;
   border: 1.5px solid currentColor;
   border-radius: 50%;
 }
 .btn.toggle { color: var(--muted); }
 .btn.toggle:hover { color: var(--text); }
-.btn.toggle.on { background: var(--ai-soft); border-color: #cecbf6; color: var(--ai); }
+.btn.toggle.on { background: var(--ai-soft); border-color: var(--ai-border); color: var(--ai); }
 .btn.toggle.on::before { background: currentColor; }
 .btn.small { padding: 4px 10px; font-size: 13px; }
 .btn.small.on { border-width: 2px; padding: 3px 9px; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:focus-visible, .icon-btn:focus-visible, .nav-link:focus-visible, a:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 
 label { display: block; font-size: 13px; color: var(--muted); }
 label input, label select, label textarea { margin-top: 5px; color: var(--text); }
+
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .stack.narrow { max-width: 620px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .form-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 /* 左侧没有说明文字时，按钮组靠右，和别处的操作区对齐 */
 .form-actions.end { justify-content: flex-end; }
+/* 窄屏：说明文字和按钮组各占一整行。挤在一行时说明文字会被按钮压成
+   四五行窄条，读起来比按钮还费劲 */
+@media (max-width: 900px) {
+  .form-actions { flex-wrap: wrap; }
+  .form-actions > .muted { flex: 1 1 100%; }
+  .form-actions > .btn-group { flex: 1 1 100%; flex-wrap: wrap; }
+}
 .btn-group { display: flex; align-items: center; gap: 10px; }
 /* 一组按钮里夹着表单（如「思考模式 + AI 填入」共用一个 form）：form 也要排成一行，
    否则两个按钮之间只剩一个空格，和旁边的 10px 间距不一致 */
@@ -386,50 +588,106 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .batch-row .row-del:disabled { opacity: 0.3; cursor: not-allowed; border-color: var(--border); color: var(--muted); }
 .batch-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 18px; }
 
-.filters { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 12px; flex-wrap: wrap; }
-.tabs { display: flex; gap: 4px; background: #ebedf0; padding: 3px; border-radius: 10px; }
-.tab { padding: 4px 12px; border-radius: 8px; color: var(--muted); font-size: 13px; }
-.tab b { font-weight: 500; margin-left: 3px; }
+.filters { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
+/* 分段筛选器：凹槽底 + 选中项浮起。数量跟着标签走，扫一眼就知道各状态有多少题 */
+.tabs { display: flex; gap: 2px; background: #e9ebef; padding: 3px; border-radius: 10px; }
+.tab {
+  padding: 5px 12px;
+  border-radius: 7px;
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease;
+}
+.tab b { font-weight: 600; margin-left: 4px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tab:hover { text-decoration: none; color: var(--text); }
-.tab.active { background: var(--surface); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
+.tab.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+.tab.active b { color: var(--primary); }
 .search { display: flex; gap: 8px; align-items: center; }
-.search input[type="search"] { width: 220px; }
+.search input[type="search"] { width: 240px; }
 /* 筛选行右侧：排序下拉 + 搜索框并排，窄屏时整体换行 */
 .filter-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .filter-tools .sort-label { font-size: 13px; white-space: nowrap; }
 .filter-tools select { font-size: 13px; padding: 6px 8px; }
 
-.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; line-height: 20px; background: #eef0f3; color: var(--muted); }
+/* 状态徽标：统一「浅底 + 深字 + 药丸形」。待解决用中性灰（数量最多，不该抢眼） */
+.badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  background: #eceef2;
+  color: var(--text-2);
+  white-space: nowrap;
+}
 .badge-mastered { background: var(--good-soft); color: var(--good); }
 .badge-wrong { background: var(--bad-soft); color: var(--bad); }
 
-.score { font-weight: 600; padding: 0 8px; border-radius: 6px; font-size: 13px; line-height: 22px; }
+.score {
+  display: inline-block;
+  font-weight: 650;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 22px;
+  font-variant-numeric: tabular-nums;
+}
 .score small { font-weight: 400; color: var(--muted); margin-left: 2px; }
 .score-good { background: var(--good-soft); color: var(--good); }
 .score-mid { background: var(--mid-soft); color: var(--mid); }
 .score-bad { background: var(--bad-soft); color: var(--bad); }
 
-.qlist { list-style: none; margin: 0; padding: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
-.qitem { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+/* 题目列表：整块白底，条目之间用细线分。标题是主角（深色、15px），
+   元信息退到第二行并整体变淡——之前标题和元信息同色同重，扫读时分不出主次 */
+.qlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.qitem {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: background .12s ease;
+}
 .qitem:last-child { border-bottom: none; }
-.qitem-title { color: var(--text); font-size: 15px; }
-.qitem-meta { display: flex; align-items: center; gap: 12px; font-size: 13px; flex-wrap: wrap; }
+.qitem:hover { background: var(--surface-sunken); }
+.qitem-title { color: var(--text); font-size: 15px; font-weight: 500; line-height: 1.55; }
+.qitem-title:hover { color: var(--primary); }
+/* 元信息：分类 / 来源 / 标签 / 时间。整体小一号、淡一档，靠间距而不是竖线分组 */
+.qitem-meta { display: flex; align-items: center; gap: 6px 14px; font-size: 12.5px; color: var(--muted); flex-wrap: wrap; }
 .qitem-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
 .qitem-actions form { display: contents; }
-.qitem-actions .btn.small { padding: 3px 9px; font-size: 12px; color: var(--muted); }
+.qitem-actions .btn.small { padding: 3px 9px; font-size: 12px; color: var(--muted); box-shadow: none; }
 .qitem-actions .btn.small.on { padding: 3px 9px; border-width: 1px; background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
 .qitem-actions .btn.small.t-mastered-border.on { background: var(--good-soft); border-color: var(--good); color: var(--good); }
 .qitem-actions .btn.small.t-wrong-border.on { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 .qitem-actions .btn.small.danger { color: var(--bad); }
-.qlist .empty { padding: 28px 16px; text-align: center; color: var(--muted); }
+.qlist .empty { padding: 40px 16px; text-align: center; color: var(--muted); }
 .qlist .empty p { margin: 0; }
 .set-hint { margin: 12px 0 0; font-size: 13px; }
 .set-del { display: flex; align-items: center; gap: 10px; }
 .set-del label { display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .set-del label input { margin-top: 0; }
 
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; margin-bottom: 14px; }
-.breadcrumb { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  margin-bottom: 14px;
+}
+.breadcrumb { font-size: 13px; color: var(--muted); margin-bottom: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.breadcrumb span:not(:last-child) { color: var(--faint); }
+
 /* 详情页顶部：面包屑和「返回」同一行，返回按进入来源回到对应的上一级 */
 .crumb-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .crumb-row .breadcrumb { margin-bottom: 0; }
@@ -1516,12 +1774,33 @@ details.aicap { padding: 0; }
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
-  .sidenav { flex-direction: row; }
-  .content { padding: 16px 12px 40px; }
-  .cat-grid { grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
+  /* 窄屏导航：品牌独占一行，入口在下面横向铺开。分组标题和图标收掉
+     （分组在窄屏没有意义）；入口之间靠 flex-wrap 换行，不出现横向滚动 */
+  .sidebar { flex-wrap: wrap; gap: 8px 12px; }
+  .brand { flex: 0 0 auto; }
+  .sidenav { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .nav-group { flex-direction: row; flex-wrap: wrap; gap: 4px; min-width: 0; }
+  .nav-group-title { display: none; }
+  .nav-link { padding: 6px 9px; font-size: 13px; white-space: nowrap; }
+  .nav-link svg { display: none; }
+  .nav-link.active::before { display: none; }
+  .content { padding: 16px 12px 40px; max-width: 100%; }
+  /* 页头在窄屏整块堆叠：标题一行、说明一行、按钮一行，避免把标题挤成竖排。
+     head-main 内部允许换行——排序下拉这类控件在窄屏必须能落到第二行，
+     否则整行内容会超出视口、把页面撑出横向滚动 */
+  .page-head > :first-child { flex: 1 1 100%; min-width: 0; }
+  .head-main { flex-wrap: wrap; }
+  .head-main h1 { white-space: normal; }
+  .head-actions { flex: 0 0 100%; flex-wrap: wrap; justify-content: flex-start; margin-left: 0; }
+  .sort-picker { flex: 0 0 100%; margin-left: 0; }
+  .cat-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .cat-card { min-width: 0; }
+  .cat-flags { flex-wrap: wrap; gap: 2px 10px; }
   .grid-2 { grid-template-columns: 1fr; }
-  .search input[type="search"] { width: 140px; }
-  .filters { align-items: flex-start; }
+  .search input[type="search"] { width: 100%; min-width: 0; }
+  .search { flex: 1 1 100%; }
+  .filter-tools { flex: 1 1 100%; }
+  .filters { align-items: stretch; }
 }
 
 @media (hover: none) {
