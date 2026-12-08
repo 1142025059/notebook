@@ -50,39 +50,25 @@ class NotebookClient:
     def categories(self) -> dict:
         return self._request("GET", "/api/v1/categories")
 
-    def stage_questions(self, category: str, items: list[dict], label: str = "") -> dict:
+    def stage_questions(self, category: str, items: list[dict], label: str = "",
+                        agent: str = "", model: str = "") -> dict:
         return self._request("POST", "/api/v1/imports/questions", json={
             "category": category,
             "items": items,
             "label": label,
             "source": "mcp",
+            "agent": agent,
+            "model": model,
         })
 
-    def stage_summaries(self, category: str, items: list[dict], label: str = "") -> dict:
+    def stage_summaries(self, category: str, items: list[dict], label: str = "",
+                        agent: str = "", model: str = "") -> dict:
         return self._request("POST", "/api/v1/imports/summaries", json={
             "category": category,
             "items": items,
             "label": label,
             "source": "mcp",
+            "agent": agent,
+            "model": model,
         })
 
-    def import_status(self, import_id: int) -> dict:
-        return self._request("GET", f"/api/v1/imports/{int(import_id)}")
-
-    def search_questions(self, query: str = "", category: str = "",
-                         limit: int = 20) -> dict:
-        return self._request("GET", "/api/v1/questions", params={
-            "q": query, "category": category, "limit": limit,
-        })
-
-    def get_question(self, question_id: int) -> dict:
-        return self._request("GET", f"/api/v1/questions/{int(question_id)}")
-
-    def search_summaries(self, query: str = "", category: str = "",
-                         limit: int = 20) -> dict:
-        return self._request("GET", "/api/v1/summaries", params={
-            "q": query, "category": category, "limit": limit,
-        })
-
-    def get_summary(self, summary_id: int) -> dict:
-        return self._request("GET", f"/api/v1/summaries/{int(summary_id)}")

@@ -1633,6 +1633,20 @@ details.aicap { padding: 0; }
 .summary-article { padding: 18px 20px; }
 .summary-article .md { font-size: 15px; }
 .summary-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+
+/* MCP 提交来源：agent / model 两个代码标签，空值统一显示「未记录」 */
+.prov { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted); }
+.prov-k { color: var(--muted); }
+.prov code {
+  font: 12px "Cascadia Code", Consolas, monospace;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--text);
+}
+.prov-sep { color: var(--border); }
+.prov-empty { color: var(--muted); }
 /* 详情页的 AI 问答：正文读完接着问。窗口给足纵向空间，否则一屏只露出
    一两段，翻回答很费劲；高度跟随视口，矮屏也不至于压到输入区 */
 .summary-qa { padding: 16px 18px 12px; scroll-margin-top: 16px; }

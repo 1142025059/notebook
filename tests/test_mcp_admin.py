@@ -105,6 +105,8 @@ class MCPAdminPageTest(unittest.TestCase):
             "items": [{"title": "题目一", "answer": "回答一"}] if kind == "questions"
             else [{"title": "总结一", "content": "正文"}],
             "label": "MCP 批次",
+            "agent": "codex",
+            "model": "gpt-6.2-sol",
         })
         self.assertEqual(r.status_code, 200)
         return r.json()["import"]["id"]
@@ -120,6 +122,8 @@ class MCPAdminPageTest(unittest.TestCase):
         self.assertEqual(batches[0]["total"], 1)
         self.assertEqual(batches[0]["pending"], 1)
         self.assertEqual(batches[0]["source"], "mcp")
+        self.assertEqual(batches[0]["agent"], "codex")
+        self.assertEqual(batches[0]["model"], "gpt-6.2-sol")
         self.assertEqual(stats["batches"], 1)
         self.assertEqual(stats["pending"], 1)
         self.assertEqual(stats["items"], 1)
@@ -133,6 +137,9 @@ class MCPAdminPageTest(unittest.TestCase):
         self.assertIn("服务端状态", body)
         self.assertIn("MCP 提交记录", body)
         self.assertIn("MCP 批次", body)
+        # 最近记录带提交方 agent / model
+        self.assertIn("codex", body)
+        self.assertIn("gpt-6.2-sol", body)
         # 服务在线走 HTTP 握手，离线退回进程内读取，两条路都要能列出工具
         self.assertIn("list_categories", body)
         self.assertIn("stage_questions", body)

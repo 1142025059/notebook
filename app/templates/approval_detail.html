@@ -51,6 +51,7 @@
     <span class="muted">默认分类：{{ batch.category_name }}</span>
     {% if batch.label %}<span class="muted">清单 / 批次：{{ batch.label }}</span>{% endif %}
     <span class="muted">来源：{{ batch.source or 'mcp' }}</span>
+    {{ ui.provenance(batch.agent, batch.model, '提交') }}
     <span class="muted">创建 {{ batch.created_at[:16] }}</span>
     <span class="muted">更新 {{ batch.updated_at[:16] }}</span>
   </div>

@@ -20,12 +20,18 @@ class MCPClientTest(unittest.TestCase):
             })
 
         client = NotebookClient(base_url="http://test", transport=httpx.MockTransport(handler))
-        result = client.stage_questions("Redis", [{"title": "题目", "answer": ""}], "批次")
+        result = client.stage_questions(
+            "Redis", [{"title": "题目", "answer": ""}], "批次",
+            agent="codex", model="gpt-6.2-sol",
+        )
         self.assertTrue(result["ok"])
         self.assertEqual(seen["path"], "/api/v1/imports/questions")
         self.assertEqual(seen["body"]["category"], "Redis")
         self.assertEqual(seen["body"]["label"], "批次")
         self.assertEqual(seen["body"]["source"], "mcp")
+        # 提交方信息随请求一起上报，前端据此显示来源
+        self.assertEqual(seen["body"]["agent"], "codex")
+        self.assertEqual(seen["body"]["model"], "gpt-6.2-sol")
 
     def test_error_mapping(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -44,14 +50,6 @@ class MCPClientTest(unittest.TestCase):
         with self.assertRaises(NotebookAPIError) as ctx:
             client.categories()
         self.assertIn("后端 API 不可用", str(ctx.exception))
-
-    def test_get_summary(self):
-        def handler(request: httpx.Request) -> httpx.Response:
-            self.assertEqual(request.url.path, "/api/v1/summaries/3")
-            return httpx.Response(200, json={"ok": True, "summary": {"id": 3, "title": "T"}})
-
-        client = NotebookClient(base_url="http://test", transport=httpx.MockTransport(handler))
-        self.assertEqual(client.get_summary(3)["summary"]["title"], "T")
 
 
 if __name__ == "__main__":

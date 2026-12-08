@@ -26,7 +26,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 - 端点：`http://127.0.0.1:8765/mcp`
 - 工具（当前只有这 3 个）：`list_categories`（只读）、`stage_questions`、`stage_summaries`
 - **MCP 只能 stage 待审批批次，不能直接入库**；真正入库必须由用户在网页审批。
-- 侧栏「**MCP**」页是服务端总览（`app/mcp_admin.py`，只读）：每次打开页面用 mcp SDK 的 `Client` 对端点做一次真实握手，展示在线状态 / 协议版本 / 握手耗时、3 个工具的描述与参数 schema（含读写标注）、常见客户端的接入配置（可一键复制），以及 MCP 提交进来的审批批次统计与最近记录。端点不可达时退回**进程内**连接同一个 `MCPServer` 实例，工具清单照常展示、状态标成「离线」——服务没起来时也能看到自己暴露了什么。后续要做 MCP 客户端（连外部 MCP 服务）时，连接层从这里长出来。
+- **提交来源**：`stage_*` 支持可选的 `agent` / `model` 参数。`agent` 留空时服务端自动取 MCP 握手里的 `clientInfo`（客户端名 + 版本），`model` 留空时回退到启动 MCP 进程的环境变量 `NOTEBOOK_MCP_MODEL`；都拿不到就记「未记录」。模型名不在 MCP 协议里，客户端不主动传是拿不到的，所以工具描述里要求 Agent 调用时带上当前模型名。
+- 侧栏「**MCP**」页是服务端总览（`app/mcp_admin.py`，只读）：每次打开页面用 mcp SDK 的 `Client` 对端点做一次真实握手，展示在线状态 / 协议版本 / 握手耗时、3 个工具的描述与参数 schema（含读写标注）、常见客户端的接入配置（可一键复制），以及 MCP 提交进来的审批批次统计与最近记录（带提交方 agent / model）。端点不可达时退回**进程内**连接同一个 `MCPServer` 实例，工具清单照常展示、状态标成「离线」——服务没起来时也能看到自己暴露了什么。后续要做 MCP 客户端（连外部 MCP 服务）时，连接层从这里长出来。
 - ZCode 的 workspace 配置已写在 `.zcode/config.json`：
 
 ```json
@@ -45,7 +46,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 
 其他 agent 如果支持 HTTP MCP，填同一个 URL；如果只支持 stdio，需要另加 stdio 入口。当前配置只绑 `127.0.0.1`，没有 token，仅适合本机使用。
 
-使用流程：Agent 调 `stage_questions` / `stage_summaries` → 返回 `approval_url` → 用户打开首页「审批列表」或该链接 → 逐条修改 / 删除 / 入库，或整批入库 / 驳回。
+使用流程：Agent 调 `stage_questions` / `stage_summaries`（带上 `model`，例如 `gpt-6.2-sol`）→ 返回 `approval_url` → 用户打开首页「审批列表」或该链接 → 逐条修改 / 删除 / 入库，或整批入库 / 驳回。
 
 ## 界面结构
 
@@ -59,8 +60,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 - **图库**：按场景、角色、物品三大类归档图片；每个大类内部可按名称创建分类，分类页展示缩略图网格，支持多图上传、原图查看和删除。点击缩略图/原图进入全屏预览，可滚轮缩放、拖动查看、双击放大。图片原图和缩略图落盘在 `data/files/gallery/<id>/`，SQLite 只存元数据和相对路径；现有 `.db` 导出不包含图片文件。
 - **知识总结**：与题库共用分类，条目是「标题 + Markdown 正文」，适合 Agent 或人工沉淀技术/实践文章。分类网格 → 分类列表 → 详情，支持新建、编辑、删除和标题/正文搜索；与「知识库」的 PDF/网页/文件夹来源相互独立。详情页正文下方是**AI 问答**：以这一篇的全文为上下文，追问原理、要例子、让它检查理解，回答流式输出、多轮追问带全部历史；每篇总结一条独立会话（`qa_sessions.summary_id`），不进「知识问答」列表，也不往题库塞草稿。顶部「问 AI」直接跳到问答框。
 - **垃圾箱**：题目和知识总结删除后先进这里，可以恢复；在垃圾箱里再删一次才是彻底删除。默认容量 50 项（页面上可改，范围 1–500），列表显示类型、标题、原分类和删除时间。恢复题目时回答、评审、版本、辩论和浏览记录一起还原（原 id 还空着就复用，简历 / 知识问答里指向它的草稿会自动接回来）；恢复知识总结时它的「AI 问答」会话也一起回来；原分类已被删掉则落到「未分类」。**垃圾箱满了以后，删除不再进垃圾箱**：删除前的确认弹窗会明确写「垃圾箱已满（n/50），继续删除会直接彻底删除」，服务端也按同样口径执行，回执里会说明是进了垃圾箱还是被直接删除。清空清单时勾选「连同删除题目」也走同一条路径，逐道进垃圾箱，超出的直接彻底删除。
-- **审批列表**：题库首页「随机抽题」左边、知识总结首页「新建总结」左边都有入口，集中展示 Agent 通过 MCP 提交的题目/知识总结批次。每条支持保存修改、删除、入库，也可以整批入库或驳回；审批通过后才写入正式题库/总结库。
-- **MCP**（侧栏）：本机 MCP 服务端的只读总览——实时握手探测在线状态 / 协议版本 / 耗时，对外工具的描述、参数 schema 与读写标注，常见客户端接入配置一键复制，以及 MCP 提交批次的统计与最近记录（点进任一批次就是审批详情）。不改 MCP 服务行为，也不写库。
+- **审批列表**：题库首页「随机抽题」左边、知识总结首页「新建总结」左边都有入口，集中展示 Agent 通过 MCP 提交的题目/知识总结批次。每条支持保存修改、删除、入库，也可以整批入库或驳回；审批通过后才写入正式题库/总结库。每条记录显示提交方 `agent` 与 `model`（如 `codex · gpt-6.2-sol`），审批入库后知识总结详情页也会保留这组来源信息。
+- **MCP**（侧栏）：本机 MCP 服务端的只读总览——实时握手探测在线状态 / 协议版本 / 耗时，对外工具的描述、参数 schema 与读写标注，常见客户端接入配置一键复制，以及 MCP 提交批次的统计与最近记录（点进任一批次就是审批详情，记录里带提交方 agent / model）。不改 MCP 服务行为，也不写库。
 
 新建题目是批量录入：一行一道题，选分类、填题干，可增删行（至少保留一行），底部「批量创建全部题目」一次提交；题干为空会拦住整批创建。从分类页进入时分类已固定，表单里不再显示分类选择。新建的题目状态一律是「正常」。
 
@@ -93,8 +94,8 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 | `app_settings` | 通用键值设置：相似题索引的自动入库开关、最近维护记录、垃圾箱容量 | `key`（主键）、`value` |
 | `trash_items` | 垃圾箱：删除的题目 / 知识总结的整份快照，可恢复；满了以后删除直接彻底删除，不再进这里 | `kind`(question/summary)、`target_id`（删除前主键）、`title`、`category`、`payload`（JSON 快照）、`deleted_at` |
 | `knowledge_sources` | 知识库来源：PDF / 网页 / 文件夹 | `source_type`、`uri` / `file_path`、`content`（解析文本）、`meta`、`status`(ready/failed) |
-| `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source` |
-| `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`fingerprint`、`status`(pending/completed/rejected) |
+| `knowledge_summaries` | 知识总结文章（标题 + Markdown 正文） | `module_id`、`title`、`content`、`source`、`agent` / `model`（MCP 入库来源） |
+| `import_batches` | MCP/外部提交的待审批批次 | `kind`(question/summary)、`default_category_id`、`label`、`agent` / `model`（提交方）、`fingerprint`、`status`(pending/completed/rejected) |
 | `import_items` | 待审批条目，逐条修改/入库/删除 | `batch_id`、`category_id`、`title`、`content`、`status`(pending/approved/skipped)、`target_id` |
 | `gallery_categories` | 图库内部分类 | `group_key`(scene/character/item)、`name`（同组唯一） |
 | `gallery_images` | 图库图片元数据 | `category_id`、`file_path`、`thumb_path`、`original_name`、`mime`、`size`、`width`、`height` |
@@ -108,7 +109,7 @@ API 以隐藏后台进程运行，日志在 `data\uvicorn.log` / `data\uvicorn.e
 - AI 评审是单次调用：先写标准回答（和一条速记用的核心思路），再对照用户回答给出 0-5 分和评价，四个字段一次返回；评分由模型给出，人工可改，改分时不再保留「AI 当时的思考过程」，避免结论和依据对不上。
 - 题目列表只展示分类、创建时间、更新时间，以及行尾的状态 / 编辑 / 删除操作。没有描述、标签这类附加信息。
 - 空分类才能删除；删除题目会把题目连同回答、评审、版本、辩论和浏览记录整份快照进垃圾箱（可恢复），在垃圾箱里再删才是彻底删除。删除分类时还会检查知识总结和待审批条目，避免留下孤儿数据。
-- MCP 只能创建待审批批次；审批入库后才写入正式表。同一内容重复 stage 会复用现有 pending 批次（`fingerprint`），审批动作按条目状态幂等，不会重复入库。
+- MCP 只能创建待审批批次；审批入库后才写入正式表。同一内容重复 stage 会复用现有 pending 批次（`fingerprint`），审批动作按条目状态幂等，不会重复入库。提交方 `agent` / `model` 随批次记录，知识总结审批入库时一起抄进 `knowledge_summaries`，之后在详情页也能追溯是哪只 Agent、哪个模型提交的。
 - 知识总结与题库共用 `modules` 分类；分类重命名/删除在题库首页统一管理。
 - 图库图片原图/缩略图落盘，SQLite 存路径和尺寸；删除图片会同步删除文件，删除分类前必须先清空图片。现有 `.db` 导出不包含图库文件。
 

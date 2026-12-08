@@ -26,7 +26,7 @@
       </span>
       <a class="muted" href="/approvals/{{ b.id }}">{{ b.category_name }}</a>
       <span class="muted">待审批 {{ b.pending }} / 共 {{ b.total }} 条</span>
-      <span class="muted">来源 {{ b.source or 'mcp' }}</span>
+      {{ ui.provenance(b.agent, b.model) }}
       <span class="muted">创建 {{ b.created_at[:16] }}</span>
     </div>
   </li>
@@ -59,6 +59,7 @@
       </span>
       <span class="muted">{{ b.category_name }}</span>
       <span class="muted">入库 {{ b.approved }} / 跳过 {{ b.skipped }} / 共 {{ b.total }} 条</span>
+      {{ ui.provenance(b.agent, b.model) }}
       <span class="muted">{{ b.updated_at[:16] }}</span>
       <div class="qitem-actions">
         <form method="post" action="/approvals/{{ b.id }}/delete"

@@ -15,6 +15,16 @@ MAX_ITEMS = 100
 MAX_LABEL = 80
 MAX_TITLE = 2000
 MAX_CONTENT = 100000
+# 提交方信息只是展示用的短标签，不做严格校验：MCP 握手里的客户端名/版本可能很长，
+# 超长直接截断比让整批上传失败更合适。
+MAX_PROVENANCE = 80
+
+
+def _provenance(value) -> str:
+    """归一化 agent/model：去首尾空白、压成一行、截断到固定长度。"""
+    text = " ".join(str(value or "").split())
+    return text[:MAX_PROVENANCE]
+
 
 
 class BatchError(ValueError):
@@ -186,7 +196,7 @@ def count_pending_batches(conn) -> int:
 
 
 def _stage(conn, kind: str, category, items: list, label: str = "",
-           source: str = "mcp") -> dict:
+           source: str = "mcp", agent: str = "", model: str = "") -> dict:
     label = (label or "").strip()
     if len(label) > MAX_LABEL:
         raise BatchError(f"批次标题不能超过 {MAX_LABEL} 个字符")
@@ -207,9 +217,11 @@ def _stage(conn, kind: str, category, items: list, label: str = "",
     ts = now()
     cur = conn.execute(
         "INSERT INTO import_batches "
-        "(kind, default_category_id, label, source, fingerprint, status, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-        (kind, category_row["id"], label, (source or "mcp").strip(), fingerprint, ts, ts),
+        "(kind, default_category_id, label, source, agent, model, fingerprint, status, "
+        "created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+        (kind, category_row["id"], label, (source or "mcp").strip(),
+         _provenance(agent), _provenance(model), fingerprint, ts, ts),
     )
     batch_id = cur.lastrowid
     for row in rows:
@@ -226,19 +238,20 @@ def _stage(conn, kind: str, category, items: list, label: str = "",
 
 
 def stage_questions(conn, category, items: list, label: str = "",
-                    source: str = "mcp") -> dict:
-    return _stage(conn, "question", category, items, label, source)
+                    source: str = "mcp", agent: str = "", model: str = "") -> dict:
+    return _stage(conn, "question", category, items, label, source, agent, model)
 
 
 def stage_summaries(conn, category, items: list, label: str = "",
-                    source: str = "mcp") -> dict:
-    return _stage(conn, "summary", category, items, label, source)
+                    source: str = "mcp", agent: str = "", model: str = "") -> dict:
+    return _stage(conn, "summary", category, items, label, source, agent, model)
 
 
 def _load_item(conn, item_id: int):
     return conn.execute(
         """
-        SELECT i.*, b.kind, b.status AS batch_status, b.label, b.source
+        SELECT i.*, b.kind, b.status AS batch_status, b.label, b.source,
+               b.agent, b.model
         FROM import_items i JOIN import_batches b ON b.id = i.batch_id
         WHERE i.id = ?
         """,
@@ -357,9 +370,10 @@ def approve_item(conn, item_id: int, category_id: int = 0,
     else:
         scur = conn.execute(
             "INSERT INTO knowledge_summaries "
-            "(module_id, title, content, source, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (category_id, title, content, item["source"] or "mcp", ts, ts),
+            "(module_id, title, content, source, agent, model, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (category_id, title, content, item["source"] or "mcp",
+             item["agent"] or "", item["model"] or "", ts, ts),
         )
         target_id = scur.lastrowid
 

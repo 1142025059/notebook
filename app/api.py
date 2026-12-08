@@ -29,6 +29,8 @@ class StageQuestionsIn(BaseModel):
     items: list[QuestionItemIn] = Field(..., description="待审批题目")
     label: str = Field("", description="清单标题，可选")
     source: str = Field("mcp", description="来源标记")
+    agent: str = Field("", description="提交方 Agent 名称，可选")
+    model: str = Field("", description="提交方使用的模型名，可选")
 
 
 class StageSummariesIn(BaseModel):
@@ -36,6 +38,8 @@ class StageSummariesIn(BaseModel):
     items: list[SummaryItemIn] = Field(..., description="待审批知识总结")
     label: str = Field("", description="批次标签，可选")
     source: str = Field("mcp", description="来源标记")
+    agent: str = Field("", description="提交方 Agent 名称，可选")
+    model: str = Field("", description="提交方使用的模型名，可选")
 
 
 def _row(row) -> dict:
@@ -81,6 +85,7 @@ def create_question_import(body: StageQuestionsIn, request: Request):
                 conn, body.category,
                 [{"title": i.title, "answer": i.answer} for i in body.items],
                 label=body.label, source=body.source,
+                agent=body.agent, model=body.model,
             )
     except BatchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -97,6 +102,7 @@ def create_summary_import(body: StageSummariesIn, request: Request):
                 conn, body.category,
                 [{"title": i.title, "content": i.content} for i in body.items],
                 label=body.label, source=body.source,
+                agent=body.agent, model=body.model,
             )
     except BatchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

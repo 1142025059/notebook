@@ -20,7 +20,12 @@
       <a class="muted" href="/summaries/categories/{{ summary.module_id }}">{{ summary.category_name }}</a>
       <span class="muted">创建 {{ summary.created_at[:16] }}</span>
       <span class="muted">更新 {{ summary.updated_at[:16] }}</span>
-      {% if summary.source %}<span class="badge {{ 'badge-summary' if summary.source == 'mcp' else '' }}">{{ 'MCP 入库' if summary.source == 'mcp' else '手动录入' }}</span>{% endif %}
+      {% if summary.source == 'mcp' %}
+      <span class="badge badge-summary">MCP 入库</span>
+      {{ ui.provenance(summary.agent, summary.model, '提交') }}
+      {% elif summary.source %}
+      <span class="badge">手动录入</span>
+      {% endif %}
     </div>
   </div>
   <div class="head-actions">

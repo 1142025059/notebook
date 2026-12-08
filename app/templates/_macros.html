@@ -29,3 +29,18 @@ data-confirm="{% if trash and trash.full %}垃圾箱已满（{{ trash.count }}/{
 {%- set cls = 'good' if value >= 4 else ('mid' if value >= 3 else 'bad') -%}
 <span class="score score-{{ cls }}">{{ value }}<small>/5</small></span>
 {%- endmacro %}
+
+{# 提交来源：agent + model 两个标签，任一为空都按「未记录」显示。
+   MCP 客户端主动上报 model，agent 缺省由服务端从握手 clientInfo 补齐。 #}
+{% macro provenance(agent, model, label='来源') -%}
+<span class="prov">
+  <span class="prov-k">{{ label }}</span>
+  {% if agent or model %}
+    {% if agent %}<code>{{ agent }}</code>{% endif %}
+    {% if agent and model %}<span class="prov-sep">·</span>{% endif %}
+    {% if model %}<code>{{ model }}</code>{% endif %}
+  {% else %}
+    <span class="prov-empty">未记录</span>
+  {% endif %}
+</span>
+{%- endmacro %}

@@ -176,7 +176,8 @@ def recent_batches(conn, limit: int = BATCH_LIMIT) -> list[dict]:
     """外部（MCP）提交的审批批次，按提交时间倒序。"""
     rows = conn.execute(
         """
-        SELECT b.id, b.kind, b.label, b.source, b.status, b.created_at, b.updated_at,
+        SELECT b.id, b.kind, b.label, b.source, b.agent, b.model, b.status,
+               b.created_at, b.updated_at,
                m.name AS category_name,
                COUNT(i.id) AS total,
                COALESCE(SUM(CASE WHEN i.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,

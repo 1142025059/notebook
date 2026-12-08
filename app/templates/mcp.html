@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}MCP · Notebook{% endblock %}
 {% block content %}
@@ -94,6 +95,11 @@
     <h2>客户端接入</h2>
     <span class="muted">当前只监听 127.0.0.1、没有鉴权，仅适合本机使用</span>
   </header>
+  <p class="muted">
+    调用 <code>stage_*</code> 时建议带上 <code>model</code>（当前模型名，如 gpt-6.2-sol）；
+    <code>agent</code> 留空会自动记录 MCP 握手里的客户端名称。两者都拿不到时，审批页显示「未记录」。
+    固定用一个模型的客户端，可以在启动 MCP 服务的环境里设置 <code>NOTEBOOK_MCP_MODEL</code> 兜底。
+  </p>
   {% for s in snippets %}
   <div class="mcp-snippet">
     <div class="mcp-snippet-head">
@@ -136,7 +142,7 @@
         </span>
         <span class="muted">{{ b.category_name }}</span>
         <span class="muted">待审批 {{ b.pending }} / 入库 {{ b.approved }} / 跳过 {{ b.skipped }} / 共 {{ b.total }} 条</span>
-        <span class="muted">来源 {{ b.source or 'mcp' }}</span>
+        {{ ui.provenance(b.agent, b.model) }}
         <span class="muted">{{ b.created_at[:16] }}</span>
       </div>
     </li>

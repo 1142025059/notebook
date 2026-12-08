@@ -156,6 +156,31 @@ class ImportApprovalTest(unittest.TestCase):
             self.assertEqual(row["content"], "正文内容")
             self.assertEqual(row["source"], "mcp")
 
+    def test_provenance_recorded_and_copied_to_summary(self):
+        """提交方 agent/model 落在批次上，审批入库时抄进知识总结，之后可追溯。"""
+        with db.db() as conn:
+            batch = stage_summaries(
+                conn, "Redis", [{"title": "来源总结", "content": "正文"}],
+                agent="  codex\n 0.5.0 ", model="gpt-6.2-sol",
+            )
+            self.assertEqual(batch["agent"], "codex 0.5.0")
+            self.assertEqual(batch["model"], "gpt-6.2-sol")
+
+            item_id = get_batch_detail(conn, batch["id"])["items"][0]["id"]
+            result = approve_item(conn, item_id)
+            row = conn.execute(
+                "SELECT * FROM knowledge_summaries WHERE id = ?", (result["target_id"],)
+            ).fetchone()
+            self.assertEqual(row["agent"], "codex 0.5.0")
+            self.assertEqual(row["model"], "gpt-6.2-sol")
+
+    def test_provenance_is_truncated(self):
+        with db.db() as conn:
+            batch = stage_questions(conn, "Redis", [{"title": "长来源"}],
+                                    agent="a" * 200, model="m" * 200)
+            self.assertEqual(len(batch["agent"]), 80)
+            self.assertEqual(len(batch["model"]), 80)
+
     def test_validation_and_state_errors(self):
         with db.db() as conn:
             with self.assertRaises(BatchError):

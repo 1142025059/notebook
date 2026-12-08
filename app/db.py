@@ -41,12 +41,15 @@ CREATE INDEX IF NOT EXISTS idx_questions_module ON questions(module_id, status);
 
 -- 知识总结：Agent / 人工沉淀的技术或实践文章，复用 modules 分类；
 -- content 是 Markdown 正文，与「知识库」里的 PDF/网页/文件夹来源相互独立。
+-- agent/model 是 MCP 入库时带过来的提交方信息，审批通过时从批次抄下来，方便日后追溯。
 CREATE TABLE IF NOT EXISTS knowledge_summaries (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     module_id   INTEGER NOT NULL REFERENCES modules(id),
     title       TEXT NOT NULL,
     content     TEXT NOT NULL,
     source      TEXT NOT NULL DEFAULT '',
+    agent       TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
@@ -80,12 +83,16 @@ CREATE INDEX IF NOT EXISTS idx_gallery_images_category ON gallery_images(categor
 -- 导入审批批次：MCP 只能提交待审批内容，由用户在网页逐条修改 / 入库 / 删除。
 -- kind: question(题目) / summary(知识总结)；fingerprint 用来拦截同一内容的重复待审批批次。
 -- default_category_id 是提交时的默认分类，条目可以逐条改到其他分类。
+-- agent/model 记录是哪个客户端、哪个模型提交的（MCP 客户端上报 + 握手 clientInfo 兜底），
+-- 审批页和 MCP 总览按它显示来源；老库由 _migrate_import_provenance 补列。
 CREATE TABLE IF NOT EXISTS import_batches (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     kind                TEXT NOT NULL CHECK (kind IN ('question', 'summary')),
     default_category_id INTEGER NOT NULL REFERENCES modules(id),
     label               TEXT NOT NULL DEFAULT '',
     source              TEXT NOT NULL DEFAULT '',
+    agent               TEXT NOT NULL DEFAULT '',
+    model               TEXT NOT NULL DEFAULT '',
     fingerprint         TEXT NOT NULL DEFAULT '',
     status              TEXT NOT NULL DEFAULT 'pending'
                         CHECK (status IN ('pending', 'completed', 'rejected')),
@@ -608,6 +615,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_prompt_slot_medium(conn)
     _migrate_prompt_slot_module(conn)
     _migrate_prompt_fragment_tag(conn)
+    _migrate_import_provenance(conn)
+
+
+def _migrate_import_provenance(conn: sqlite3.Connection) -> None:
+    """MCP 提交来源：给审批批次和知识总结补 agent/model 列。
+
+    老库没有这两列，补上后默认空串；页面把空串显示成「未记录」，不影响已有数据。
+    新库由 SCHEMA 直接带上这两列，这里只处理老库。
+    """
+    for table in ("import_batches", "knowledge_summaries"):
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not cols:
+            continue
+        for name in ("agent", "model"):
+            if name not in cols:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} TEXT NOT NULL DEFAULT ''"
+                )
 
 
 def _migrate_prompt_slot_mode(conn: sqlite3.Connection) -> None:

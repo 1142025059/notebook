@@ -154,9 +154,35 @@ class APIV1Test(unittest.TestCase):
         r = self.client.post("/api/v1/imports/summaries", json={
             "category": "Redis",
             "items": [{"title": "总结一", "content": "正文"}],
+            "agent": "codex", "model": "gpt-6.2-sol",
         })
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["import"]["counts"]["pending"], 1)
+        data = r.json()["import"]
+        self.assertEqual(data["counts"]["pending"], 1)
+        self.assertEqual(data["agent"], "codex")
+        self.assertEqual(data["model"], "gpt-6.2-sol")
+
+        # 审批页要显示提交方；入库后知识总结详情页继续保留来源
+        r = self.client.get(f"/approvals/{data['id']}")
+        self.assertIn("codex", r.text)
+        self.assertIn("gpt-6.2-sol", r.text)
+
+        with db.db() as conn:
+            item_id = conn.execute(
+                "SELECT id FROM import_items WHERE batch_id = ?", (data["id"],)
+            ).fetchone()["id"]
+        self.client.post(f"/approvals/items/{item_id}/action", data={
+            "action": "approve", "category_id": self.category_id,
+            "title": "总结一", "content": "正文",
+        }, follow_redirects=False)
+        with db.db() as conn:
+            summary_id = conn.execute(
+                "SELECT id FROM knowledge_summaries WHERE title = '总结一'"
+            ).fetchone()["id"]
+        r = self.client.get(f"/summaries/{summary_id}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("codex", r.text)
+        self.assertIn("gpt-6.2-sol", r.text)
 
     def test_approval_inbox_on_both_homes(self):
         for path in ("/", "/summaries"):
