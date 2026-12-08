@@ -29,7 +29,7 @@
       <h2>{{ slot.label }}</h2>
       <code class="pg-key">{{ slot.key }}</code>
       <span class="pg-mode">{{ '多选' if slot.multi else '单选' }}</span>
-      <span class="pg-slot-scope">{{ '动态图' if slot.medium == 'video' else mode_labels[slot.mode] }}</span>
+      <span class="pg-slot-scope">{% if slot.module %}{{ module_labels.get(slot.module, slot.module) }}{% elif slot.medium == 'video' %}动态图{% else %}{{ mode_labels[slot.mode] }}{% endif %}</span>
       {% if slot.required %}<span class="pg-req">必选</span>{% endif %}
     </div>
     <div class="pg-m-actions">

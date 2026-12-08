@@ -25,7 +25,7 @@ class PromptGenTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
-    def test_seed_defaults_covers_three_modes(self):
+    def test_seed_defaults_covers_four_modes(self):
         with db.db() as conn:
             result = pg.seed_defaults(conn)
             self.assertGreater(result["slots"], 0)
@@ -34,6 +34,7 @@ class PromptGenTest(unittest.TestCase):
             i2i = {s["key"] for s in pg.list_slots(conn, "i2i")}
             t2i = {s["key"] for s in pg.list_slots(conn, "t2i")}
             i2v = {s["key"] for s in pg.list_slots(conn, "i2v")}
+            wh = {s["key"] for s in pg.list_slots(conn, "wh40k")}
 
         # 图生图没有角色信息，文生图有；动态图只保留一段基础提示词。
         self.assertIn("reference", i2i)
@@ -41,8 +42,12 @@ class PromptGenTest(unittest.TestCase):
         self.assertIn("character", t2i)
         self.assertNotIn("reference", t2i)
         self.assertEqual(i2v, {"v_base"})
-        self.assertFalse(i2v & i2i)
-        self.assertFalse(i2v & t2i)
+        # 战锤 40K 是独立模块：一套完整的槽位，且跟通用三组互不相交。
+        self.assertIn("wh_edition", wh)
+        self.assertIn("wh_faction", wh)
+        self.assertIn("wh_negative", wh)
+        self.assertFalse(wh & i2i)
+        self.assertFalse(wh & i2v)
 
     def test_build_prompt_keeps_slot_order_and_mode_filter(self):
         with db.db() as conn:
@@ -69,18 +74,25 @@ class PromptGenTest(unittest.TestCase):
         self.assertIn("GIF 基础提示词", missing)
 
     def test_scope_roundtrip(self):
-        self.assertEqual(pg.parse_scope("video"), ("video", "both"))
-        self.assertEqual(pg.parse_scope("image:i2i"), ("image", "i2i"))
-        self.assertEqual(pg.parse_scope(""), ("image", "both"))
-        self.assertEqual(pg.parse_scope("image:t2i"), ("image", "t2i"))
+        self.assertEqual(pg.parse_scope("video"), ("video", "both", ""))
+        self.assertEqual(pg.parse_scope("image:i2i"), ("image", "i2i", ""))
+        self.assertEqual(pg.parse_scope(""), ("image", "both", ""))
+        self.assertEqual(pg.parse_scope("image:t2i"), ("image", "t2i", ""))
+        self.assertEqual(pg.parse_scope("wh40k"), ("image", "both", "wh40k"))
         with self.assertRaises(pg.PromptGenError):
             pg.parse_scope("video:i2i")
         with self.assertRaises(pg.PromptGenError):
             pg.parse_scope("image:xxx")
+        with self.assertRaises(pg.PromptGenError):
+            pg.parse_scope("wh30k")
 
         self.assertEqual(pg.slot_scope({"medium": "video", "mode": "both"}), "video")
         self.assertEqual(pg.slot_scope({"medium": "image", "mode": "i2i"}), "image:i2i")
         self.assertEqual(pg.slot_scope({"medium": "image", "mode": "both"}), "image:both")
+        # 模块优先：战锤槽位不管 mode 是什么，下拉里都回到「战锤 40K」。
+        self.assertEqual(
+            pg.slot_scope({"medium": "image", "mode": "both", "module": "wh40k"}),
+            "wh40k")
 
     def test_create_and_update_slot_with_medium(self):
         with db.db() as conn:
@@ -88,11 +100,55 @@ class PromptGenTest(unittest.TestCase):
             row = pg.get_slot(conn, sid)
             self.assertEqual(row["medium"], "video")
             self.assertEqual(row["mode"], "both")
+            self.assertEqual(row["module"], "")
 
             pg.update_slot(conn, sid, "改名", medium="image", mode="t2i")
             row = pg.get_slot(conn, sid)
             self.assertEqual(row["medium"], "image")
             self.assertEqual(row["mode"], "t2i")
+
+            pg.update_slot(conn, sid, "改名", medium="image", module="wh40k")
+            row = pg.get_slot(conn, sid)
+            self.assertEqual(row["module"], "wh40k")
+            # 挂到模块上之后就不再出现在静态图两个页签里
+            self.assertNotIn("v_test", {s["key"] for s in pg.list_slots(conn, "i2i")})
+            self.assertIn("v_test", {s["key"] for s in pg.list_slots(conn, "wh40k")})
+
+    def test_build_prompt_keeps_module_separate(self):
+        """战锤模块只拼自己的槽位，混进来的通用片段必须被丢掉。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+            edition = wh["wh_edition"]["fragments"][1]["id"]   # 二版 grimdark
+            faction = wh["wh_faction"]["fragments"][0]["id"]   # 极限战士
+            generic = pg.list_slots(conn, "t2i")[0]["fragments"][0]["id"]
+            text, missing = pg.build_prompt(conn, [generic, faction, edition], "wh40k")
+
+        self.assertEqual(missing, [])
+        # 顺序按槽位走：版本在阵营之前
+        self.assertTrue(text.index("1993 年第二版") < text.index("极限战士"))
+        self.assertNotIn("角色：", text)
+
+    def test_sync_wh40k_defaults_fills_old_library(self):
+        """老库升级：只有通用槽位时，启动同步要把整套战锤模块灌进来。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            conn.execute("DELETE FROM prompt_fragments WHERE slot_id IN "
+                         "(SELECT id FROM prompt_slots WHERE module = 'wh40k')")
+            conn.execute("DELETE FROM prompt_slots WHERE module = 'wh40k'")
+            conn.execute("DELETE FROM app_settings WHERE key = ?",
+                         (pg.WH40K_VERSION_KEY,))
+            self.assertEqual(pg.list_slots(conn, "wh40k"), [])
+
+            added = pg.sync_wh40k_defaults(conn)
+            self.assertEqual(added, len(pg.WH40K_SLOTS))
+            keys = [s["key"] for s in pg.list_slots(conn, "wh40k")]
+            self.assertEqual(keys[0], "wh_ref")
+            self.assertIn("wh_edition", keys)
+
+            # 第二次调用不应该重复替换
+            self.assertEqual(pg.sync_wh40k_defaults(conn), 0)
+            self.assertEqual(len(pg.list_slots(conn, "wh40k")), len(pg.WH40K_SLOTS))
 
     def test_sync_video_defaults_upgrades_once(self):
         with db.db() as conn:
@@ -147,7 +203,7 @@ class PromptGenRoutesTest(unittest.TestCase):
         self.patch.stop()
         self.tmp.cleanup()
 
-    def test_page_has_three_modes_and_video_slots(self):
+    def test_page_has_four_modes_and_video_slots(self):
         resp = self.client.get("/promptgen")
         self.assertEqual(resp.status_code, 200)
         html = resp.text
@@ -162,13 +218,30 @@ class PromptGenRoutesTest(unittest.TestCase):
         # 动态图页签算进去，这是之前的漏槽 bug。
         self.assertRegex(html, r'data-pg-mode="i2v"\s+data-pg-medium="video"')
         pairs = re.findall(
-            r'data-pg-medium="(image|video)"\s+data-pg-mode="[^"]*"\s+data-pg-label="([^"]*)"',
+            r'data-pg-medium="(image|video)"\s+data-pg-module="([^"]*)"\s+'
+            r'data-pg-mode="[^"]*"\s+data-pg-label="([^"]*)"',
             html,
         )
-        medium_of = {label: medium for medium, label in pairs}
-        self.assertEqual(medium_of["构图与机位"], "image")
-        self.assertEqual(medium_of["场景"], "image")
-        self.assertEqual(medium_of["GIF 基础提示词"], "video")
+        scope_of = {label: (medium, module) for medium, module, label in pairs}
+        self.assertEqual(scope_of["构图与机位"], ("image", ""))
+        self.assertEqual(scope_of["场景"], ("image", ""))
+        self.assertEqual(scope_of["GIF 基础提示词"], ("video", ""))
+        self.assertEqual(scope_of["版本与画风"], ("image", "wh40k"))
+        self.assertEqual(scope_of["阵营"], ("image", "wh40k"))
+
+    def test_page_has_warhammer_tab(self):
+        resp = self.client.get("/promptgen")
+        html = resp.text
+        self.assertIn('data-pg-mode="wh40k"', html)
+        self.assertIn('data-pg-module="wh40k"', html)
+        self.assertIn("战锤 40K", html)
+        # 模块页签要带上自己的模块标识，否则前端过滤不到槽位
+        self.assertRegex(
+            html, r'data-pg-mode="wh40k"\s+data-pg-medium="image"\s+'
+                  r'data-pg-module="wh40k"')
+        # 战锤的版本槽位内容要真的渲染出来
+        self.assertIn("Rogue Trader", html)
+        self.assertIn("Blanchitsu", html)
 
     def test_build_endpoint_uses_video_slots(self):
         with db.db() as conn:
@@ -210,6 +283,39 @@ class PromptGenRoutesTest(unittest.TestCase):
             ).fetchone()
         self.assertEqual(row["medium"], "image")
         self.assertEqual(row["mode"], "i2i")
+
+    def test_create_slot_in_warhammer_scope(self):
+        resp = self.client.post(
+            "/promptgen/slots",
+            data={"key": "wh_extra", "label": "补充装甲纹章", "hint": "",
+                  "scope": "wh40k"},
+            follow_redirects=False,
+        )
+        self.assertEqual(resp.status_code, 303)
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM prompt_slots WHERE key = 'wh_extra'"
+            ).fetchone()
+            keys = {s["key"] for s in pg.list_slots(conn, "wh40k")}
+            static_keys = {s["key"] for s in pg.list_slots(conn, "i2i")}
+        self.assertEqual(row["module"], "wh40k")
+        self.assertEqual(row["medium"], "image")
+        self.assertIn("wh_extra", keys)
+        self.assertNotIn("wh_extra", static_keys)
+
+    def test_build_endpoint_with_warhammer_mode(self):
+        with db.db() as conn:
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+            picks = [wh["wh_edition"]["fragments"][3]["id"],
+                     wh["wh_faction"]["fragments"][16]["id"]]
+        resp = self.client.post("/promptgen/build",
+                                data={"picks": str(picks), "mode": "wh40k"})
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()
+        self.assertIn("官方数字绘画风格", payload["text"])
+        self.assertIn("泰伦虫族", payload["text"])
+        # 通用槽位的内容不能混进来
+        self.assertNotIn("角色：一位奇幻世界的女王", payload["text"])
 
     def test_manage_page_shows_scope_select(self):
         resp = self.client.get("/promptgen/manage")

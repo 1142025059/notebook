@@ -150,10 +150,11 @@ SCORE_LABELS = {
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    # 老库升级：把示例动态图槽位同步到当前版本（GIF 版）。版本号记在 app_settings，
-    # 只有版本落后时才替换，不会每次启动都覆盖。
+    # 老库升级：把示例动态图槽位同步到当前版本（GIF 版），再补上战锤 40K 模块。
+    # 版本号记在 app_settings，只有版本落后时才替换，不会每次启动都覆盖。
     with db() as conn:
         promptgen_service.sync_video_defaults(conn)
+        promptgen_service.sync_wh40k_defaults(conn)
     yield
 
 
@@ -4582,9 +4583,10 @@ def gallery_image_delete(image_id: int):
 def promptgen_page(request: Request):
     """生成器主页面：左边勾选槽位片段，右边实时拼出完整提示词。
 
-    槽位按生成方式分两组：图生图（有参考图，只写要改什么）和文生图
-    （没有参考图，要多写一段角色信息）。页面一次给出全部槽位，
-    具体显示哪一组由前端切换，前端拼装时也只拼当前这一组。
+    槽位按生成方式分三组：图生图（有参考图，只写要改什么）、文生图
+    （没有参考图，要多写一段角色信息）、动态图 GIF；另外还有一套独立的
+    战锤 40K 模块。页面一次给出全部槽位，具体显示哪一组由前端切换，
+    前端拼装时也只拼当前这一组。
     """
     with db() as conn:
         slots = promptgen_service.list_slots(conn)
@@ -4592,7 +4594,10 @@ def promptgen_page(request: Request):
     return page(request, "promptgen.html", slots=slots, recipes=recipes,
                 gen_modes=promptgen_service.GEN_MODES,
                 gen_mode_labels=promptgen_service.GEN_MODE_LABELS,
+                gen_mode_media=promptgen_service.GEN_MODE_MEDIA,
+                gen_mode_modules=promptgen_service.GEN_MODE_MODULE,
                 mode_labels=promptgen_service.MODE_LABELS,
+                module_labels=promptgen_service.MODULE_LABELS,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -4604,6 +4609,7 @@ def promptgen_manage(request: Request):
         slots = promptgen_service.list_slots(conn)
     return page(request, "promptgen_manage.html", slots=slots,
                 mode_labels=promptgen_service.MODE_LABELS,
+                module_labels=promptgen_service.MODULE_LABELS,
                 scope_options=promptgen_service.SCOPE_OPTIONS,
                 slot_scope=promptgen_service.slot_scope,
                 note=request.query_params.get("note", ""),
@@ -4660,11 +4666,11 @@ def promptgen_slot_create(key: str = Form(...), label: str = Form(...),
                           hint: str = Form(""), multi: str = Form(""),
                           required: str = Form(""), scope: str = Form("image:both")):
     try:
-        medium, mode = promptgen_service.parse_scope(scope)
+        medium, mode, module = promptgen_service.parse_scope(scope)
         with db() as conn:
             promptgen_service.create_slot(conn, key, label, hint,
                                           multi=bool(multi), required=bool(required),
-                                          mode=mode, medium=medium)
+                                          mode=mode, medium=medium, module=module)
     except promptgen_service.PromptGenError as exc:
         return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
     return redirect("/promptgen/manage?" + urlencode({"note": "槽位已创建"}))
@@ -4675,11 +4681,11 @@ def promptgen_slot_update(slot_id: int, label: str = Form(...), hint: str = Form
                           multi: str = Form(""), required: str = Form(""),
                           scope: str = Form("image:both")):
     try:
-        medium, mode = promptgen_service.parse_scope(scope)
+        medium, mode, module = promptgen_service.parse_scope(scope)
         with db() as conn:
             promptgen_service.update_slot(conn, slot_id, label, hint,
                                           multi=bool(multi), required=bool(required),
-                                          mode=mode, medium=medium)
+                                          mode=mode, medium=medium, module=module)
     except promptgen_service.PromptGenError as exc:
         return redirect("/promptgen/manage?" + urlencode({"error": str(exc)}))
     return redirect("/promptgen/manage?" + urlencode({"note": "槽位已更新"}))

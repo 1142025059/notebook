@@ -6,12 +6,15 @@
 //   * 每个片段的 text 原样拼进去，片段之间用换行连接。
 // 页面是服务端渲染的，槽位顺序已经正确，所以这里只需要按 DOM 顺序遍历。
 //
-// 生成方式分三种：i2i 图生图 / t2i 文生图 / i2v 动态图 GIF。槽位有两层归属：
-//   * data-pg-medium：image 静态图 / video 动态图，先按媒介隔离；
+// 生成方式分四种：i2i 图生图 / t2i 文生图 / i2v 动态图 GIF / wh40k 战锤 40K 模块。
+// 槽位有三层归属：
+//   * data-pg-module：'' 通用 / 'wh40k' 战锤专用，模块先隔一次——战锤模块自成一套，
+//     不跟通用槽位混拼；
+//   * data-pg-medium：image 静态图 / video 动态图，再按媒介隔离；
 //   * data-pg-mode：静态图内部再分 i2i / t2i / both。
 // 只按 mode 过滤是不够的：静态图里 mode='both' 的槽位（构图、场景、风格…）
 // 会在动态图页签里一起显示出来，而那套描述对 GIF 根本不适用。
-// 所以必须先比 medium，再比 mode。
+// 所以顺序是：先比 module，再比 medium，最后才比 mode。
 (function () {
   'use strict';
 
@@ -39,6 +42,9 @@
   var currentMedium = modeTabs.length
     ? (modeTabs[0].getAttribute('data-pg-medium') || 'image')
     : 'image';
+  var currentModule = modeTabs.length
+    ? (modeTabs[0].getAttribute('data-pg-module') || '')
+    : '';
 
   // 记住上次复制的文本，复制失败时退回到选中 + execCommand。
   var lastText = '';
@@ -47,11 +53,16 @@
     return slot.getAttribute('data-pg-medium') || 'image';
   }
 
+  function slotModule(slot) {
+    return slot.getAttribute('data-pg-module') || '';
+  }
+
   // 当前方式下用得上的槽位。allSlots 保持页面顺序，切方式时不重排。
-  // 先按媒介隔离，再按静态图内部的 mode 过滤。
+  // 先按模块隔离，再按媒介隔离，最后按静态图内部的 mode 过滤。
   function visibleSlots() {
     if (!currentMode) return allSlots;
     return allSlots.filter(function (slot) {
+      if (slotModule(slot) !== currentModule) return false;
       if (slotMedium(slot) !== currentMedium) return false;
       var m = slot.getAttribute('data-pg-mode') || 'both';
       return m === 'both' || m === currentMode;
@@ -129,9 +140,10 @@
     }
   }
 
-  function applyMode(mode, medium) {
+  function applyMode(mode, medium, module) {
     currentMode = mode;
     currentMedium = medium || 'image';
+    currentModule = module || '';
     modeTabs.forEach(function (tab) {
       var on = tab.getAttribute('data-pg-mode') === mode;
       tab.classList.toggle('on', on);
@@ -151,7 +163,8 @@
   modeTabs.forEach(function (tab) {
     tab.addEventListener('click', function () {
       applyMode(tab.getAttribute('data-pg-mode'),
-                tab.getAttribute('data-pg-medium'));
+                tab.getAttribute('data-pg-medium'),
+                tab.getAttribute('data-pg-module'));
     });
   });
 
@@ -251,5 +264,5 @@
     });
   });
 
-  applyMode(currentMode, currentMedium);
+  applyMode(currentMode, currentMedium, currentModule);
 })();

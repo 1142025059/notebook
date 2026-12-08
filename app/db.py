@@ -473,6 +473,8 @@ CREATE INDEX IF NOT EXISTS idx_trash_deleted ON trash_items(deleted_at DESC, id 
 -- slot.medium 决定它属于静态图还是动态图：'image' 静态图，'video' 动态图（参考图生成 GIF）。
 -- 动态图槽位统一存 mode='both'，靠 medium 和静态图隔开——动态图的构图、场景、画风
 -- 都由第一帧参考图决定，不能复用静态图那套描述。
+-- slot.module 决定它属于哪个主题模块：'' 通用，'wh40k' 战锤 40K 专用。
+-- 模块槽位自成一套，只在自己的页签里出现，不跟通用槽位混拼。
 CREATE TABLE IF NOT EXISTS prompt_slots (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     key        TEXT NOT NULL UNIQUE,
@@ -482,6 +484,7 @@ CREATE TABLE IF NOT EXISTS prompt_slots (
     required   INTEGER NOT NULL DEFAULT 0,
     mode       TEXT NOT NULL DEFAULT 'both' CHECK (mode IN ('both', 'i2i', 't2i')),
     medium     TEXT NOT NULL DEFAULT 'image' CHECK (medium IN ('image', 'video')),
+    module     TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
@@ -599,6 +602,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_seed_review_debate_config(conn)
     _migrate_prompt_slot_mode(conn)
     _migrate_prompt_slot_medium(conn)
+    _migrate_prompt_slot_module(conn)
 
 
 def _migrate_prompt_slot_mode(conn: sqlite3.Connection) -> None:
@@ -625,6 +629,20 @@ def _migrate_prompt_slot_medium(conn: sqlite3.Connection) -> None:
         return
     conn.execute(
         "ALTER TABLE prompt_slots ADD COLUMN medium TEXT NOT NULL DEFAULT 'image'"
+    )
+
+
+def _migrate_prompt_slot_module(conn: sqlite3.Connection) -> None:
+    """提示词生成器加「主题模块」：老库里 prompt_slots 没有 module 列时补上。
+
+    老数据一律算 ''（通用模块），这样升级后原来的槽位仍然留在通用页签里，
+    不会被误认成战锤 40K 的专用槽位。新库由 SCHEMA 直接带上这一列。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(prompt_slots)")}
+    if not cols or "module" in cols:
+        return
+    conn.execute(
+        "ALTER TABLE prompt_slots ADD COLUMN module TEXT NOT NULL DEFAULT ''"
     )
 
 

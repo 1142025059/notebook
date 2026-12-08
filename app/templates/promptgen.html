@@ -8,7 +8,7 @@
     <div class="head-main">
       <h1>提示词生成器</h1>
     </div>
-    <p class="muted">勾选各槽位的片段，右侧实时拼出完整提示词。槽位顺序就是提示词语序。静态图和动态图各有一套槽位，用上方的页签切换。</p>
+    <p class="muted">勾选各槽位的片段，右侧实时拼出完整提示词。槽位顺序就是提示词语序。静态图、动态图和战锤 40K 模块各有一套槽位，用上方的页签切换。</p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/promptgen/manage">管理模块库</a>
@@ -34,7 +34,8 @@
       {% for m in gen_modes %}
       <button class="pg-mode-tab{% if loop.first %} on{% endif %}" type="button"
               role="tab" data-pg-mode="{{ m }}"
-              data-pg-medium="{{ 'video' if m == 'i2v' else 'image' }}"
+              data-pg-medium="{{ gen_mode_media[m] }}"
+              data-pg-module="{{ gen_mode_modules[m] }}"
               aria-selected="{{ 'true' if loop.first else 'false' }}">
         {{ gen_mode_labels[m] }}
       </button>
@@ -51,12 +52,15 @@
     <section class="card pg-slot" data-pg-slot="{{ slot.id }}"
              data-pg-multi="{{ slot.multi }}" data-pg-required="{{ slot.required }}"
              data-pg-medium="{{ slot.medium }}"
+             data-pg-module="{{ slot.module }}"
              data-pg-mode="{{ 'i2v' if slot.medium == 'video' else slot.mode }}"
              data-pg-label="{{ slot.label }}">
       <div class="pg-slot-head">
         <h2>{{ slot.label }}</h2>
         <span class="pg-mode">{{ '多选' if slot.multi else '单选' }}</span>
-        {% if slot.medium == 'video' %}
+        {% if slot.module %}
+        <span class="pg-slot-scope">{{ module_labels.get(slot.module, slot.module) }}</span>
+        {% elif slot.medium == 'video' %}
         <span class="pg-slot-scope">动态图</span>
         {% elif slot.mode != 'both' %}
         <span class="pg-slot-scope">{{ mode_labels[slot.mode] }}</span>
@@ -141,7 +145,8 @@
 window.PG_MODE_HINTS = {
   i2i: '图生图：手里已经有参考图。提示词重点写「要改什么」，角色的脸和服装靠参考图锁定，不用再描述角色长什么样。',
   t2i: '文生图：没有参考图。提示词必须自己把角色长什么样说清楚，所以比图生图多一个「角色信息」槽位。',
-  i2v: '动态图 GIF：这里只给一段基础提示词——参考图钉成第一帧、锁住画风颜色、约束人体稳定、指定 GIF 格式都写好了。具体怎么动留了一行【动作描述】占位，复制后把那一行换成你自己的动作，比如「眨眼 + 发丝被微风吹动」或「缓慢转身，背景随之变化」。'
+  i2v: '动态图 GIF：这里只给一段基础提示词——参考图钉成第一帧、锁住画风颜色、约束人体稳定、指定 GIF 格式都写好了。具体怎么动留了一行【动作描述】占位，复制后把那一行换成你自己的动作，比如「眨眼 + 发丝被微风吹动」或「缓慢转身，背景随之变化」。',
+  wh40k: '战锤 40K：这套槽位单独成模块，不跟通用槽位混拼。先定「版本与画风」和「阵营」——这两项决定配色、纹章和材质，只写「战锤风」模型会给一坨通用暗黑科幻；再挑单位、武器、场景、构图、光，最后勾「禁止项」压住日系萌化和糖果色。'
 };
 </script>
 <script src="/static/promptgen.js?v={{ static_v('promptgen.js') }}" defer></script>
