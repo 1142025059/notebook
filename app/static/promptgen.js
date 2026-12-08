@@ -75,7 +75,55 @@
     return multi ? all : all.slice(0, 1);
   }
 
-  function build() {
+  // 联动归属：片段可以带 data-pg-tag，表示它只在某个归属被选中时才成立。
+  // 战锤模块用它把兵种绑到阵营上——选兽人就只出兽人兵种，不会出现「灵能者」。
+  // active 记着当前生效的 tag 和「提供这个 tag 的槽位」，但槽位本身靠模板上的
+  // data-pg-tag-source 标记来豁免：阵营槽位是自己的过滤源，它自己的选项永远不能被
+  // 自己过滤掉，否则选了兽人之后其他阵营的选项会全部消失，改都改不回来。
+  function activeTag() {
+    var found = { tag: '', slot: null };
+    visibleSlots().forEach(function (slot) {
+      if (found.tag) return;
+      pickedOf(slot).forEach(function (input) {
+        if (found.tag) return;
+        var tag = input.getAttribute('data-pg-tag') || '';
+        if (tag) found = { tag: tag, slot: slot };
+      });
+    });
+    return found;
+  }
+
+  function linkedOk(input, active) {
+    var slot = input.closest('[data-pg-slot]');
+    // 过滤源槽位（阵营）本身不受过滤，任何时候都要能改选。
+    if (slot && slot.getAttribute('data-pg-tag-source') === '1') return true;
+    var tag = input.getAttribute('data-pg-tag') || '';
+    // 没有归属的片段永远显示；有归属的必须跟当前选中的归属一致。
+    return !tag || tag === active.tag;
+  }
+
+  // 按联动结果显隐单个选项；一个槽位全被过滤掉时给一行说明，
+  // 否则用户看到的是空槽位，不知道要先选阵营。
+  function syncLinked(active) {
+    visibleSlots().forEach(function (slot) {
+      var shown = 0;
+      Array.prototype.forEach.call(slot.querySelectorAll('[data-pg-input]'), function (input) {
+        var ok = linkedOk(input, active);
+        var option = input.closest('[data-pg-option]');
+        if (option) option.hidden = !ok;
+        if (ok) shown += 1;
+      });
+      var hint = slot.querySelector('[data-pg-linked-empty]');
+      if (hint) {
+        hint.hidden = shown > 0;
+        hint.textContent = shown > 0
+          ? ''
+          : '这个槽位的内容取决于上面选的「阵营」，先选一个阵营，这里就会列出对应的兵种。';
+      }
+    });
+  }
+
+  function build(active) {
     var lines = [];
     var missing = [];
 
@@ -88,6 +136,7 @@
         return;
       }
       picked.forEach(function (input) {
+        if (!linkedOk(input, active)) return;
         var text = (input.getAttribute('data-pg-text') || '').trim();
         if (text) lines.push(text);
       });
@@ -96,10 +145,11 @@
     return { text: lines.join('\n'), missing: missing };
   }
 
-  function pickedIds() {
+  function pickedIds(active) {
     var ids = [];
     visibleSlots().forEach(function (slot) {
       pickedOf(slot).forEach(function (input) {
+        if (!linkedOk(input, active)) return;
         var n = parseInt(input.value, 10);
         if (n > 0) ids.push(n);
       });
@@ -108,7 +158,10 @@
   }
 
   function render() {
-    var result = build();
+    var active = activeTag();
+    syncLinked(active);
+
+    var result = build(active);
     lastText = result.text;
 
     if (output) {
@@ -119,13 +172,13 @@
     }
 
     if (countEl) {
-      countEl.textContent = '已选 ' + pickedIds().length + ' 项';
+      countEl.textContent = '已选 ' + pickedIds(active).length + ' 项';
     }
     if (charsEl) {
       charsEl.textContent = result.text.length + ' 字';
     }
     if (picksInput) {
-      picksInput.value = JSON.stringify(pickedIds());
+      picksInput.value = JSON.stringify(pickedIds(active));
     }
 
     if (missingEl) {

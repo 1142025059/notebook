@@ -129,6 +129,47 @@ class PromptGenTest(unittest.TestCase):
         self.assertTrue(text.index("1993 年第二版") < text.index("极限战士"))
         self.assertNotIn("角色：", text)
 
+    def test_fragment_tag_roundtrip(self):
+        with db.db() as conn:
+            sid = pg.create_slot(conn, "t_tag", "测试联动槽位", module="wh40k")
+            fid = pg.create_fragment(conn, sid, "小子", "兵种：兽人小子。", tag="orks")
+            row = pg.get_fragment(conn, fid)
+            self.assertEqual(row["tag"], "orks")
+            self.assertEqual(pg.list_slots(conn, "wh40k")[0]["fragments"][0]["tag"], "orks")
+
+            # 不传 tag 时保留原值（管理页表单没有这个字段）
+            pg.update_fragment(conn, fid, "小子", "兵种：兽人小子。")
+            self.assertEqual(pg.get_fragment(conn, fid)["tag"], "orks")
+
+            # 显式传空串才清掉
+            pg.update_fragment(conn, fid, "小子", "兵种：兽人小子。", tag="")
+            self.assertEqual(pg.get_fragment(conn, fid)["tag"], "")
+
+    def test_warhammer_units_are_linked_to_factions(self):
+        """每个兵种都必须挂在某个真实存在的阵营上，否则界面上永远不会出现。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+
+        faction_tags = {f["tag"] for f in wh["wh_faction"]["fragments"]}
+        self.assertEqual(len(faction_tags), len(wh["wh_faction"]["fragments"]))
+        unit_tags = {f["tag"] for f in wh["wh_unit"]["fragments"]}
+        self.assertEqual(unit_tags, faction_tags)
+        # 每个阵营至少有一个兵种，且兵种片段没有一个是无归属的
+        self.assertNotIn("", unit_tags)
+        for tag in faction_tags:
+            self.assertGreaterEqual(
+                sum(1 for f in wh["wh_unit"]["fragments"] if f["tag"] == tag), 1, tag)
+
+    def test_faction_text_does_not_carry_weapons(self):
+        """阵营片段只写视觉语言，武器归「武器与装备」槽位，不能重复。"""
+        with db.db() as conn:
+            pg.seed_defaults(conn)
+            wh = {s["key"]: s for s in pg.list_slots(conn, "wh40k")}
+        for f in wh["wh_faction"]["fragments"]:
+            for word in ("武器是", "手里是", "手里握着", "手里握着"):
+                self.assertNotIn(word, f["text"], f["label"])
+
     def test_sync_wh40k_defaults_fills_old_library(self):
         """老库升级：只有通用槽位时，启动同步要把整套战锤模块灌进来。"""
         with db.db() as conn:
@@ -218,8 +259,8 @@ class PromptGenRoutesTest(unittest.TestCase):
         # 动态图页签算进去，这是之前的漏槽 bug。
         self.assertRegex(html, r'data-pg-mode="i2v"\s+data-pg-medium="video"')
         pairs = re.findall(
-            r'data-pg-medium="(image|video)"\s+data-pg-module="([^"]*)"\s+'
-            r'data-pg-mode="[^"]*"\s+data-pg-label="([^"]*)"',
+            r'data-pg-medium="(image|video)"\s+data-pg-module="([^"]*)"[^>]*?'
+            r'data-pg-label="([^"]*)"',
             html,
         )
         scope_of = {label: (medium, module) for medium, module, label in pairs}
@@ -317,6 +358,26 @@ class PromptGenRoutesTest(unittest.TestCase):
         # 通用槽位的内容不能混进来
         self.assertNotIn("角色：一位奇幻世界的女王", payload["text"])
 
+    def test_page_renders_linked_tags(self):
+        """兵种片段要带 data-pg-tag，前端才知道按阵营过滤；阵营片段自己也要带。"""
+        resp = self.client.get("/promptgen")
+        html = resp.text
+        self.assertIn('data-pg-tag="orks"', html)
+        self.assertIn('data-pg-tag="ultramarines"', html)
+        # 通用槽位的片段没有归属，tag 是空串
+        self.assertIn('data-pg-tag=""', html)
+        tags = set(re.findall(r'data-pg-tag="([^"]*)"', html))
+        self.assertNotIn("orks", {""})
+        self.assertIn("tyranids", tags)
+        self.assertIn("", tags)
+        # 阵营槽位要标成过滤源：它自己的选项不能被自己过滤掉，否则选完改不回来
+        self.assertRegex(html, r'data-pg-tag-source="1"[^>]*data-pg-label="阵营"')
+
+    def test_manage_page_shows_link_badge(self):
+        resp = self.client.get("/promptgen/manage")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("联动 · orks", resp.text)
+
     def test_manage_page_shows_scope_select(self):
         resp = self.client.get("/promptgen/manage")
         self.assertEqual(resp.status_code, 200)
@@ -325,7 +386,7 @@ class PromptGenRoutesTest(unittest.TestCase):
 
 
 class PromptGenMigrationTest(unittest.TestCase):
-    """老库升级：没有 medium 列时补列，老数据一律算静态图。"""
+    """老库升级：没有 medium / module 列时补列，老数据一律算静态图、通用模块。"""
 
     def test_adds_medium_column(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -353,6 +414,44 @@ class PromptGenMigrationTest(unittest.TestCase):
                         "SELECT medium FROM prompt_slots WHERE key = 'framing'"
                     ).fetchone()
             self.assertEqual(row["medium"], "image")
+
+    def test_adds_fragment_tag_column(self):
+        """老库的 prompt_fragments 没有 tag 列：补列后老片段算无归属，行为不变。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            conn = sqlite3.connect(path)
+            conn.executescript(
+                "CREATE TABLE prompt_slots ("
+                " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " key TEXT NOT NULL UNIQUE, label TEXT NOT NULL,"
+                " hint TEXT NOT NULL DEFAULT '', multi INTEGER NOT NULL DEFAULT 1,"
+                " required INTEGER NOT NULL DEFAULT 0,"
+                " mode TEXT NOT NULL DEFAULT 'both',"
+                " medium TEXT NOT NULL DEFAULT 'image',"
+                " module TEXT NOT NULL DEFAULT '',"
+                " sort_order INTEGER NOT NULL DEFAULT 0,"
+                " created_at TEXT NOT NULL);"
+                "CREATE TABLE prompt_fragments ("
+                " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " slot_id INTEGER NOT NULL REFERENCES prompt_slots(id),"
+                " label TEXT NOT NULL, text TEXT NOT NULL,"
+                " sort_order INTEGER NOT NULL DEFAULT 0,"
+                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL);"
+                "INSERT INTO prompt_slots (key, label, sort_order, created_at)"
+                " VALUES ('framing', '构图与机位', 0, '2026-01-01');"
+                "INSERT INTO prompt_fragments (slot_id, label, text, sort_order,"
+                " created_at, updated_at) VALUES"
+                " (1, '特写', '极近面部特写。', 0, '2026-01-01', '2026-01-01');"
+            )
+            conn.commit()
+            conn.close()
+
+            with patch.object(db, "DB_PATH", path):
+                db.init_db()
+                with db.db() as c:
+                    frag = pg.list_slots(c)[0]["fragments"][0]
+            self.assertEqual(frag["tag"], "")
+            self.assertEqual(frag["text"], "极近面部特写。")
 
 
 if __name__ == "__main__":

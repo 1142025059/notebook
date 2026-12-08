@@ -4598,6 +4598,7 @@ def promptgen_page(request: Request):
                 gen_mode_modules=promptgen_service.GEN_MODE_MODULE,
                 mode_labels=promptgen_service.MODE_LABELS,
                 module_labels=promptgen_service.MODULE_LABELS,
+                tag_source_keys=promptgen_service.TAG_SOURCE_KEYS,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 

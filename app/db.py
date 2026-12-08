@@ -489,11 +489,15 @@ CREATE TABLE IF NOT EXISTS prompt_slots (
     created_at TEXT NOT NULL
 );
 
+-- 片段按 slot 归属；tag 是可选的「联动归属」，比如战锤 40K 的兵种片段标着所属阵营的
+-- key，前端只在对应阵营被选中时才显示它——兽人不会列出「灵能者」，泰伦不会列出「政委」。
+-- 空串表示跟任何阵营都无关，永远显示。
 CREATE TABLE IF NOT EXISTS prompt_fragments (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     slot_id    INTEGER NOT NULL REFERENCES prompt_slots(id) ON DELETE CASCADE,
     label      TEXT NOT NULL,
     text       TEXT NOT NULL,
+    tag        TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -603,6 +607,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_prompt_slot_mode(conn)
     _migrate_prompt_slot_medium(conn)
     _migrate_prompt_slot_module(conn)
+    _migrate_prompt_fragment_tag(conn)
 
 
 def _migrate_prompt_slot_mode(conn: sqlite3.Connection) -> None:
@@ -643,6 +648,19 @@ def _migrate_prompt_slot_module(conn: sqlite3.Connection) -> None:
         return
     conn.execute(
         "ALTER TABLE prompt_slots ADD COLUMN module TEXT NOT NULL DEFAULT ''"
+    )
+
+
+def _migrate_prompt_fragment_tag(conn: sqlite3.Connection) -> None:
+    """提示词生成器加「片段联动归属」：老库里 prompt_fragments 没有 tag 列时补上。
+
+    老片段一律算 ''（跟任何阵营无关），行为跟升级前完全一样。
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(prompt_fragments)")}
+    if not cols or "tag" in cols:
+        return
+    conn.execute(
+        "ALTER TABLE prompt_fragments ADD COLUMN tag TEXT NOT NULL DEFAULT ''"
     )
 
 

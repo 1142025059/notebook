@@ -53,6 +53,7 @@
              data-pg-multi="{{ slot.multi }}" data-pg-required="{{ slot.required }}"
              data-pg-medium="{{ slot.medium }}"
              data-pg-module="{{ slot.module }}"
+             {% if slot.key in tag_source_keys %}data-pg-tag-source="1"{% endif %}
              data-pg-mode="{{ 'i2v' if slot.medium == 'video' else slot.mode }}"
              data-pg-label="{{ slot.label }}">
       <div class="pg-slot-head">
@@ -72,17 +73,19 @@
       {% if slot.fragments %}
       <div class="pg-options">
         {% for f in slot.fragments %}
-        <label class="pg-option">
+        <label class="pg-option" data-pg-option>
           <input type="{{ 'checkbox' if slot.multi else 'radio' }}"
                  name="slot-{{ slot.id }}"
                  value="{{ f.id }}"
                  data-pg-input
+                 data-pg-tag="{{ f.tag }}"
                  {% if slot.medium == 'video' and slot.fragments|length == 1 %}checked{% endif %}
                  data-pg-text="{{ f.text }}">
           <span class="pg-option-label">{{ f.label }}</span>
         </label>
         {% endfor %}
       </div>
+      <p class="muted pg-linked-empty" data-pg-linked-empty hidden></p>
       {% else %}
       <p class="muted pg-empty">这个槽位还没有片段，去「管理模块库」加一个。</p>
       {% endif %}

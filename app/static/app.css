@@ -2326,6 +2326,11 @@ body.lightbox-open { overflow: hidden; }
 .pg-option:hover { border-color: var(--primary); }
 .pg-option input { margin: 0; cursor: pointer; accent-color: var(--primary); }
 .pg-option:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 500; }
+/* 联动过滤掉的选项：hidden 属性本身只是 UA 的 display:none，
+   上面 .pg-option 的 display:inline-flex 会把它盖掉，这里显式压回去。 */
+.pg-option[hidden] { display: none; }
+/* 一个槽位的选项全被联动过滤掉时（比如还没选阵营），给一行说明。 */
+.pg-linked-empty { margin: 10px 0 0; font-size: 13px; }
 .pg-option-label { line-height: 1.4; }
 
 .pg-result { margin-bottom: 0; }
