@@ -105,8 +105,9 @@
 <section class="card">
   <h2 class="section-title">单价</h2>
   <p class="muted">
-    单价会变，所以这里不预填猜测值：按服务商价格页填「每百万 token（或每百万字符）」的单价，
-    金额才会算出来。留空表示不计金额。TTS 免费的音色填 0 即可。
+    已按官方价预填：qwen3.8-flash 输入 0.8 / 输出 2.7 元每百万 token，qwen3.8-max 12 / 36，
+    qwen3-tts-flash 8 元每百万字符（2026-12 查的，各站以控制台为准）。
+    价格变了直接改这里；填 0 表示不计金额；没预填的模型补上就开始算钱。
   </p>
   {% if known %}
   <form method="post" action="/usage/prices">

@@ -19,6 +19,18 @@ logger = logging.getLogger(__name__)
 KIND_CHAT = "chat"
 KIND_TTS = "tts"
 
+# 内置参考价（元 / 百万 token 或 百万字符），2026-12 官方价：
+#   qwen3.8-flash  输入 0.8 / 输出 2.7 / 缓存命中输入 0.1
+#   qwen3.8-max    输入 12  / 输出 36
+#   qwen3-tts-flash 0.8 元/万字符 = 8 元/百万字符
+# 只收有据可查的；没列到的模型照记用量、金额算 0，页面上可以自己补。
+# 表里存了某个模型（哪怕全填 0）就以表为准，不会被参考价覆盖。
+DEFAULT_PRICES = {
+    "qwen3.8-flash": {"input_per_1m": 0.8, "output_per_1m": 2.7, "per_1m_chars": 0.0},
+    "qwen3.8-max": {"input_per_1m": 12.0, "output_per_1m": 36.0, "per_1m_chars": 0.0},
+    "qwen3-tts-flash": {"input_per_1m": 0.0, "output_per_1m": 0.0, "per_1m_chars": 8.0},
+}
+
 # 能力的显示名，页面上按这个分组；不在表里的直接用 key
 CAPABILITY_LABELS = {
     "importer": "AI 导入拆题",
@@ -47,6 +59,19 @@ def provider_of(base_url: str) -> str:
     return urlsplit(base_url or "").hostname or ""
 
 
+def _default_price(model: str):
+    """内置参考价，同样按最长前缀匹配（qwen3.8-flash-0902 → qwen3.8-flash）。"""
+    best_name = ""
+    for name in DEFAULT_PRICES:
+        if model == name:
+            return {"model": name, **DEFAULT_PRICES[name]}
+        if model.startswith(name) and len(name) > len(best_name):
+            best_name = name
+    if best_name:
+        return {"model": best_name, **DEFAULT_PRICES[best_name]}
+    return None
+
+
 def _price_row(conn, model: str):
     """按模型名找单价：优先精确匹配，其次最长前缀（如 qwen3-tts-flash-realtime → qwen3-tts-flash）。"""
     rows = conn.execute("SELECT * FROM ai_prices").fetchall()
@@ -59,7 +84,7 @@ def _price_row(conn, model: str):
             return row
         if model.startswith(name) and (best is None or len(name) > len(best["model"])):
             best = row
-    return best
+    return best if best is not None else _default_price(model)
 
 
 def estimate(conn, kind: str, model: str, prompt_tokens: int = 0,
@@ -191,7 +216,14 @@ def prices(conn) -> list[dict]:
 
 
 def price_map(conn) -> dict:
-    return {r["model"]: dict(r) for r in prices(conn)}
+    """每个出现过的模型当前生效的单价：表里有就用表，没有就用内置参考价。"""
+    out = {}
+    for name in known_models(conn):
+        row = _price_row(conn, name)
+        out[name] = dict(row) if row is not None else {
+            "model": name, "input_per_1m": 0.0, "output_per_1m": 0.0, "per_1m_chars": 0.0,
+        }
+    return out
 
 
 def save_price(conn, model: str, input_per_1m=0, output_per_1m=0, per_1m_chars=0) -> None:
