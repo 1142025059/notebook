@@ -27,8 +27,9 @@
     </p>
     <div class="tts-engines">
       {% for key, desc in [
-           ('auto', '先试服务端；失败（断网、微软接口不可用）自动退回浏览器语音'),
-           ('edge', '只用服务端合成。音色统一、任何浏览器一致；接口不可用时会明确报错'),
+           ('auto', '先试 edge-tts（免费）；失败自动退回浏览器语音。qwen 不参与自动，免得悄悄花钱'),
+           ('edge', '只用 edge-tts。音色统一、任何浏览器一致；接口不可用时会明确报错'),
+           ('qwen', '只用 qwen3-tts-flash。声音更拟人、音色更多；按字符计费，先选好下面的全局配置'),
            ('browser', '只用浏览器自带语音。完全不联网、不占服务端；音色由系统决定')] %}
       <label class="tts-engine {% if settings.engine == key %}on{% endif %}">
         <input type="radio" name="engine" value="{{ key }}"
@@ -63,6 +64,44 @@
       音色名来自微软 Edge 的朗读服务（晓晓、云希那批），和 Edge 浏览器里听到的完全一致。
     </p>
 
+    {# qwen 的连接信息复用「全局配置」，这里不重复填 Key #}
+    <div class="tts-qwen {% if settings.engine == 'qwen' %}on{% endif %}" data-tts-qwen>
+      <h3 class="tts-sub">qwen3-tts 连接</h3>
+      <p class="muted">
+        复用「全局配置」里的接口地址和 API Key，这里只选模型和音色。
+        接口地址填兼容模式（<code>/compatible-mode/v1</code>）即可，服务端会自动换成语音合成的原生端点。
+      </p>
+      <div class="tts-grid">
+        <label>全局配置
+          <select name="qwen_provider_id">
+            <option value="">未选择</option>
+            {% for p in providers %}
+            <option value="{{ p.id }}" {% if settings.qwen_provider_id|string == p.id|string %}selected{% endif %}>
+              {{ p.name }}
+            </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>模型
+          <input type="text" name="qwen_model" value="{{ settings.qwen_model }}"
+                 placeholder="qwen3-tts-flash" maxlength="60">
+        </label>
+        <label>音色
+          <select name="qwen_voice">
+            {% for v in qwen_voices %}
+            <option value="{{ v.id }}" {% if settings.qwen_voice == v.id %}selected{% endif %}>
+              {{ v.name }} · {{ v.tag }}
+            </option>
+            {% endfor %}
+          </select>
+        </label>
+      </div>
+      <p class="muted tts-hint">
+        按输入字符计费（官方约 0.8 元/万字符，一份 800 字的答案约 6 分钱）。
+        合成结果会落盘缓存，同一份答案重复听不再计费。
+      </p>
+    </div>
+
     <label class="tts-check">
       <input type="checkbox" name="read_question" value="1"
              {% if settings.read_question %}checked{% endif %}>
@@ -70,7 +109,7 @@
     </label>
 
     <div class="aicap-actions">
-      <span class="muted">当前：{{ current_voice_label }} · {{ engine_labels.get(settings.engine, '自动') }}</span>
+      <span class="muted">当前：{% if settings.engine == 'qwen' %}{{ settings.qwen_voice }}{% else %}{{ current_voice_label }}{% endif %} · {{ engine_labels.get(settings.engine, '自动') }}</span>
       <div class="btn-group">
         <button class="btn" type="button" id="tts-test">试听一句</button>
         <button class="btn primary" type="submit">保存</button>
@@ -132,12 +171,14 @@ document.addEventListener('DOMContentLoaded', function () {
     });
   });
 
-  // 选中哪个引擎卡片，卡片自己高亮，不额外请求
+  // 选中哪个引擎卡片，卡片自己高亮，不额外请求；选 qwen 时把连接区块也提亮
+  var qwenBox = document.querySelector('[data-tts-qwen]');
   document.querySelectorAll('.tts-engine input').forEach(function (input) {
     input.addEventListener('change', function () {
       document.querySelectorAll('.tts-engine').forEach(function (card) {
         card.classList.toggle('on', card.querySelector('input').checked);
       });
+      if (qwenBox) qwenBox.classList.toggle('on', input.value === 'qwen' && input.checked);
     });
   });
 });

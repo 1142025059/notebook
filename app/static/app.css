@@ -2887,6 +2887,15 @@ body.lightbox-open { overflow: hidden; }
 .tts-engine-name { font-size: 14px; font-weight: 500; }
 .tts-engine-desc { font-size: 12px; color: var(--muted); line-height: 1.6; }
 .tts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 12px; }
+.tts-qwen {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+}
+.tts-qwen.on { border-color: var(--ai-border); background: var(--ai-soft); }
+.tts-sub { margin: 0 0 4px; font-size: 14px; font-weight: 500; }
 .tts-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
 .tts-hint { margin-top: 6px; }
 .tts-notes { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.9; color: var(--text-2); }

@@ -596,6 +596,8 @@ def _render_tts_config(request: Request, saved_note: str = "", error: str = ""):
         cap=get_capability("tts"),
         settings=settings,
         voices=tts_service.EDGE_VOICES,
+        qwen_voices=tts_service.QWEN_VOICES,
+        providers=get_providers(),
         rate_choices=tts_service.RATE_CHOICES,
         engine_labels=tts_service.ENGINE_LABELS,
         current_voice_label=tts_service.voice_label(settings["edge_voice"]),
@@ -1865,6 +1867,7 @@ def question_detail(request: Request, question_id: int):
                 reference=reference, reference_versions=reference_versions,
                 tts=tts,
                 tts_voice_label=tts_service.voice_label(tts["edge_voice"]),
+                tts_qwen_label=tts_service.qwen_voice_label(tts["qwen_voice"]),
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""),
                 debates=debates, debate_verdict_labels=DEBATE_VERDICT_LABELS,
@@ -2655,6 +2658,9 @@ async def tts_build(request: Request):
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="请求体不是合法 JSON")
     texts = payload.get("texts") or []
+    engine = (payload.get("engine") or "edge").strip()
+    if engine not in tts_service.SERVER_ENGINES:
+        engine = "edge"
     voice = (payload.get("voice") or "").strip()
     rate = (payload.get("rate") or "+0%").strip()
     if not isinstance(texts, list) or not texts:
@@ -2666,14 +2672,34 @@ async def tts_build(request: Request):
     total_chars = sum(len(t) for t in segments)
     if total_chars > TTS_MAX_CHARS:
         raise HTTPException(status_code=400, detail="这段内容太长了，先只念一部分")
-    if not _TTS_VOICE_RE.match(voice):
-        raise HTTPException(status_code=400, detail="音色名称不合法")
-    if not _TTS_RATE_RE.match(rate):
-        raise HTTPException(status_code=400, detail="语速参数不合法")
+
+    # qwen 走 DashScope 原生接口：音色和模型都取自「语音播报」页的设置，
+    # 连接信息引用「全局配置」，不在这个请求里传 Key
+    provider = None
+    model = ""
+    if engine == "qwen":
+        with db() as conn:
+            settings = tts_service.load_settings(conn)
+        voice = settings["qwen_voice"]
+        model = settings["qwen_model"]
+        rate = ""
+        if not settings["qwen_provider_id"]:
+            raise HTTPException(status_code=400,
+                                detail="还没选全局配置：到「AI 配置 → 语音播报」里选一个再试")
+        provider = get_provider(int(settings["qwen_provider_id"]))
+        if provider is None:
+            raise HTTPException(status_code=400, detail="选中的全局配置不存在了，重新选一个")
+        if not (provider.get("base_url") or "").strip() or not (provider.get("api_key") or "").strip():
+            raise HTTPException(status_code=400, detail="全局配置缺接口地址或 API Key")
+    else:
+        if not _TTS_VOICE_RE.match(voice):
+            raise HTTPException(status_code=400, detail="音色名称不合法")
+        if not _TTS_RATE_RE.match(rate):
+            raise HTTPException(status_code=400, detail="语速参数不合法")
 
     def sse():
         total = len(segments)
-        name = tts_service.full_audio_name(segments, voice, rate)
+        name = tts_service.full_audio_name(segments, voice, rate, engine)
         cached = tts_service.resolve_audio(name) is not None
         yield _sse_event("progress", {"i": 0, "total": total, "cached": cached})
         if cached:
@@ -2681,6 +2707,7 @@ async def tts_build(request: Request):
                 "url": f"/tts/audio/{name}",
                 "chars": total_chars,
                 "cached": True,
+                "engine": engine,
                 "blocks": [{"chars": len(t)} for t in segments],
             })
             return
@@ -2689,22 +2716,30 @@ async def tts_build(request: Request):
         # 并发合成：6 段串行要 9 秒左右，等太久用户会以为卡死；而且拖到那时
         # 浏览器的「用户触发」已经过期，自动播放会被拦。4 路并发把等待压到 3 秒内。
         with ThreadPoolExecutor(max_workers=min(4, len(segments))) as pool:
-            futures = {
-                pool.submit(tts_service.synthesize_edge, text, voice, rate): idx
-                for idx, text in enumerate(segments)
-            }
+            if engine == "qwen":
+                futures = {
+                    pool.submit(tts_service.synthesize_qwen, text, voice,
+                                provider["base_url"], provider["api_key"], model): idx
+                    for idx, text in enumerate(segments)
+                }
+            else:
+                futures = {
+                    pool.submit(tts_service.synthesize_edge, text, voice, rate): idx
+                    for idx, text in enumerate(segments)
+                }
             finished = 0
             for future in as_completed(futures):
                 idx = futures[future]
                 try:
-                    data, _ = future.result()
+                    result = future.result()
                 except tts_service.TTSError as exc:
                     yield _sse_event("error", {"error": str(exc)})
                     return
-                parts[idx] = data
+                parts[idx] = result if engine == "qwen" else result[0]
                 finished += 1
                 yield _sse_event("progress", {"i": finished, "total": total, "cached": False})
-        blob = b"".join(parts)
+        # WAV 每段都有 RIFF 头，必须拆开重拼；mp3 是纯帧序列，直接字节相接
+        blob = tts_service.wav_concat(parts) if engine == "qwen" else b"".join(parts)
         if not blob:
             yield _sse_event("error", {"error": "合成结果为空"})
             return
@@ -2713,6 +2748,7 @@ async def tts_build(request: Request):
             "url": f"/tts/audio/{name}",
             "chars": total_chars,
             "cached": False,
+            "engine": engine,
             "blocks": [{"chars": len(t)} for t in segments],
         })
 
@@ -2785,7 +2821,8 @@ def tts_audio(name: str):
     if path is None:
         raise HTTPException(status_code=404, detail="音频不存在或已清理")
     return FileResponse(
-        path, media_type="audio/mpeg",
+        path,
+        media_type="audio/wav" if path.suffix == ".wav" else "audio/mpeg",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
 

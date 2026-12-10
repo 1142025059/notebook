@@ -143,12 +143,12 @@
 
   /* ---------- 合成：SSE 推进度，最后一次给整篇 URL ---------- */
 
-  function streamBuild(texts, voice, rate, onProgress, onReady, onErr) {
+  function streamBuild(engine, texts, voice, rate, onProgress, onReady, onErr) {
     var settled = false;
     fetch('/tts/build', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ texts: texts, voice: voice, rate: rate })
+      body: JSON.stringify({ engine: engine, texts: texts, voice: voice, rate: rate })
     }).then(function (res) {
       if (!res.ok) {
         return res.text().then(function (body) {
@@ -245,6 +245,8 @@
       engineActive: '',
       voice: root.getAttribute('data-speech-voice') || 'zh-CN-XiaoxiaoNeural',
       voiceLabel: root.getAttribute('data-speech-voice-label') || '',
+      qwenVoice: root.getAttribute('data-speech-qwen-voice') || 'Cherry',
+      qwenLabel: root.getAttribute('data-speech-qwen-label') || '',
       rate: rateEl ? rateEl.value : '+0%',
       browserVoice: null,
       raf: 0
@@ -335,8 +337,10 @@
           voiceEl.textContent = st.browserVoice
             ? shortVoiceName(st.browserVoice.name) + ' · ' + (st.browserVoice.localService ? '本地' : '在线')
             : '';
+        } else if (st.engineActive === 'qwen') {
+          voiceEl.textContent = (st.qwenLabel || st.qwenVoice) + ' · qwen';
         } else if (st.engineActive === 'edge') {
-          voiceEl.textContent = (st.voiceLabel || st.voice) + ' · 服务端';
+          voiceEl.textContent = (st.voiceLabel || st.voice) + ' · edge';
         } else {
           voiceEl.textContent = '';
         }
@@ -354,7 +358,7 @@
       paint();
       var texts = st.blocks.map(function (b) { return b.text; });
       streamBuild(
-        texts, st.voice, st.rate,
+        st.engineActive, texts, st.voice, st.rate,
         function (p) {
           note(p.cached ? '命中缓存，正在加载…'
             : ('正在合成 ' + Math.min(p.i + 1, p.total) + ' / ' + p.total + ' 段…'));
@@ -535,7 +539,7 @@
 
       st.engine = engineEl ? engineEl.value : st.engine;
       try { localStorage.setItem('nb:tts:engine', st.engine); } catch (_) {}
-      var target = st.engine === 'browser' ? 'browser' : 'edge';
+      var target = st.engine === 'browser' ? 'browser' : (st.engine === 'qwen' ? 'qwen' : 'edge');
       if (st.engineActive !== target) {
         if ('speechSynthesis' in window) window.speechSynthesis.cancel();
         audio.pause();
@@ -665,7 +669,7 @@
   window.nbSpeak.preview = function (text, voice, rate, onState) {
     var audio = new Audio();
     var started = false;
-    streamBuild([text], voice, rate, function () {}, function (data) {
+    streamBuild('edge', [text], voice, rate, function () {}, function (data) {
       if (started) return;
       started = true;
       audio.src = data.url;

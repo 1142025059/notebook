@@ -379,7 +379,9 @@
          data-speech="{{ reference.content }}"
          data-speech-question="{{ question.title if tts.read_question else '' }}"
          data-speech-voice="{{ tts.edge_voice }}"
-         data-speech-voice-label="{{ tts_voice_label }}"{% endif %}>
+         data-speech-voice-label="{{ tts_voice_label }}"
+         data-speech-qwen-voice="{{ tts.qwen_voice }}"
+         data-speech-qwen-label="{{ tts_qwen_label }}"{% endif %}>
   <h2 class="section-title">参考答案</h2>
   {% if edit_reference %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/reference/save"
@@ -444,7 +446,8 @@
       </select>
       <select class="speak-select" data-speak-engine title="语音引擎">
         <option value="auto" {% if tts.engine == 'auto' %}selected{% endif %}>自动</option>
-        <option value="edge" {% if tts.engine == 'edge' %}selected{% endif %}>服务端</option>
+        <option value="edge" {% if tts.engine == 'edge' %}selected{% endif %}>edge</option>
+        <option value="qwen" {% if tts.engine == 'qwen' %}selected{% endif %}>qwen</option>
         <option value="browser" {% if tts.engine == 'browser' %}selected{% endif %}>浏览器</option>
       </select>
       <span class="speak-voice" data-speak-voice></span>

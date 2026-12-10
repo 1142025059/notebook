@@ -18,6 +18,9 @@
 import asyncio
 import hashlib
 import json
+import struct
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -31,17 +34,37 @@ SEGMENT_HARD_LIMIT = 600
 # 设置存 app_settings（一行 JSON）。engine=auto 表示优先服务端、失败回落浏览器。
 SETTINGS_KEY = "tts_settings"
 DEFAULT_SETTINGS = {
-    "engine": "auto",          # auto | edge | browser
+    "engine": "auto",          # auto | edge | qwen | browser
     "edge_voice": "zh-CN-XiaoxiaoNeural",
     "edge_rate": "+0%",        # edge-tts 的语速格式，如 -20% / +15%
     "read_question": 0,        # 是否把题干一起念（0/1）
+    # qwen3-tts-flash 走 DashScope 原生接口，按字符计费；连接信息引用「全局配置」
+    "qwen_provider_id": "",    # ai_providers.id
+    "qwen_model": "qwen3-tts-flash",
+    "qwen_voice": "Cherry",
 }
+
+ENGINE_LABELS = {
+    "auto": "自动（服务端优先）",
+    "edge": "服务端 · edge-tts（免费）",
+    "qwen": "服务端 · qwen3-tts（按字符计费）",
+    "browser": "浏览器自带",
+}
+
+# 哪些引擎由服务端合成：只有它们才有真实音频文件、可拖动
+SERVER_ENGINES = ("edge", "qwen")
 
 # edge-tts 的中文音色。名称与 Edge 浏览器「朗读」菜单里看到的一致，
 # 官方音色表会更新，这里只收普通话 + 方言 + 粤语/台湾的常用项，
 # 手填其他 ShortName 也能用（后端不校验白名单，只做展示）。
+#
+# 注意：**只有 Edge 朗读白名单里的音色能合成**。实测 zh-CN-XiaohanNeural /
+# Xiaorui / Xiaoyan / Xiaomeng / Xiaoqiu / Xiaozhen / Xiaochen 这些 Azure 音色
+# 会直接 ConnectionClosedBeforeAudio（服务端不给音频），不要以为写个名字就能用。
+# 晓萱（Xiaoxuan）是少数额外可用的，也是这批里唯一偏成熟的普通话女声。
 EDGE_VOICES = [
     {"id": "zh-CN-XiaoxiaoNeural", "name": "晓晓", "gender": "女", "tag": "普通话 · 默认"},
+    {"id": "zh-CN-XiaoxuanNeural", "name": "晓萱", "gender": "女", "tag": "普通话 · 成熟"},
     {"id": "zh-CN-XiaoyiNeural", "name": "晓伊", "gender": "女", "tag": "普通话 · 年轻"},
     {"id": "zh-CN-YunxiNeural", "name": "云希", "gender": "男", "tag": "普通话 · 口播"},
     {"id": "zh-CN-YunyangNeural", "name": "云扬", "gender": "男", "tag": "普通话 · 播报"},
@@ -59,6 +82,22 @@ EDGE_VOICES = [
 
 VOICE_IDS = {v["id"] for v in EDGE_VOICES}
 
+# qwen3-tts-flash 的音色。只收已知能念中文的几个，名字后是官方中文名；
+# 风格（成熟/知性）不写死，听感因人而异，配置页有「试听」自己判断。
+QWEN_VOICES = [
+    {"id": "Cherry", "name": "Cherry", "tag": "芊悦 · 默认"},
+    {"id": "Serena", "name": "Serena", "tag": "苏瑶"},
+    {"id": "Chelsie", "name": "Chelsie", "tag": "千雪"},
+    {"id": "Momo", "name": "Momo", "tag": "茉兔"},
+    {"id": "Vivian", "name": "Vivian", "tag": "十三"},
+    {"id": "Ethan", "name": "Ethan", "tag": "晨煦 · 男"},
+    {"id": "Moon", "name": "Moon", "tag": "月白 · 男"},
+    {"id": "Kai", "name": "Kai", "tag": "凯 · 男"},
+    {"id": "Nofish", "name": "Nofish", "tag": "不吃鱼 · 男"},
+]
+
+QWEN_VOICE_IDS = {v["id"] for v in QWEN_VOICES}
+
 RATE_CHOICES = [
     {"value": "-30%", "label": "0.7×", "browser": 0.7},
     {"value": "-15%", "label": "0.85×", "browser": 0.85},
@@ -66,9 +105,6 @@ RATE_CHOICES = [
     {"value": "+20%", "label": "1.2×", "browser": 1.2},
     {"value": "+50%", "label": "1.5×", "browser": 1.5},
 ]
-
-ENGINE_LABELS = {"auto": "自动（服务端优先）", "edge": "服务端 · edge-tts", "browser": "浏览器自带"}
-
 
 class TTSError(Exception):
     """合成失败。前端收到后回落到浏览器语音，不把错误抛给用户。"""
@@ -89,6 +125,8 @@ def load_settings(conn) -> dict:
     if merged["edge_voice"] not in VOICE_IDS:
         # 不在内置表里也允许（用户手填的 ShortName），只在为空时兜底
         merged["edge_voice"] = merged["edge_voice"] or DEFAULT_SETTINGS["edge_voice"]
+    if merged["qwen_voice"] not in QWEN_VOICE_IDS:
+        merged["qwen_voice"] = merged["qwen_voice"] or DEFAULT_SETTINGS["qwen_voice"]
     return merged
 
 
@@ -109,6 +147,13 @@ def save_settings(conn, data: dict) -> dict:
                 value = "+" + value
         elif key == "read_question":
             value = 1 if str(value).strip() in ("1", "on", "true") else 0
+        elif key == "qwen_provider_id":
+            value = str(value or "").strip()
+            value = value if value.isdigit() else ""
+        elif key == "qwen_model":
+            value = str(value or "").strip()[:60] or DEFAULT_SETTINGS["qwen_model"]
+        elif key == "qwen_voice":
+            value = str(value or "").strip()[:40] or DEFAULT_SETTINGS["qwen_voice"]
         current[key] = value
     conn.execute(
         "INSERT INTO app_settings (key, value) VALUES (?, ?) "
@@ -123,6 +168,13 @@ def voice_label(voice_id: str) -> str:
         if item["id"] == voice_id:
             return item["name"]
     return voice_id.split("-")[-1].replace("Neural", "") or voice_id
+
+
+def qwen_voice_label(voice_id: str) -> str:
+    for item in QWEN_VOICES:
+        if item["id"] == voice_id:
+            return item["name"]
+    return voice_id or "Cherry"
 
 
 def split_long(text: str, limit: int = SEGMENT_LIMIT) -> list[str]:
@@ -193,23 +245,125 @@ def ensure_audio(text: str, voice: str, rate: str = "+0%") -> tuple[Path, bool]:
     return _cache_path(text, voice, rate), cached
 
 
+# ---------- qwen3-tts-flash（DashScope 原生接口，按字符计费） ----------
+
+def dashscope_tts_url(base_url: str) -> str:
+    """把「兼容模式」地址换成 DashScope 原生的语音合成端点。
+
+    各 provider 填的都是 .../compatible-mode/v1（对话接口），TTS 不在那条路上，
+    要落到 .../api/v1/services/aigc/multimodal-generation/generation。
+    """
+    base = (base_url or "").strip().rstrip("/")
+    for suffix in ("/compatible-mode/v1", "/compatible-mode", "/v1"):
+        if base.endswith(suffix):
+            base = base[: -len(suffix)]
+            break
+    return base + "/api/v1/services/aigc/multimodal-generation/generation"
+
+
+def _wav_split(blob: bytes) -> tuple[bytes, bytes]:
+    """拆出 WAV 的 fmt 块和 PCM 数据；不是合法 WAV 就报错。"""
+    if len(blob) < 44 or blob[0:4] != b"RIFF" or blob[8:12] != b"WAVE":
+        raise TTSError("返回的不是 WAV 音频")
+    pos = 12
+    fmt = b""
+    pcm = b""
+    while pos + 8 <= len(blob):
+        chunk_id = blob[pos:pos + 4]
+        size = struct.unpack("<I", blob[pos + 4:pos + 8])[0]
+        body = blob[pos + 8:pos + 8 + size]
+        if chunk_id == b"fmt ":
+            fmt = body
+        elif chunk_id == b"data":
+            pcm = body
+        pos += 8 + size + (size & 1)
+    if not fmt or not pcm:
+        raise TTSError("WAV 缺少 fmt 或 data 块")
+    return fmt, pcm
+
+
+def wav_concat(blobs: list[bytes]) -> bytes:
+    """把多段同格式 WAV 拼成一段：保留第一段的 fmt，data 顺序相接，重写头。
+
+    不能像 mp3 那样直接字节拼接——WAV 每段都带自己的 RIFF 头，拼起来第二个头
+    会被当成音频数据，播放器只播第一段。
+    """
+    if not blobs:
+        raise TTSError("没有可拼接的音频")
+    fmt, pcm = _wav_split(blobs[0])
+    parts = [pcm]
+    for blob in blobs[1:]:
+        fmt2, pcm2 = _wav_split(blob)
+        if fmt2 != fmt:
+            raise TTSError("各段音频格式不一致，无法拼接")
+        parts.append(pcm2)
+    pcm_all = b"".join(parts)
+    fmt_chunk = b"fmt " + struct.pack("<I", len(fmt)) + fmt
+    data_chunk = b"data" + struct.pack("<I", len(pcm_all))
+    body = b"WAVE" + fmt_chunk + data_chunk + pcm_all
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def synthesize_qwen(text: str, voice: str, base_url: str, api_key: str,
+                    model: str = "qwen3-tts-flash") -> bytes:
+    """调 qwen3-tts-flash 合成一段，返回 WAV 字节。
+
+    接口先给一个 24 小时有效的 oss 地址，必须立刻下载落地；不下载就当没合成。
+    """
+    url = dashscope_tts_url(base_url)
+    payload = {
+        "model": model or "qwen3-tts-flash",
+        "input": {"text": text, "voice": voice, "language_type": "Chinese"},
+    }
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + (api_key or ""),
+                 "Content-Type": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=120) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:200]
+        raise TTSError(f"qwen 合成失败（HTTP {exc.code}）：{detail}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise TTSError(f"qwen 合成失败：{type(exc).__name__}") from exc
+
+    audio_url = ((data.get("output") or {}).get("audio") or {}).get("url") or ""
+    if not audio_url:
+        reason = data.get("message") or data.get("code") or "没有返回音频地址"
+        raise TTSError(f"qwen 合成失败：{reason}")
+    try:
+        with opener.open(audio_url, timeout=120) as resp:
+            blob = resp.read()
+    except Exception as exc:  # noqa: BLE001
+        raise TTSError(f"下载 qwen 音频失败：{type(exc).__name__}") from exc
+    if not blob:
+        raise TTSError("qwen 返回的音频是空的")
+    return blob
+
+
 def audio_name(text: str, voice: str, rate: str) -> str:
     return _cache_path(text, voice, rate).name
 
 
-def _full_cache_path(texts: list[str], voice: str, rate: str) -> Path:
-    """整篇文件的缓存键：所有段落文本 + 音色 + 语速。
+def _full_cache_path(texts: list[str], voice: str, rate: str, engine: str = "edge") -> Path:
+    """整篇文件的缓存键：引擎 + 所有段落文本 + 音色 + 语速。
 
-    与单段缓存用不同的前缀（full|），避免整篇的哈希撞上某一段的哈希。
+    引擎也要进哈希：同一句话用 edge 和 qwen 合成出来是两个完全不同的文件。
     """
     joined = "\x1e".join(texts)
-    digest = hashlib.sha1(f"full|{voice}|{rate}|{joined}".encode("utf-8")).hexdigest()
-    return CACHE_DIR / f"{digest}.mp3"
+    ext = "wav" if engine == "qwen" else "mp3"
+    digest = hashlib.sha1(f"full|{engine}|{voice}|{rate}|{joined}".encode("utf-8")).hexdigest()
+    return CACHE_DIR / f"{digest}.{ext}"
 
 
-def full_audio_name(texts: list[str], voice: str, rate: str = "+0%") -> str:
+def full_audio_name(texts: list[str], voice: str, rate: str = "+0%",
+                    engine: str = "edge") -> str:
     """整篇文件的文件名（内容哈希）。"""
-    return _full_cache_path(texts, voice, rate).name
+    return _full_cache_path(texts, voice, rate, engine).name
 
 
 def save_full(name: str, blob: bytes) -> Path:
@@ -223,9 +377,9 @@ def save_full(name: str, blob: bytes) -> Path:
 
 
 def resolve_audio(name: str) -> Path | None:
-    """把 URL 里的文件名还原成磁盘路径；只认 40 位 sha1 + .mp3，挡掉路径穿越。"""
+    """把 URL 里的文件名还原成磁盘路径；只认 40 位 sha1 + .mp3/.wav，挡掉路径穿越。"""
     name = (name or "").strip()
-    if len(name) != 44 or not name.endswith(".mp3"):
+    if len(name) != 44 or not (name.endswith(".mp3") or name.endswith(".wav")):
         return None
     if any(ch not in "0123456789abcdef" for ch in name[:-4]):
         return None
