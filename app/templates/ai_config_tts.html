@@ -1,0 +1,145 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}{{ cap.name }} · AI 配置{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/ai-config">AI 配置</a>
+  <span>/</span>
+  <span>{{ cap.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ cap.name }}</h1>
+    <p class="muted">{{ cap.desc }}</p>
+  </div>
+  <a class="btn" href="/ai-config">返回</a>
+</div>
+
+{{ ui.toasts([('ok', saved_note), ('err', error)]) }}
+
+<form class="stack" method="post" action="/ai-config/tts/settings">
+  <section class="card">
+    <h2 class="section-title">引擎</h2>
+    <p class="muted">
+      两条引擎念的是同一份文字，区别只在「声音从哪来」。切换后立即生效，也可以只在播放条上临时改。
+    </p>
+    <div class="tts-engines">
+      {% for key, desc in [
+           ('auto', '先试服务端；失败（断网、微软接口不可用）自动退回浏览器语音'),
+           ('edge', '只用服务端合成。音色统一、任何浏览器一致；接口不可用时会明确报错'),
+           ('browser', '只用浏览器自带语音。完全不联网、不占服务端；音色由系统决定')] %}
+      <label class="tts-engine {% if settings.engine == key %}on{% endif %}">
+        <input type="radio" name="engine" value="{{ key }}"
+               {% if settings.engine == key %}checked{% endif %}>
+        <span class="tts-engine-name">{{ engine_labels[key] }}</span>
+        <span class="tts-engine-desc">{{ desc }}</span>
+      </label>
+      {% endfor %}
+    </div>
+
+    <div class="tts-grid">
+      <label>服务端音色
+        <select name="edge_voice">
+          {% for v in voices %}
+          <option value="{{ v.id }}" {% if settings.edge_voice == v.id %}selected{% endif %}>
+            {{ v.name }} · {{ v.gender }} · {{ v.tag }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>语速
+        <select name="edge_rate">
+          {% for r in rate_choices %}
+          <option value="{{ r.value }}" {% if settings.edge_rate == r.value %}selected{% endif %}>
+            {{ r.label }}
+          </option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <p class="muted tts-hint">
+      音色名来自微软 Edge 的朗读服务（晓晓、云希那批），和 Edge 浏览器里听到的完全一致。
+    </p>
+
+    <label class="tts-check">
+      <input type="checkbox" name="read_question" value="1"
+             {% if settings.read_question %}checked{% endif %}>
+      朗读时连题干一起念（闭眼复习用：先听题目，再听答案）
+    </label>
+
+    <div class="aicap-actions">
+      <span class="muted">当前：{{ current_voice_label }} · {{ engine_labels.get(settings.engine, '自动') }}</span>
+      <div class="btn-group">
+        <button class="btn" type="button" id="tts-test">试听一句</button>
+        <button class="btn primary" type="submit">保存</button>
+      </div>
+    </div>
+    <p class="muted" id="tts-test-note"></p>
+  </section>
+</form>
+
+<section class="card">
+  <h2 class="section-title">合成缓存</h2>
+  <p class="muted">
+    合成过的音频按「文字 + 音色 + 语速」的哈希存在 <code>data/tts/</code>，
+    同一份答案再听一遍不会重新联网合成。改了答案或换了音色就会生成新文件，旧文件可以随时清掉。
+  </p>
+  <div class="aicap-actions">
+    <span class="muted">
+      已缓存 {{ cache.count }} 段 · {{ (cache.bytes / 1048576)|round(1) }} MB
+    </span>
+    <form method="post" action="/ai-config/tts/cache/clear"
+          onsubmit="return confirm('清空所有合成缓存？之后第一次朗读会重新合成。参考答案本身不受影响。')">
+      <button class="btn small danger" type="submit">清空缓存</button>
+    </form>
+  </div>
+</section>
+
+<section class="card">
+  <h2 class="section-title">这套方案的边界</h2>
+  <ul class="tts-notes">
+    <li><strong>不花钱。</strong>edge-tts 走微软 Edge 的朗读服务，不需要 Key，也不按字符计费。</li>
+    <li><strong>需要联网。</strong>服务端要能访问微软的接口；断网或接口挂掉时，「自动」会退回浏览器语音。</li>
+    <li><strong>非官方接口。</strong>微软没有对这条路做过承诺，可能限流或改协议。真出问题时换回浏览器语音，或以后接付费 TTS。</li>
+    <li><strong>文字会离开本机。</strong>服务端合成时，答案正文会被发到微软的服务器；浏览器引擎里的慧慧、Ting-Ting 不出本机，但 Edge 的自然音同样会联网。</li>
+    <li><strong>浏览器语音看运气。</strong>Windows 上的 Chrome 只有慧慧那种机械音，微软自然音只有 Edge 能拿到——这也是默认走服务端的原因。</li>
+  </ul>
+</section>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  // app.js 是 defer，这里等 DOM 就绪再接线，nbSpeak 一定已经存在
+  var btn = document.getElementById('tts-test');
+  var note = document.getElementById('tts-test-note');
+  if (!btn) return;
+
+  btn.addEventListener('click', function () {
+    if (!window.nbSpeak || !window.nbSpeak.preview) return;
+    var voice = document.querySelector('select[name="edge_voice"]').value;
+    var rate = document.querySelector('select[name="edge_rate"]').value;
+    var text = '这是语音播报测试。拥塞窗口是发送方维护的一个状态变量，它随网络拥塞程度动态变化。';
+    note.textContent = '正在合成…';
+    note.className = 'muted';
+    window.nbSpeak.preview(text, voice, rate, function (state, err) {
+      if (state === 'playing') note.textContent = '正在播放。听感合适就保存。';
+      else if (state === 'empty') note.textContent = '没有合成出音频，换个音色再试。';
+      else if (state === 'error') {
+        note.textContent = '合成失败：' + (err && err.message || '未知错误');
+        note.className = 'muted bad';
+      }
+    });
+  });
+
+  // 选中哪个引擎卡片，卡片自己高亮，不额外请求
+  document.querySelectorAll('.tts-engine input').forEach(function (input) {
+    input.addEventListener('change', function () {
+      document.querySelectorAll('.tts-engine').forEach(function (card) {
+        card.classList.toggle('on', card.querySelector('input').checked);
+      });
+    });
+  });
+});
+</script>
+{% endblock %}

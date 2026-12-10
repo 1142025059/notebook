@@ -59,6 +59,17 @@ CAPABILITIES = [
         "thinking": True,
     },
     {
+        "key": "tts",
+        "name": "语音播报",
+        "kind": "语音合成",
+        "desc": "参考答案的「朗读」：服务端用 edge-tts 合成 mp3，音色统一、与浏览器无关；"
+                "也可以切成浏览器自带语音。不调大模型，不按 token 计费。",
+        # 没有 API 配置，也没有提示词：这个能力只有「引擎 / 音色 / 语速」几项，
+        # 配置页走 ai_config_tts.html 单独渲染
+        "prompts": False,
+        "tts": True,
+    },
+    {
         "key": "resume_quiz",
         "name": "简历 AI 出题",
         "kind": "LLM 调用",
@@ -148,6 +159,12 @@ def uses_embeddings(key: str) -> bool:
     """该能力调的是 /embeddings（向量模型），不是对话接口。"""
     cap = get_capability(key)
     return bool(cap and cap.get("embeddings"))
+
+
+def is_tts(key: str) -> bool:
+    """语音播报能力：没有 API 配置和提示词，配置页单独渲染。"""
+    cap = get_capability(key)
+    return bool(cap and cap.get("tts"))
 
 
 def visible_capabilities() -> list[dict]:

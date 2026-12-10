@@ -2780,3 +2780,119 @@ body.lightbox-open { overflow: hidden; }
   .lightbox-nav.prev { left: 8px; }
   .lightbox-nav.next { right: 8px; }
 }
+
+/* ============================================================
+   语音播报（参考答案「朗读」）
+   播放条挂在折叠区内部，长答案往下滚时用 sticky 贴在顶部，
+   不抢占页面其它位置；配色沿用紫色（AI 动作）而不是蓝色。
+   ============================================================ */
+.speak-open { margin-left: auto; align-self: center; }
+.speak-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 12px 0 6px;
+  padding: 8px 10px;
+  background: var(--ai-soft);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius);
+}
+.speak-btn {
+  flex: none;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--ai);
+  background: var(--surface);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.speak-btn:hover { background: #fff; border-color: var(--ai); }
+.speak-btn.main { width: 34px; font-size: 14px; }
+.speak-main { flex: 1 1 260px; min-width: 180px; }
+.speak-line { display: flex; align-items: baseline; gap: 8px; }
+.speak-time { flex: none; font-size: 12px; color: var(--ai); font-variant-numeric: tabular-nums; }
+.speak-now {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.speak-now.bad { color: var(--bad); }
+.speak-track {
+  position: relative;
+  margin-top: 5px;
+  height: 4px;
+  background: rgba(83, 70, 184, 0.15);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.speak-track:hover { background: rgba(83, 70, 184, 0.25); }
+.speak-track > i {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--ai);
+  border-radius: 2px;
+  transition: width 0.15s linear;
+}
+/* 段落刻度：进度条上的短竖线，悬停显示段名 */
+.speak-marks { position: absolute; inset: 0; pointer-events: none; }
+.speak-marks > u {
+  position: absolute;
+  top: -3px;
+  width: 1px;
+  height: 10px;
+  background: rgba(83, 70, 184, 0.55);
+}
+.speak-select {
+  flex: none;
+  padding: 3px 6px;
+  font-size: 12px;
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+}
+.speak-voice { flex: none; font-size: 12px; color: var(--muted); }
+
+/* 语音播报配置页 */
+.tts-engines { display: grid; gap: 8px; margin: 12px 0; }
+.tts-engine {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  align-items: center;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.tts-engine:hover { border-color: var(--border-strong); }
+.tts-engine.on { border-color: var(--ai-border); background: var(--ai-soft); }
+.tts-engine input { grid-row: span 2; }
+.tts-engine-name { font-size: 14px; font-weight: 500; }
+.tts-engine-desc { font-size: 12px; color: var(--muted); line-height: 1.6; }
+.tts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 12px; }
+.tts-check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
+.tts-hint { margin-top: 6px; }
+.tts-notes { margin: 8px 0 0; padding-left: 18px; font-size: 13px; line-height: 1.9; color: var(--text-2); }
+.muted.bad { color: var(--bad); }
+@media (max-width: 640px) {
+  .speak-bar { top: 0; }
+  .speak-main { flex-basis: 100%; order: 9; }
+  .speak-voice { display: none; }
+}

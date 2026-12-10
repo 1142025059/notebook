@@ -2,10 +2,12 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -20,9 +22,10 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .ai import chat_turn
+from .ai import tts as tts_service
 from .ai.capabilities import (DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
-                              get_scheme, get_schemes, supports_thinking,
+                              get_scheme, get_schemes, is_tts, supports_thinking,
                               supports_tools, uses_embeddings, visible_capabilities)
 from .ai.kb_tools import DEFAULT_TOOL_NAMES, TOOL_NAMES, tool_catalog
 from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
@@ -420,7 +423,19 @@ def markdown_preview(body: PreviewIn):
 def ai_config_page(request: Request):
     """能力列表：每个能力一张小卡片（标题 + 简短介绍 + 配置概况），点进去做实际配置。"""
     cards = []
+    with db() as conn:
+        # 语音播报没有「配置几条模型」，卡片上显示的是当前音色和引擎
+        tts_settings = tts_service.load_settings(conn)
     for cap in visible_capabilities():
+        if is_tts(cap["key"]):
+            cards.append({
+                **cap, "configured": True, "count": 0, "model": "",
+                "state_text": (
+                    f"{tts_service.voice_label(tts_settings['edge_voice'])} · "
+                    f"{tts_service.ENGINE_LABELS.get(tts_settings['engine'], '自动')}"
+                ),
+            })
+            continue
         active_scheme = get_active_scheme(cap["key"])
         configs = get_capability_configs(cap["key"], active_scheme)
         complete = [
@@ -568,6 +583,28 @@ async def ai_model_test(request: Request):
     return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
 
 
+def _render_tts_config(request: Request, saved_note: str = "", error: str = ""):
+    """语音播报配置页：引擎 / 音色 / 语速 / 是否连题干一起念。
+
+    这个能力没有接口地址和 API Key（edge-tts 不需要），所以不走
+    ai_config_detail.html 那套「全局配置 + 模型」的表单。
+    """
+    with db() as conn:
+        settings = tts_service.load_settings(conn)
+    return page(
+        request, "ai_config_tts.html",
+        cap=get_capability("tts"),
+        settings=settings,
+        voices=tts_service.EDGE_VOICES,
+        rate_choices=tts_service.RATE_CHOICES,
+        engine_labels=tts_service.ENGINE_LABELS,
+        current_voice_label=tts_service.voice_label(settings["edge_voice"]),
+        cache=tts_service.cache_stats(),
+        saved_note=saved_note,
+        error=error,
+    )
+
+
 def _render_ai_config_detail(request: Request, capability: str, scheme: str = "",
                              saved_note: str = "", error: str = ""):
     cap = get_capability(capability)
@@ -688,6 +725,13 @@ def ai_config_detail_page(request: Request, capability: str):
     if cap.get("hidden"):
         # 由所属模块自己维护的能力（相似题向量模型）：配置入口在那边
         return redirect(cap.get("owner_url") or "/ai-config")
+    if is_tts(capability):
+        # 语音播报没有 API 配置/提示词，渲染单独一页
+        return _render_tts_config(
+            request,
+            saved_note=request.query_params.get("note", ""),
+            error=request.query_params.get("error", ""),
+        )
     return _render_ai_config_detail(
         request, capability, scheme=request.query_params.get("scheme", ""))
 
@@ -1796,6 +1840,8 @@ def question_detail(request: Request, question_id: int):
         # 打开详情就记一条浏览历史：一题只留一条，重复访问只刷新时间
         record_view(conn, question_id)
         trash = trash_service.state(conn)
+        # 语音播报的默认引擎/音色：播放条和朗读按钮都要用
+        tts = tts_service.load_settings(conn)
     # 面包屑只保留一条链：题库/分类/题目 或 题库/清单/题目；
     # 清单不在了就退回分类那条链，避免点进去落到空页面
     if origin == "list" and question_set is not None:
@@ -1817,6 +1863,8 @@ def question_detail(request: Request, question_id: int):
                 answer=answer, review=review,
                 versions=versions, review_versions=review_versions,
                 reference=reference, reference_versions=reference_versions,
+                tts=tts,
+                tts_voice_label=tts_service.voice_label(tts["edge_voice"]),
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""),
                 debates=debates, debate_verdict_labels=DEBATE_VERDICT_LABELS,
@@ -2562,6 +2610,184 @@ class ReferenceDebateIn(BaseModel):
     content: str = ""
     # 思考模式：按轮开关，前端随本轮发言一起下发；只影响这一轮的辩论
     thinking: bool = False
+
+
+@app.post("/ai-config/tts/settings")
+async def ai_tts_settings_save(request: Request):
+    """保存语音播报设置。这个能力不调大模型，保存不会产生费用。"""
+    form = await request.form()
+    with db() as conn:
+        saved = tts_service.save_settings(conn, {key: form.get(key) for key in form.keys()})
+    note = (f"已保存：{tts_service.ENGINE_LABELS.get(saved['engine'], '自动')}"
+            f" · {tts_service.voice_label(saved['edge_voice'])}")
+    return RedirectResponse(f"/ai-config/tts?{urlencode({'note': note})}", status_code=303)
+
+
+@app.post("/ai-config/tts/cache/clear")
+def ai_tts_cache_clear():
+    """清空合成缓存：换音色/改答案之后旧文件就没用了，随时可以删。"""
+    count = tts_service.clear_cache()
+    return RedirectResponse(
+        f"/ai-config/tts?{urlencode({'note': f'已清理 {count} 段缓存'})}",
+        status_code=303,
+    )
+
+
+# 一次朗读最多送多少段 / 多少字：防止有人把整本书贴进来合成
+TTS_MAX_SEGMENTS = 60
+TTS_MAX_CHARS = 12000
+_TTS_VOICE_RE = re.compile(r"^[a-zA-Z]{2,3}-[A-Za-z0-9-]{2,24}Neural$")
+_TTS_RATE_RE = re.compile(r"^[+-]\d{1,3}%$")
+
+
+@app.post("/tts/build")
+async def tts_build(request: Request):
+    """整篇合成：逐段合成后拼成一个 mp3，返回一条可直接拖动的音轨。
+
+    这是业界常规做法——对外只给一个完整音频文件，播放、拖动、缓存复用都由
+    这个文件负责，前端不需要做分段调度。段落信息（字符数）另外返回，前端按
+    字数比例算出各段的起始时间，用来在进度条上标刻度、点段落跳转。
+
+    命中整篇缓存时瞬间返回；否则逐段合成（单段缓存仍然有效，重复段不重合成）。
+    """
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="请求体不是合法 JSON")
+    texts = payload.get("texts") or []
+    voice = (payload.get("voice") or "").strip()
+    rate = (payload.get("rate") or "+0%").strip()
+    if not isinstance(texts, list) or not texts:
+        raise HTTPException(status_code=400, detail="没有要合成的文本")
+    segments = [str(t or "").strip() for t in texts][:TTS_MAX_SEGMENTS]
+    segments = [t for t in segments if t]
+    if not segments:
+        raise HTTPException(status_code=400, detail="没有要合成的文本")
+    total_chars = sum(len(t) for t in segments)
+    if total_chars > TTS_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="这段内容太长了，先只念一部分")
+    if not _TTS_VOICE_RE.match(voice):
+        raise HTTPException(status_code=400, detail="音色名称不合法")
+    if not _TTS_RATE_RE.match(rate):
+        raise HTTPException(status_code=400, detail="语速参数不合法")
+
+    def sse():
+        total = len(segments)
+        name = tts_service.full_audio_name(segments, voice, rate)
+        cached = tts_service.resolve_audio(name) is not None
+        yield _sse_event("progress", {"i": 0, "total": total, "cached": cached})
+        if cached:
+            yield _sse_event("ready", {
+                "url": f"/tts/audio/{name}",
+                "chars": total_chars,
+                "cached": True,
+                "blocks": [{"chars": len(t)} for t in segments],
+            })
+            return
+
+        parts = [b""] * len(segments)
+        # 并发合成：6 段串行要 9 秒左右，等太久用户会以为卡死；而且拖到那时
+        # 浏览器的「用户触发」已经过期，自动播放会被拦。4 路并发把等待压到 3 秒内。
+        with ThreadPoolExecutor(max_workers=min(4, len(segments))) as pool:
+            futures = {
+                pool.submit(tts_service.synthesize_edge, text, voice, rate): idx
+                for idx, text in enumerate(segments)
+            }
+            finished = 0
+            for future in as_completed(futures):
+                idx = futures[future]
+                try:
+                    data, _ = future.result()
+                except tts_service.TTSError as exc:
+                    yield _sse_event("error", {"error": str(exc)})
+                    return
+                parts[idx] = data
+                finished += 1
+                yield _sse_event("progress", {"i": finished, "total": total, "cached": False})
+        blob = b"".join(parts)
+        if not blob:
+            yield _sse_event("error", {"error": "合成结果为空"})
+            return
+        tts_service.save_full(name, blob)
+        yield _sse_event("ready", {
+            "url": f"/tts/audio/{name}",
+            "chars": total_chars,
+            "cached": False,
+            "blocks": [{"chars": len(t)} for t in segments],
+        })
+
+    return StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/tts/prepare")
+async def tts_prepare(request: Request):
+    """把前端切好的句子逐段合成 mp3，用 SSE 边合成边下发。
+
+    为什么逐段下发：一份参考答案 6~10 句，全部合成完要好几秒。第一段回来就能
+    开播，后面的边播边到；命中缓存的段几乎不花时间。
+    """
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="请求体不是合法 JSON")
+    texts = payload.get("texts") or []
+    voice = (payload.get("voice") or "").strip()
+    rate = (payload.get("rate") or "+0%").strip()
+    if not isinstance(texts, list) or not texts:
+        raise HTTPException(status_code=400, detail="没有要合成的文本")
+    segments = [str(t or "").strip() for t in texts][:TTS_MAX_SEGMENTS]
+    segments = [t for t in segments if t]
+    if not segments:
+        raise HTTPException(status_code=400, detail="没有要合成的文本")
+    if sum(len(t) for t in segments) > TTS_MAX_CHARS:
+        raise HTTPException(status_code=400, detail="这段内容太长了，先只念一部分")
+    if not _TTS_VOICE_RE.match(voice):
+        raise HTTPException(status_code=400, detail="音色名称不合法")
+    if not _TTS_RATE_RE.match(rate):
+        raise HTTPException(status_code=400, detail="语速参数不合法")
+
+    def sse():
+        index = 0
+        chars = 0
+        for src, text in enumerate(segments):
+            # 前端一句一般在 300 字以内；这里再兜一层 600 字硬上限（多数 TTS 的上限）
+            for piece in tts_service.split_long(text, tts_service.SEGMENT_HARD_LIMIT):
+                try:
+                    name = tts_service.audio_name(piece, voice, rate)
+                    _, cached = tts_service.ensure_audio(piece, voice, rate)
+                except tts_service.TTSError as exc:
+                    yield _sse_event("error", {"error": str(exc)})
+                    return
+                chars += len(piece)
+                yield _sse_event("seg", {
+                    "i": index, "src": src,
+                    "url": f"/tts/audio/{name}",
+                    "chars": len(piece), "cached": cached,
+                })
+                index += 1
+        yield _sse_event("done", {"segments": index, "chars": chars})
+
+    return StreamingResponse(
+        sse(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/tts/audio/{name}")
+def tts_audio(name: str):
+    """取合成好的 mp3。文件名是内容哈希，可以放心长缓存。"""
+    path = tts_service.resolve_audio(name)
+    if path is None:
+        raise HTTPException(status_code=404, detail="音频不存在或已清理")
+    return FileResponse(
+        path, media_type="audio/mpeg",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @app.post("/questions/{question_id}/reference/debate/stream")

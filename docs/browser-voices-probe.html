@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浏览器语音探测</title>
+<style>
+body{font:14px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;margin:24px;color:#222}
+h1{font-size:16px}
+code{background:#f3f2ee;padding:1px 4px;border-radius:3px}
+table{border-collapse:collapse;margin-top:12px}
+td,th{border:1px solid #ddd;padding:4px 10px;text-align:left;font-size:13px}
+.zhm{background:#eaf3de}
+button{padding:6px 14px;margin-top:14px}
+</style>
+</head>
+<body>
+<h1>浏览器语音探测</h1>
+<p>UA：<code id="ua"></code></p>
+<p>中文语音数量：<b id="zhCount">-</b> / 总语音数量：<b id="total">-</b></p>
+<table id="tbl"><thead><tr><th>名称</th><th>语言</th><th>localService</th><th>default</th></tr></thead><tbody></tbody></table>
+<button id="play">念一句试试</button>
+<p id="msg"></p>
+<script>
+var out = [];
+function render() {
+  var vs = speechSynthesis.getVoices();
+  document.getElementById('ua').textContent = navigator.userAgent;
+  document.getElementById('total').textContent = vs.length;
+  var zh = vs.filter(function (v) { return /zh|Chinese/i.test(v.lang + ' ' + v.name); });
+  document.getElementById('zhCount').textContent = zh.length;
+  var tb = document.querySelector('#tbl tbody');
+  tb.innerHTML = '';
+  vs.forEach(function (v) {
+    var tr = document.createElement('tr');
+    if (/zh|Chinese/i.test(v.lang + ' ' + v.name)) tr.className = 'zhm';
+    [v.name, v.lang, v.localService ? '本地' : '在线', v.default ? '默认' : ''].forEach(function (t) {
+      var td = document.createElement('td'); td.textContent = t; tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  });
+  out = vs.map(function (v) { return v.name + ' | ' + v.lang + ' | ' + (v.localService ? 'local' : 'online'); });
+  var pre = document.createElement('pre');
+  pre.id = 'raw';
+  pre.textContent = 'RAW:' + out.join('\n');
+  document.body.appendChild(pre);
+}
+speechSynthesis.onvoiceschanged = render;
+render();
+setTimeout(render, 800);
+setTimeout(render, 2000);
+document.getElementById('play').onclick = function () {
+  var vs = speechSynthesis.getVoices();
+  var v = vs.filter(function (x) { return /zh[-_]CN/i.test(x.lang); })[0];
+  if (!v) { document.getElementById('msg').textContent = '没有中文语音'; return; }
+  var u = new SpeechSynthesisUtterance('这是语音播报测试，拥塞窗口是什么。');
+  u.voice = v; u.lang = v.lang; u.rate = 1;
+  u.onend = function () { document.getElementById('msg').textContent = '念完了：' + v.name; };
+  document.getElementById('msg').textContent = '正在用 ' + v.name + ' 念…';
+  speechSynthesis.speak(u);
+};
+</script>
+</body>
+</html>

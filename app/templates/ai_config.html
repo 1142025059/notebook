@@ -18,7 +18,9 @@
     <div class="cap-name">{{ cap.name }}<span class="badge aicap-kind">{{ cap.kind }}</span></div>
     <div class="cap-desc">{{ cap.desc }}</div>
     <div class="cap-state">
-      {% if cap.configured %}
+      {% if cap.state_text %}
+      <span class="badge badge-mastered">{{ cap.state_text }}</span>
+      {% elif cap.configured %}
       <span class="badge badge-mastered">已配置 {{ cap.count }} 条</span>
       <span class="cap-model">{{ cap.model }}{% if cap.count > 1 %} 等{% endif %}</span>
       {% else %}

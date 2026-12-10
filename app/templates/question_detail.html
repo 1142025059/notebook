@@ -374,7 +374,12 @@
 
 {# 参考答案：只看题目、不看用户回答，和评审（有分数）相互独立——
    可以只有它没有评审，也可以反过来。正文默认折叠成一行标题，点开才铺开。 #}
-<section class="card reference-block">
+<section class="card reference-block"
+         {% if reference %}data-speak-root
+         data-speech="{{ reference.content }}"
+         data-speech-question="{{ question.title if tts.read_question else '' }}"
+         data-speech-voice="{{ tts.edge_voice }}"
+         data-speech-voice-label="{{ tts_voice_label }}"{% endif %}>
   <h2 class="section-title">参考答案</h2>
   {% if edit_reference %}
   <form class="stack" method="post" action="/questions/{{ question.id }}/reference/save"
@@ -414,7 +419,36 @@
     <summary>
       <span class="fold-label">参考答案</span>
       <span class="fold-meta">{{ reference.content|length }} 字 · <span class="fold-hint"></span></span>
+      {# 朗读按钮放在 summary 里：听答案就是「读这份答案」的辅助，不该和下面的操作按钮混在一起 #}
+      <button class="btn small speak-open" type="button" data-speak-open
+              title="用语音把这份参考答案念出来">朗读</button>
     </summary>
+    {# 播放条：默认隐藏，点「朗读」展开；sticky 是为了长答案滚动时还能操作 #}
+    <div class="speak-bar" data-speak-bar hidden>
+      <button class="speak-btn main" type="button" data-speak-toggle title="播放 / 暂停">▶</button>
+      <button class="speak-btn" type="button" data-speak-back title="回退 15 秒">−15s</button>
+      <button class="speak-btn" type="button" data-speak-fwd title="快进 15 秒">+15s</button>
+      <div class="speak-main">
+        <div class="speak-line">
+          <span class="speak-time" data-speak-time>00:00 / 00:00</span>
+          <span class="speak-now" data-speak-now></span>
+        </div>
+        <div class="speak-track" data-speak-track title="点任意位置跳转">
+          <i data-speak-fill></i><span class="speak-marks" data-speak-marks></span>
+        </div>
+      </div>
+      <select class="speak-select" data-speak-rate title="语速">
+        {% for value, label in [('-30%', '0.7×'), ('-15%', '0.85×'), ('+0%', '1.0×'), ('+20%', '1.2×'), ('+50%', '1.5×')] %}
+        <option value="{{ value }}" {% if tts.edge_rate == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <select class="speak-select" data-speak-engine title="语音引擎">
+        <option value="auto" {% if tts.engine == 'auto' %}selected{% endif %}>自动</option>
+        <option value="edge" {% if tts.engine == 'edge' %}selected{% endif %}>服务端</option>
+        <option value="browser" {% if tts.engine == 'browser' %}selected{% endif %}>浏览器</option>
+      </select>
+      <span class="speak-voice" data-speak-voice></span>
+    </div>
     {% if reference.reasoning %}
     {# 思考模式的思考过程：跟着正文一起折叠，不占阅读版面 #}
     <details class="fold">
@@ -822,6 +856,11 @@
 // 弹层逻辑都在 static/app.js：defer 脚本保证在 DOMContentLoaded 之前执行完，
 // 这里等 DOM 就绪再接线，nbDebate / nbGenStream 一定已经存在。
 document.addEventListener('DOMContentLoaded', function () {
+  // ---- 语音播报：参考答案的「朗读」，播放条逻辑都在 nbSpeak 里 ----
+  if (window.nbSpeak) {
+    var speakRoot = document.querySelector('[data-speak-root]');
+    if (speakRoot) window.nbSpeak(speakRoot);
+  }
   // ---- 辩论：评审、参考答案各接一套，id 前缀不同，互不干扰 ----
   if (window.nbDebate) {
     if (document.getElementById('debate-open')) {
