@@ -30,6 +30,46 @@ data-confirm="{% if trash and trash.full %}垃圾箱已满（{{ trash.count }}/{
 <span class="score score-{{ cls }}">{{ value }}<small>/5</small></span>
 {%- endmacro %}
 
+{# 语音播报：root 上的 data 属性 + 播放条，题目 / 我的回答 / 参考答案三处复用。
+   走同一个 nbSpeak，元素靠 data-speak-* 在各自容器内查找，不需要区分 id。 #}
+{% macro speak_root(tts, text, edge_label, qwen_label) -%}
+data-speak-root
+data-speech="{{ text }}"
+data-speech-voice="{{ tts.edge_voice }}"
+data-speech-voice-label="{{ edge_label }}"
+data-speech-qwen-voice="{{ tts.qwen_voice }}"
+data-speech-qwen-label="{{ qwen_label }}"
+{%- endmacro %}
+
+{% macro speak_bar(tts) -%}
+<div class="speak-bar" data-speak-bar hidden>
+  <button class="speak-btn main" type="button" data-speak-toggle title="播放 / 暂停">▶</button>
+  <button class="speak-btn" type="button" data-speak-back title="回退 15 秒">−15s</button>
+  <button class="speak-btn" type="button" data-speak-fwd title="快进 15 秒">+15s</button>
+  <div class="speak-main">
+    <div class="speak-line">
+      <span class="speak-time" data-speak-time>00:00 / 00:00</span>
+      <span class="speak-now" data-speak-now></span>
+    </div>
+    <div class="speak-track" data-speak-track title="点任意位置跳转">
+      <i data-speak-fill></i><span class="speak-marks" data-speak-marks></span>
+    </div>
+  </div>
+  <select class="speak-select" data-speak-rate title="语速">
+    {% for value, label in [('-30%', '0.7×'), ('-15%', '0.85×'), ('+0%', '1.0×'), ('+20%', '1.2×'), ('+50%', '1.5×')] %}
+    <option value="{{ value }}" {% if tts.edge_rate == value %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  <select class="speak-select" data-speak-engine title="语音引擎">
+    <option value="auto" {% if tts.engine == 'auto' %}selected{% endif %}>自动</option>
+    <option value="edge" {% if tts.engine == 'edge' %}selected{% endif %}>edge</option>
+    <option value="qwen" {% if tts.engine == 'qwen' %}selected{% endif %}>qwen</option>
+    <option value="browser" {% if tts.engine == 'browser' %}selected{% endif %}>浏览器</option>
+  </select>
+  <span class="speak-voice" data-speak-voice></span>
+</div>
+{%- endmacro %}
+
 {# 提交来源：agent + model 两个标签，任一为空都按「未记录」显示。
    MCP 客户端主动上报 model，agent 缺省由服务端从握手 clientInfo 补齐。 #}
 {% macro provenance(agent, model, label='来源') -%}

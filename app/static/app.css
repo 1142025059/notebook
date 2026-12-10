@@ -2787,6 +2787,10 @@ body.lightbox-open { overflow: hidden; }
    不抢占页面其它位置；配色沿用紫色（AI 动作）而不是蓝色。
    ============================================================ */
 .speak-open { margin-left: auto; align-self: center; }
+/* 标题行：标题在左，朗读按钮在右 */
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.card-head .section-title { margin: 0 0 8px; }
+.speak-head { display: flex; justify-content: flex-end; margin: 4px 0 0; }
 .speak-bar {
   position: sticky;
   top: 8px;

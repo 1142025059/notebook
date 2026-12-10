@@ -10,6 +10,8 @@
    - 浏览器引擎是另一条路：speechSynthesis 拿不到真实时长，进度退化成「第 N / M 段」。
    ============================================================ */
 (function () {
+  // 页面上有三个地方能播（题目 / 我的回答 / 参考答案），同时响会叠音
+  var activeSpeaker = null;
   var RATE_SPEED = { '-30%': 0.7, '-15%': 0.85, '+0%': 1, '+20%': 1.2, '+50%': 1.5 };
   var BLOCK_LIMIT = 500;   // 一块的字符上限：低于后端 600 的硬上限，保证一块就是一段 mp3
 
@@ -209,6 +211,7 @@
   function make(root) {
     var bar = root.querySelector('[data-speak-bar]');
     if (!bar) return null;
+    var api = null;   // 函数声明会提升，这里先留个引用位
 
     var timeEl = bar.querySelector('[data-speak-time]');
     var nowEl = bar.querySelector('[data-speak-now]');
@@ -253,6 +256,13 @@
     };
 
     function speed() { return RATE_SPEED[st.rate] || 1; }
+
+    function claim() {
+      if (activeSpeaker && activeSpeaker !== api) {
+        try { activeSpeaker.stop(); } catch (_) {}
+      }
+      activeSpeaker = api;
+    }
 
     function note(text, isErr) {
       if (!nowEl) return;
@@ -494,6 +504,7 @@
     function finish() {
       st.playing = false;
       st.paused = false;
+      if (activeSpeaker === api) activeSpeaker = null;
       paint();
       note('念完了');
     }
@@ -505,6 +516,7 @@
       st.playing = false;
       st.paused = false;
       st.active = -1;
+      if (activeSpeaker === api) activeSpeaker = null;
       paint();
     }
 
@@ -535,7 +547,7 @@
 
     function toggle() {
       if (!ensureBlocks()) return;
-      if (st.paused) { resume(); return; }
+      if (st.paused) { claim(); resume(); return; }
       if (st.playing) { pause(); return; }
 
       st.engine = engineEl ? engineEl.value : st.engine;
@@ -548,6 +560,7 @@
         st.active = -1;
         st.playing = false;
       }
+      claim();
       if (target === 'browser') {
         st.browserVoice = pickBrowserVoice();
         if (!st.browserVoice) {
@@ -661,7 +674,8 @@
     }
 
     paint();
-    return { toggle: toggle, stop: stopAll };
+    api = { toggle: toggle, stop: stopAll };
+    return api;
   }
 
   window.nbSpeak = function (root) { return make(root); };
