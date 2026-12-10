@@ -357,8 +357,9 @@
       note('正在合成语音…');
       paint();
       var texts = st.blocks.map(function (b) { return b.text; });
+      var voice = st.engineActive === 'qwen' ? st.qwenVoice : st.voice;
       streamBuild(
-        st.engineActive, texts, st.voice, st.rate,
+        st.engineActive, texts, voice, st.rate,
         function (p) {
           note(p.cached ? '命中缓存，正在加载…'
             : ('正在合成 ' + Math.min(p.i + 1, p.total) + ' / ' + p.total + ' 段…'));
@@ -666,10 +667,10 @@
   window.nbSpeak = function (root) { return make(root); };
 
   // 配置页的「试听」：合成一句就播，不经过播放条
-  window.nbSpeak.preview = function (text, voice, rate, onState) {
+  window.nbSpeak.preview = function (engine, text, voice, rate, onState) {
     var audio = new Audio();
     var started = false;
-    streamBuild('edge', [text], voice, rate, function () {}, function (data) {
+    streamBuild(engine === 'qwen' ? 'qwen' : 'edge', [text], voice, rate, function () {}, function (data) {
       if (started) return;
       started = true;
       audio.src = data.url;

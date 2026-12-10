@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import struct
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -82,18 +83,60 @@ EDGE_VOICES = [
 
 VOICE_IDS = {v["id"] for v in EDGE_VOICES}
 
-# qwen3-tts-flash 的音色。只收已知能念中文的几个，名字后是官方中文名；
-# 风格（成熟/知性）不写死，听感因人而异，配置页有「试听」自己判断。
+# qwen3-tts-flash 的音色：官方音色列表（2026-11 版）全量导入，名字与描述照官方写。
+# 每组第一项是它自己的分组标签，配置页按这个分 optgroup。
 QWEN_VOICES = [
-    {"id": "Cherry", "name": "Cherry", "tag": "芊悦 · 默认"},
-    {"id": "Serena", "name": "Serena", "tag": "苏瑶"},
-    {"id": "Chelsie", "name": "Chelsie", "tag": "千雪"},
-    {"id": "Momo", "name": "Momo", "tag": "茉兔"},
-    {"id": "Vivian", "name": "Vivian", "tag": "十三"},
-    {"id": "Ethan", "name": "Ethan", "tag": "晨煦 · 男"},
-    {"id": "Moon", "name": "Moon", "tag": "月白 · 男"},
-    {"id": "Kai", "name": "Kai", "tag": "凯 · 男"},
-    {"id": "Nofish", "name": "Nofish", "tag": "不吃鱼 · 男"},
+    # —— 普通话 · 女 ——
+    {"id": "Cherry", "name": "芊悦", "gender": "女", "lang": "普通话", "desc": "阳光积极、亲切自然小姐姐"},
+    {"id": "Serena", "name": "苏瑶", "gender": "女", "lang": "普通话", "desc": "温柔小姐姐"},
+    {"id": "Katerina", "name": "卡捷琳娜", "gender": "女", "lang": "普通话", "desc": "御姐音色，韵律回味十足"},
+    {"id": "Maia", "name": "四月", "gender": "女", "lang": "普通话", "desc": "知性与温柔的碰撞"},
+    {"id": "Chelsie", "name": "千雪", "gender": "女", "lang": "普通话", "desc": "二次元虚拟女友"},
+    {"id": "Momo", "name": "茉兔", "gender": "女", "lang": "普通话", "desc": "撒娇搞怪，逗你开心"},
+    {"id": "Vivian", "name": "十三", "gender": "女", "lang": "普通话", "desc": "拽拽的、可爱的小暴躁"},
+    {"id": "Bella", "name": "萌宝", "gender": "女", "lang": "普通话", "desc": "喝酒不打醉拳的小萝莉"},
+    {"id": "Jennifer", "name": "詹妮弗", "gender": "女", "lang": "普通话", "desc": "品牌级、电影质感般美语女声"},
+    {"id": "Mia", "name": "乖小妹", "gender": "女", "lang": "普通话", "desc": "温顺如春水，乖巧如初雪"},
+    {"id": "Bellona", "name": "燕铮莺", "gender": "女", "lang": "普通话", "desc": "声音洪亮、吐字清晰，字正腔圆"},
+    {"id": "Bunny", "name": "萌小姬", "gender": "女", "lang": "普通话", "desc": "萌属性爆棚的小萝莉"},
+    {"id": "Elias", "name": "墨讲师", "gender": "女", "lang": "普通话", "desc": "学科严谨又善讲，适合讲课"},
+    {"id": "Nini", "name": "邻家妹妹", "gender": "女", "lang": "普通话", "desc": "又软又黏的甜妹音"},
+    {"id": "Seren", "name": "小婉", "gender": "女", "lang": "普通话", "desc": "温和舒缓，适合助眠"},
+    {"id": "Stella", "name": "少女阿月", "gender": "女", "lang": "普通话", "desc": "甜到发腻的迷糊少女音"},
+    {"id": "Sonrisa", "name": "索尼莎", "gender": "女", "lang": "普通话", "desc": "热情开朗的拉美大姐"},
+    {"id": "Sohee", "name": "素熙", "gender": "女", "lang": "普通话", "desc": "温柔开朗的韩国欧尼"},
+    {"id": "Ono Anna", "name": "小野杏", "gender": "女", "lang": "普通话", "desc": "鬼灵精怪的青梅竹马"},
+    # —— 普通话 · 男 ——
+    {"id": "Ethan", "name": "晨煦", "gender": "男", "lang": "普通话", "desc": "标准普通话，带部分北方口音"},
+    {"id": "Moon", "name": "月白", "gender": "男", "lang": "普通话", "desc": "率性帅气"},
+    {"id": "Kai", "name": "凯", "gender": "男", "lang": "普通话", "desc": "耳朵的一场 SPA"},
+    {"id": "Nofish", "name": "不吃鱼", "gender": "男", "lang": "普通话", "desc": "不会翘舌音的设计师"},
+    {"id": "Ryan", "name": "甜茶", "gender": "男", "lang": "普通话", "desc": "节奏拉满，戏感炸裂"},
+    {"id": "Aiden", "name": "艾登", "gender": "男", "lang": "普通话", "desc": "精通厨艺的美语大男孩"},
+    {"id": "Eldric Sage", "name": "沧明子", "gender": "男", "lang": "普通话", "desc": "沉稳睿智的老者"},
+    {"id": "Mochi", "name": "沙小弥", "gender": "男", "lang": "普通话", "desc": "聪明伶俐的小大人"},
+    {"id": "Vincent", "name": "田叔", "gender": "男", "lang": "普通话", "desc": "沙哑烟嗓，江湖气"},
+    {"id": "Neil", "name": "阿闻", "gender": "男", "lang": "普通话", "desc": "字正腔圆的新闻主持人"},
+    {"id": "Arthur", "name": "徐大爷", "gender": "男", "lang": "普通话", "desc": "质朴嗓音，讲奇闻异事"},
+    {"id": "Pip", "name": "顽屁小孩", "gender": "男", "lang": "普通话", "desc": "调皮捣蛋的童声"},
+    {"id": "Bodega", "name": "博德加", "gender": "男", "lang": "普通话", "desc": "热情的西班牙大叔"},
+    {"id": "Alek", "name": "阿列克", "gender": "男", "lang": "普通话", "desc": "战斗民族的冷与暖"},
+    {"id": "Dolce", "name": "多尔切", "gender": "男", "lang": "普通话", "desc": "慵懒的意大利大叔"},
+    {"id": "Lenn", "name": "莱恩", "gender": "男", "lang": "普通话", "desc": "理性底色，叛逆细节"},
+    {"id": "Emilien", "name": "埃米尔安", "gender": "男", "lang": "普通话", "desc": "浪漫的法国大哥哥"},
+    {"id": "Andre", "name": "安德雷", "gender": "男", "lang": "普通话", "desc": "声音磁性、沉稳"},
+    {"id": "Radio Gol", "name": "拉迪奥·戈尔", "gender": "男", "lang": "普通话", "desc": "足球解说腔"},
+    # —— 方言 ——
+    {"id": "Jada", "name": "上海-阿珍", "gender": "女", "lang": "上海话", "desc": "风风火火的沪上阿姐"},
+    {"id": "Dylan", "name": "北京-晓东", "gender": "男", "lang": "北京话", "desc": "胡同里长大的少年"},
+    {"id": "Li", "name": "南京-老李", "gender": "男", "lang": "南京话", "desc": "耐心的瑜伽老师"},
+    {"id": "Marcus", "name": "陕西-秦川", "gender": "男", "lang": "陕西话", "desc": "心实声沉的老陕"},
+    {"id": "Roy", "name": "闽南-阿杰", "gender": "男", "lang": "闽南语", "desc": "诙谐直爽的台湾哥仔"},
+    {"id": "Peter", "name": "天津-李彼得", "gender": "男", "lang": "天津话", "desc": "天津相声捧哏"},
+    {"id": "Sunny", "name": "四川-晴儿", "gender": "女", "lang": "四川话", "desc": "甜到心里的川妹子"},
+    {"id": "Eric", "name": "四川-程川", "gender": "男", "lang": "四川话", "desc": "跳脱市井的成都男子"},
+    {"id": "Rocky", "name": "粤语-阿强", "gender": "男", "lang": "粤语", "desc": "幽默风趣，在线陪聊"},
+    {"id": "Kiki", "name": "粤语-阿清", "gender": "女", "lang": "粤语", "desc": "甜美的港妹闺蜜"},
 ]
 
 QWEN_VOICE_IDS = {v["id"] for v in QWEN_VOICES}
@@ -175,6 +218,104 @@ def qwen_voice_label(voice_id: str) -> str:
         if item["id"] == voice_id:
             return item["name"]
     return voice_id or "Cherry"
+
+
+# ---------- 音色目录（配置页用） ----------
+
+_LOCALE_LABELS = {
+    "zh": "中文", "en": "英语", "ja": "日语", "ko": "韩语", "fr": "法语",
+    "de": "德语", "es": "西班牙语", "pt": "葡萄牙语", "it": "意大利语",
+    "ru": "俄语", "ar": "阿拉伯语", "hi": "印地语", "nl": "荷兰语",
+    "pl": "波兰语", "tr": "土耳其语", "sv": "瑞典语", "da": "丹麦语",
+}
+
+_EDGE_LABELS = {v["id"]: v["name"] for v in EDGE_VOICES}
+_EDGE_CACHE: dict = {"at": 0.0, "list": []}
+
+
+def _locale_of(short_id: str) -> str:
+    """zh-CN-XiaoxiaoNeural → zh-CN；zh-CN-liaoning-XiaobeiNeural → zh-CN-liaoning。"""
+    parts = short_id.split("-")
+    if len(parts) >= 4 and parts[2] in (
+            "liaoning", "shaanxi", "sichuan", "henan", "hunan", "gansu", "guangdong"):
+        return "-".join(parts[:3])
+    return "-".join(parts[:2])
+
+
+def _display_name(short_id: str) -> str:
+    if short_id in _EDGE_LABELS:
+        return _EDGE_LABELS[short_id]
+    return (short_id.split("-")[-1].replace("Neural", "") or short_id)
+
+
+def all_edge_voices() -> list[dict]:
+    """edge 朗读白名单里的全部音色（约 315 个，多语种）。
+
+    这个目录由微软的接口给，不同 Edge 版本会变，所以运行时拉一次并按小时缓存；
+    拉不到（断网）时退回内置的中文表。内置表里有、目录里没有的（晓萱就是这样）
+    也补进来——接口认它，只是浏览器列表没暴露。
+    """
+    now = time.time()
+    if _EDGE_CACHE["list"] and now - _EDGE_CACHE["at"] < 3600:
+        return _EDGE_CACHE["list"]
+    fallback = [{"id": v["id"], "name": v["name"], "locale": _locale_of(v["id"]),
+                 "gender": v["gender"], "tag": v["tag"]} for v in EDGE_VOICES]
+    try:
+        import edge_tts
+        raw = asyncio.run(edge_tts.list_voices())
+    except Exception:  # noqa: BLE001 —— 断网/接口变了都退回内置表
+        return fallback
+    items = []
+    for row in raw:
+        short = (row.get("ShortName") or "").strip()
+        if not short.endswith("Neural"):
+            continue
+        locale = (row.get("Locale") or _locale_of(short)).strip()
+        items.append({
+            "id": short,
+            "name": _display_name(short),
+            "locale": locale,
+            "gender": row.get("Gender") or "",
+            "tag": _LOCALE_LABELS.get(locale.split("-")[0], locale),
+        })
+    known = {i["id"] for i in items}
+    for v in EDGE_VOICES:
+        if v["id"] not in known:
+            items.append({"id": v["id"], "name": v["name"], "locale": _locale_of(v["id"]),
+                          "gender": v["gender"], "tag": v["tag"]})
+    items.sort(key=lambda x: (not x["locale"].startswith("zh"), x["locale"], x["name"]))
+    _EDGE_CACHE.update(at=now, list=items)
+    return items
+
+
+def edge_voice_groups() -> list[dict]:
+    """按语言分组：中文、英语、常见语种各自一组，其余并到「其他语种」。
+
+    316 个音色如果按 locale 全拆会有七十多组，下拉没法用；合并后只剩十来组。
+    """
+    common = {"zh", "en", "ja", "ko", "fr", "de", "es", "pt", "it", "ru", "ar", "hi"}
+    groups: dict = {}
+    for item in all_edge_voices():
+        lang = item["locale"].split("-")[0]
+        groups.setdefault(lang if lang in common else "other", []).append(item)
+    out = []
+    for lang in sorted(groups, key=lambda x: (x != "zh", x != "en", x == "other", x)):
+        label = "其他语种" if lang == "other" else _LOCALE_LABELS.get(lang, lang)
+        out.append({"label": label, "voices": groups[lang]})
+    return out
+
+
+def qwen_voice_groups() -> list[dict]:
+    """普通话按性别分组，方言各自一组。"""
+    order = ["普通话 · 女", "普通话 · 男", "上海话", "北京话", "南京话", "陕西话",
+             "闽南语", "天津话", "四川话", "粤语"]
+    groups: dict = {}
+    for item in QWEN_VOICES:
+        key = item["lang"]
+        if key == "普通话":
+            key = "普通话 · " + ("女" if item["gender"] == "女" else "男")
+        groups.setdefault(key, []).append(item)
+    return [{"label": k, "voices": groups[k]} for k in order if k in groups]
 
 
 def split_long(text: str, limit: int = SEGMENT_LIMIT) -> list[str]:

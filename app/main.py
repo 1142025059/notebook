@@ -595,8 +595,8 @@ def _render_tts_config(request: Request, saved_note: str = "", error: str = ""):
         request, "ai_config_tts.html",
         cap=get_capability("tts"),
         settings=settings,
-        voices=tts_service.EDGE_VOICES,
-        qwen_voices=tts_service.QWEN_VOICES,
+        edge_voice_groups=tts_service.edge_voice_groups(),
+        qwen_voice_groups=tts_service.qwen_voice_groups(),
         providers=get_providers(),
         rate_choices=tts_service.RATE_CHOICES,
         engine_labels=tts_service.ENGINE_LABELS,
@@ -2680,7 +2680,10 @@ async def tts_build(request: Request):
     if engine == "qwen":
         with db() as conn:
             settings = tts_service.load_settings(conn)
-        voice = settings["qwen_voice"]
+        # 试听时前端会传当前选中的音色（还没保存），所以以请求里的为准
+        voice = (payload.get("voice") or "").strip() or settings["qwen_voice"]
+        if voice not in tts_service.QWEN_VOICE_IDS:
+            raise HTTPException(status_code=400, detail="这个 qwen 音色不在可用列表中")
         model = settings["qwen_model"]
         rate = ""
         if not settings["qwen_provider_id"]:

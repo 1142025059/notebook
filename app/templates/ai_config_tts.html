@@ -43,10 +43,14 @@
     <div class="tts-grid">
       <label>服务端音色
         <select name="edge_voice">
-          {% for v in voices %}
-          <option value="{{ v.id }}" {% if settings.edge_voice == v.id %}selected{% endif %}>
-            {{ v.name }} · {{ v.gender }} · {{ v.tag }}
-          </option>
+          {% for group in edge_voice_groups %}
+          <optgroup label="{{ group.label }}（{{ group.voices|length }}）">
+            {% for v in group.voices %}
+            <option value="{{ v.id }}" {% if settings.edge_voice == v.id %}selected{% endif %}>
+              {{ v.name }} · {{ v.locale }}{% if v.gender %} · {{ v.gender }}{% endif %}
+            </option>
+            {% endfor %}
+          </optgroup>
           {% endfor %}
         </select>
       </label>
@@ -61,7 +65,7 @@
       </label>
     </div>
     <p class="muted tts-hint">
-      音色名来自微软 Edge 的朗读服务（晓晓、云希那批），和 Edge 浏览器里听到的完全一致。
+      列表来自微软 Edge 的朗读白名单（含全部语种），运行时拉取；断网时只显示内置的中文音色。
     </p>
 
     {# qwen 的连接信息复用「全局配置」，这里不重复填 Key #}
@@ -88,10 +92,14 @@
         </label>
         <label>音色
           <select name="qwen_voice">
-            {% for v in qwen_voices %}
-            <option value="{{ v.id }}" {% if settings.qwen_voice == v.id %}selected{% endif %}>
-              {{ v.name }} · {{ v.tag }}
-            </option>
+            {% for group in qwen_voice_groups %}
+            <optgroup label="{{ group.label }}（{{ group.voices|length }}）">
+              {% for v in group.voices %}
+              <option value="{{ v.id }}" {% if settings.qwen_voice == v.id %}selected{% endif %}>
+                {{ v.name }}（{{ v.id }}）· {{ v.desc }}
+              </option>
+              {% endfor %}
+            </optgroup>
             {% endfor %}
           </select>
         </label>
@@ -156,12 +164,17 @@ document.addEventListener('DOMContentLoaded', function () {
 
   btn.addEventListener('click', function () {
     if (!window.nbSpeak || !window.nbSpeak.preview) return;
-    var voice = document.querySelector('select[name="edge_voice"]').value;
+    var engineInput = document.querySelector('.tts-engine input:checked');
+    var engine = engineInput ? engineInput.value : 'auto';
+    var qwen = engine === 'qwen';
+    var voice = qwen
+      ? document.querySelector('select[name="qwen_voice"]').value
+      : document.querySelector('select[name="edge_voice"]').value;
     var rate = document.querySelector('select[name="edge_rate"]').value;
     var text = '这是语音播报测试。拥塞窗口是发送方维护的一个状态变量，它随网络拥塞程度动态变化。';
-    note.textContent = '正在合成…';
+    note.textContent = qwen ? '正在用 qwen 合成（按字符计费）…' : '正在合成…';
     note.className = 'muted';
-    window.nbSpeak.preview(text, voice, rate, function (state, err) {
+    window.nbSpeak.preview(qwen ? 'qwen' : 'edge', text, voice, rate, function (state, err) {
       if (state === 'playing') note.textContent = '正在播放。听感合适就保存。';
       else if (state === 'empty') note.textContent = '没有合成出音频，换个音色再试。';
       else if (state === 'error') {
