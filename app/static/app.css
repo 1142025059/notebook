@@ -2950,6 +2950,18 @@ body.lightbox-open { overflow: hidden; }
 .usage-table th:last-child, .usage-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
 .usage-table tr:last-child td { border-bottom: none; }
 .price-table input { width: 108px; padding: 4px 6px; }
+.price-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 1.7;
+  border-radius: 999px;
+  vertical-align: 1px;
+}
+.price-tag.ref { background: var(--surface-sunken); color: var(--muted); border: 1px solid var(--border); }
+.price-tag.custom { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
+.price-tag.none { background: var(--mid-soft); color: var(--mid); border: 1px solid transparent; }
 .recent-table .row-fail td { color: var(--bad); }
 @media (max-width: 640px) {
   .usage-v { font-size: 22px; }

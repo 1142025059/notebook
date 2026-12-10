@@ -26,9 +26,19 @@ KIND_TTS = "tts"
 # 只收有据可查的；没列到的模型照记用量、金额算 0，页面上可以自己补。
 # 表里存了某个模型（哪怕全填 0）就以表为准，不会被参考价覆盖。
 DEFAULT_PRICES = {
+    # 通义千问（阿里百炼 · 华北2北京，元/百万 token）
     "qwen3.8-flash": {"input_per_1m": 0.8, "output_per_1m": 2.7, "per_1m_chars": 0.0},
     "qwen3.8-max": {"input_per_1m": 12.0, "output_per_1m": 36.0, "per_1m_chars": 0.0},
+    # 向量模型只有输入计费，输出不收费
+    "qwen3.7-text-embedding": {"input_per_1m": 0.5, "output_per_1m": 0.0, "per_1m_chars": 0.0},
+    "qwen3.7-text-embedding-flash": {"input_per_1m": 0.125, "output_per_1m": 0.0, "per_1m_chars": 0.0},
+    # 语音按字符计费（0.8 元/万字符）
     "qwen3-tts-flash": {"input_per_1m": 0.0, "output_per_1m": 0.0, "per_1m_chars": 8.0},
+    # DeepSeek 官方是美元价，按 7.1 折成人民币；填的是「低谷价」，高峰时段翻倍
+    #（低谷：工作日 9–12、14–18 点之外，含整个周末）
+    "deepseek-flash": {"input_per_1m": 1.07, "output_per_1m": 4.26, "per_1m_chars": 0.0},
+    "deepseek-v4.1-flash": {"input_per_1m": 1.07, "output_per_1m": 4.26, "per_1m_chars": 0.0},
+    "deepseek-v4-pro": {"input_per_1m": 4.69, "output_per_1m": 14.06, "per_1m_chars": 0.0},
 }
 
 # 能力的显示名，页面上按这个分组；不在表里的直接用 key
@@ -207,6 +217,7 @@ def known_models(conn) -> list[str]:
         "SELECT DISTINCT model FROM ai_usage WHERE model != ''").fetchall()}
     names.update({r["model"] for r in conn.execute(
         "SELECT DISTINCT model FROM ai_capability_configs WHERE model != ''").fetchall()})
+    names.update(DEFAULT_PRICES)
     return sorted(names)
 
 
@@ -216,13 +227,21 @@ def prices(conn) -> list[dict]:
 
 
 def price_map(conn) -> dict:
-    """每个出现过的模型当前生效的单价：表里有就用表，没有就用内置参考价。"""
+    """每个出现过的模型当前生效的单价：表里有就用表，没有就用内置参考价。
+
+    custom=True 表示用户存过（以他填的为准）；False 表示用的是参考价或还没填。
+    """
     out = {}
+    stored = {row["model"] for row in conn.execute("SELECT model FROM ai_prices").fetchall()}
     for name in known_models(conn):
         row = _price_row(conn, name)
-        out[name] = dict(row) if row is not None else {
-            "model": name, "input_per_1m": 0.0, "output_per_1m": 0.0, "per_1m_chars": 0.0,
-        }
+        if row is None:
+            data = {"model": name, "input_per_1m": 0.0, "output_per_1m": 0.0,
+                    "per_1m_chars": 0.0}
+        else:
+            data = dict(row)
+        data["custom"] = name in stored
+        out[name] = data
     return out
 
 

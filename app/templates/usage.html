@@ -105,9 +105,11 @@
 <section class="card">
   <h2 class="section-title">单价</h2>
   <p class="muted">
-    已按官方价预填：qwen3.8-flash 输入 0.8 / 输出 2.7 元每百万 token，qwen3.8-max 12 / 36，
-    qwen3-tts-flash 8 元每百万字符（2026-12 查的，各站以控制台为准）。
-    价格变了直接改这里；填 0 表示不计金额；没预填的模型补上就开始算钱。
+    已按 2026-12 官方价预填 8 个模型（qwen3.8-flash 0.8/2.7、qwen3.8-max 12/36、
+    向量模型 0.5 与 0.125、qwen3-tts-flash 8 元每百万字符）。DeepSeek 官方按美元计价，
+    这里按 7.1 折成人民币，填的是<strong>低谷价</strong>——工作日 9–12、14–18 点会翻倍。
+    表格列的是「实际调用过 / 配置里出现 / 内置参考价」的模型，其余按需补。
+    价格变了直接改；填 0 表示不计金额。
   </p>
   {% if known %}
   <form method="post" action="/usage/prices">
@@ -117,7 +119,13 @@
         {% for name in known %}
         {% set p = price_map.get(name, {}) %}
         <tr>
-          <td><code>{{ name }}</code><input type="hidden" name="m{{ loop.index0 }}_name" value="{{ name }}"></td>
+          <td>
+            <code>{{ name }}</code>
+            {% if p.get('custom') %}<span class="price-tag custom">自定义</span>
+            {% elif p.get('input_per_1m') or p.get('output_per_1m') or p.get('per_1m_chars') %}<span class="price-tag ref">参考价</span>
+            {% else %}<span class="price-tag none">未填</span>{% endif %}
+            <input type="hidden" name="m{{ loop.index0 }}_name" value="{{ name }}">
+          </td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_in" value="{{ p.get('input_per_1m', '') }}"></td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_out" value="{{ p.get('output_per_1m', '') }}"></td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_chars" value="{{ p.get('per_1m_chars', '') }}"></td>
