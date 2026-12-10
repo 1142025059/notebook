@@ -241,6 +241,7 @@
       duration: 0,
       chars: 0,
       loading: false,
+      buildSeq: 0,     // 合成请求代号：换引擎后旧请求直接作废
       playing: false,
       paused: false,
       active: -1,        // 当前段（浏览器引擎用它，服务端引擎按时间反查）
@@ -361,6 +362,7 @@
 
     function build() {
       if (st.loading || st.ready) return;
+      var seq = ++st.buildSeq;
       st.loading = true;
       st.playing = true;
       st.paused = false;
@@ -375,6 +377,7 @@
             : ('正在合成 ' + Math.min(p.i + 1, p.total) + ' / ' + p.total + ' 段…'));
         },
         function (data) {
+          if (seq !== st.buildSeq) return;
           st.loading = false;
           st.ready = true;
           st.url = data.url;
@@ -385,6 +388,7 @@
           loadFull(data.url, true);
         },
         function (err) {
+          if (seq !== st.buildSeq) return;
           st.loading = false;
           if (st.engine === 'auto') {
             // 服务端不可用（断网 / 微软接口挂了 / 没装 edge-tts）→ 回落浏览器语音
@@ -408,9 +412,11 @@
     }
 
     function loadFull(url, autoplay) {
+      st.url = url;
       audio.src = url;
       audio.playbackRate = speed();
       var onMeta = function () {
+        if (st.url !== url) return;   // 期间切过引擎，这份元数据不作数
         st.duration = isFinite(audio.duration) ? audio.duration : 0;
         computeStarts();
         paintMarks();
@@ -509,6 +515,28 @@
       note('念完了');
     }
 
+    // 换引擎 / 换音色后，旧音频、旧时长、就绪标记、在飞的合成请求全部作废。
+    // 不作废的话点播放会接着播上一个引擎的文件——这就是「切换后没重新合成」。
+    function resetAudio() {
+      st.buildSeq += 1;
+      st.ready = false;
+      st.url = '';
+      st.duration = 0;
+      st.loading = false;
+      st.playing = false;
+      st.paused = false;
+      st.active = -1;
+      st.clock = 0;
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+      if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.removeAttribute('data-url');
+      try { audio.load(); } catch (_) {}
+      if (activeSpeaker === api) activeSpeaker = null;
+      paint();
+    }
+
     function stopAll() {
       if ('speechSynthesis' in window) window.speechSynthesis.cancel();
       audio.pause();
@@ -554,11 +582,8 @@
       try { localStorage.setItem('nb:tts:engine', st.engine); } catch (_) {}
       var target = st.engine === 'browser' ? 'browser' : (st.engine === 'qwen' ? 'qwen' : 'edge');
       if (st.engineActive !== target) {
-        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-        audio.pause();
+        resetAudio();
         st.engineActive = target;
-        st.active = -1;
-        st.playing = false;
       }
       claim();
       if (target === 'browser') {
@@ -640,10 +665,10 @@
 
     if (engineEl) {
       engineEl.addEventListener('change', function () {
-        if (st.playing || st.paused) {
-          stopAll();
-          st.engineActive = '';
-        }
+        resetAudio();
+        st.engineActive = '';
+        var label = engineEl.options[engineEl.selectedIndex].text;
+        note('已切到 ' + label + '，点播放重新合成');
         paint();
       });
     }
