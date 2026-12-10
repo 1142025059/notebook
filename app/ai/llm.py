@@ -18,6 +18,7 @@ from pathlib import Path
 from ..db import db, now
 from .capabilities import (get_capability, get_default_scheme, get_prompt_role,
                            get_prompt_roles, get_scheme, get_schemes)
+from . import usage as usage_log
 from .context import DEFAULT_CONTEXT_BUDGET
 
 REQUIRED_FIELDS = ("base_url", "api_key", "model")
@@ -415,6 +416,18 @@ def _request_with_extras(base: str, key: str, path: str, body: dict,
     raise last_err or AIError("接口调用失败")
 
 
+def _log_usage(capability: str, base: str, model: str, usage,
+               ok: bool = True, note: str = "") -> None:
+    """把一次调用的用量记进流水；失败只 warning，不影响调用结果。"""
+    data = usage if isinstance(usage, dict) else {}
+    usage_log.record_call(
+        kind=usage_log.KIND_CHAT, capability=capability, model=model, base_url=base,
+        prompt_tokens=int(data.get("prompt_tokens") or 0),
+        completion_tokens=int(data.get("completion_tokens") or 0),
+        ok=ok, note=note,
+    )
+
+
 def _all_failed(count: int, last_err: AIError | None) -> AIError:
     """所有候选配置都失败时的统一错误。"""
     detail = str(last_err) if last_err else "未知错误"
@@ -426,7 +439,8 @@ def _all_failed(count: int, last_err: AIError | None) -> AIError:
 def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                   timeout: int = 90, temperature: float = 0.2,
                   used_out: dict | None = None,
-                  schema: dict | None = None) -> str:
+                  schema: dict | None = None,
+                  capability: str = "") -> str:
     """多消息对话：按配置顺序尝试，返回第一条成功配置的回复文本。
 
     cfgs 为某 AI 能力经 resolve_configs 解析出的有序配置列表；某条调用失败
@@ -462,13 +476,14 @@ def chat_messages(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
         if used_out is not None:
             used_out.clear()
             used_out.update({"base_url": base, "model": model})
+        _log_usage(capability, base, model, body.get("usage"), ok=True)
         return content
     raise _all_failed(len(cfgs), last_err)
 
 
 def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
          timeout: int = 90, used_out: dict | None = None,
-         schema: dict | None = None) -> str:
+         schema: dict | None = None, capability: str = "") -> str:
     """单轮对话：system + user，按配置顺序尝试并返回第一条成功回复。
 
     schema 同 chat_messages：要求服务端做结构化输出，不支持时自动退回纯提示词。
@@ -482,6 +497,7 @@ def chat(system: str, user: str, cfgs: list[tuple[str, str, str]] | None,
         timeout=timeout,
         used_out=used_out,
         schema=schema,
+        capability=capability,
     )
 
 
@@ -531,7 +547,8 @@ def embed_texts(texts: list[str], cfgs: list[tuple[str, str, str]],
 
 
 def chat_vision(system: str, user: str, image_urls: list[str],
-                cfgs: list[tuple[str, str, str]] | None, timeout: int = 180) -> str:
+                cfgs: list[tuple[str, str, str]] | None, timeout: int = 180,
+                capability: str = "") -> str:
     """单轮视觉对话：按配置顺序尝试，user 消息为「文本 + 图片」的多模态数组。
 
     image_urls 是 data URL（data:image/png;base64,...），走 OpenAI 兼容的
@@ -562,6 +579,7 @@ def chat_vision(system: str, user: str, image_urls: list[str],
         if not isinstance(reply, str) or not reply.strip():
             last_err = AIError("模型返回了空内容")
             continue
+        _log_usage(capability, base, model, body.get("usage"), ok=True)
         return reply
     raise _all_failed(len(cfgs), last_err)
 
@@ -593,7 +611,7 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                          timeout: int = 120, temperature: float = 0.2,
                          usage_out: dict | None = None, used_out: dict | None = None,
                          schema: dict | None = None, max_tokens: int = 0,
-                         thinking: bool = False):
+                         thinking: bool = False, capability: str = ""):
     """多轮对话流式版（OpenAI 兼容 SSE，stream=true）：逐段 yield 增量文本。
 
     thinking=True 时请求带 enable_thinking，模型的思考段（reasoning_content）
@@ -620,6 +638,7 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
     for base, key, model in cfgs:
         if usage_out is not None:
             usage_out.clear()
+        got_usage: dict = {}
         headers = {
             "Authorization": "Bearer " + key,
             "Content-Type": "application/json",
@@ -695,9 +714,11 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                     except ValueError:
                         continue
                     usage = chunk.get("usage")
-                    if usage_out is not None and isinstance(usage, dict) and usage:
-                        usage_out.clear()
-                        usage_out.update(usage)
+                    if isinstance(usage, dict) and usage:
+                        got_usage = usage
+                        if usage_out is not None:
+                            usage_out.clear()
+                            usage_out.update(usage)
                     delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
                     reasoning = _reasoning_of(delta)
                     if reasoning:
@@ -720,6 +741,7 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
                 raise err
             last_err = err
             continue
+        _log_usage(capability, base, model, got_usage, ok=True)
         return   # 该配置正常结束
     raise _all_failed(len(cfgs), last_err)
 
@@ -727,7 +749,7 @@ def chat_messages_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] 
 def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | None,
                       tools: list[dict], timeout: int = 180, temperature: float = 0.2,
                       usage_out: dict | None = None, used_out: dict | None = None,
-                      thinking: bool = False):
+                      thinking: bool = False, capability: str = ""):
     """带工具定义的流式对话（OpenAI function calling）：yield 文本增量。
 
     `tools` 允许为空：Agent 在工具轮数用尽后会带空工具再要一次回答，这时请求
@@ -862,6 +884,7 @@ def chat_tools_stream(messages: list[dict], cfgs: list[tuple[str, str, str]] | N
             usage_out.clear()
             usage_out.update(usage)
         ordered = [calls[i] for i in sorted(calls)]
+        _log_usage(capability, base, model, usage, ok=True)
         return {"content": "".join(content), "tool_calls": ordered, "usage": usage,
                 "reasoning": "".join(reasoning_parts)}
     raise _all_failed(len(cfgs), last_err)

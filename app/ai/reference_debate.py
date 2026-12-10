@@ -136,7 +136,8 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]],
         streamed = False
         used = {}
         for delta in chat_messages_stream(messages, cfgs, used_out=used,
-                                          thinking=thinking, schema=schema):
+                                          thinking=thinking, schema=schema,
+                                          capability="reference_answer_debate"):
             if isinstance(delta, ReasoningDelta):
                 if thinking:
                     thoughts.append(str(delta))

@@ -24,6 +24,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import usage as usage_log
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 CACHE_DIR = BASE_DIR / "data" / "tts"
 
@@ -377,6 +379,8 @@ def synthesize_edge(text: str, voice: str, rate: str = "+0%") -> tuple[bytes, bo
     tmp = path.with_suffix(".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    usage_log.record_call(kind=usage_log.KIND_TTS, capability="tts",
+                          model="edge-tts", chars=len(text))
     return data, False
 
 
@@ -483,6 +487,9 @@ def synthesize_qwen(text: str, voice: str, base_url: str, api_key: str,
         raise TTSError(f"下载 qwen 音频失败：{type(exc).__name__}") from exc
     if not blob:
         raise TTSError("qwen 返回的音频是空的")
+    usage_log.record_call(kind=usage_log.KIND_TTS, capability="tts",
+                          model=model or "qwen3-tts-flash", base_url=base_url,
+                          chars=len(text))
     return blob
 
 

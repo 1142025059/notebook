@@ -509,6 +509,37 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL DEFAULT ''
 );
 
+-- AI 调用流水：每一次真正打到模型/语音接口的调用记一行，用于「用量监控」。
+-- 金额在写入时按 ai_prices 算好存下来，之后改单价不会改写历史账。
+-- capability 是能力 key（reviewer / reference_answer / tts …），方便按功能看花在哪。
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind              TEXT NOT NULL DEFAULT 'chat',   -- chat | tts
+    capability        TEXT NOT NULL DEFAULT '',
+    model             TEXT NOT NULL DEFAULT '',
+    provider          TEXT NOT NULL DEFAULT '',
+    prompt_tokens     INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    chars             INTEGER NOT NULL DEFAULT 0,
+    cost              REAL NOT NULL DEFAULT 0,
+    ok                INTEGER NOT NULL DEFAULT 1,
+    note              TEXT NOT NULL DEFAULT '',
+    created_at        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_cap ON ai_usage(capability, created_at DESC);
+
+-- 单价表：按模型名分别填「每百万输入 token / 每百万输出 token / 每百万字符」。
+-- 服务商的价会变，所以不内置猜测值，页面上按实际出现过的模型列出来让人填；
+-- 没填价的调用只统计 token 和字符，金额记 0。
+CREATE TABLE IF NOT EXISTS ai_prices (
+    model          TEXT PRIMARY KEY,
+    input_per_1m   REAL NOT NULL DEFAULT 0,
+    output_per_1m  REAL NOT NULL DEFAULT 0,
+    per_1m_chars   REAL NOT NULL DEFAULT 0,
+    updated_at     TEXT NOT NULL DEFAULT ''
+);
+
 -- 垃圾箱：删除的题目 / 知识总结先整份快照到这里，可以恢复；在垃圾箱里再删一次
 -- 才是彻底删除。payload 是 JSON 快照（题目含回答、评审、版本、辩论、浏览记录；
 -- 总结含它的「AI 问答」会话），target_id 是删除前的主键，原 id 还空着就复用，

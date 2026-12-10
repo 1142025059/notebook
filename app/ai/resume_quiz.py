@@ -235,7 +235,8 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
         usage = {}
         for delta in chat_messages_stream(messages, cfgs, temperature=temperature,
                                           usage_out=usage, schema=TURN_SCHEMA,
-                                          thinking=thinking):
+                                          thinking=thinking,
+                                          capability="resume_quiz"):
             if isinstance(delta, ReasoningDelta):
                 # 思考段先流出来：已展示给用户的内容不能再撤回，所以也算「已下发」
                 streamed = True

@@ -2909,3 +2909,50 @@ body.lightbox-open { overflow: hidden; }
   .speak-main { flex-basis: 100%; order: 9; }
   .speak-voice { display: none; }
 }
+
+/* ============================================================
+   用量监控：四个汇总数字 + 一条 30 天柱状图 + 三张明细表
+   ============================================================ */
+.usage-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.usage-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+}
+.usage-k { font-size: 13px; color: var(--muted); }
+.usage-v { margin-top: 2px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-v small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.usage-sub { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+.usage-chart { display: flex; align-items: flex-end; gap: 3px; height: 120px; margin-top: 12px; }
+.usage-col { flex: 1 1 0; height: 100%; display: flex; align-items: flex-end; min-width: 0; }
+.usage-col > i {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  background: var(--ai);
+  opacity: 0.65;
+  border-radius: 2px 2px 0 0;
+}
+.usage-col:hover > i { opacity: 1; }
+.usage-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: 12px; color: var(--muted); }
+
+.usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.usage-table th {
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+}
+.usage-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.usage-table th:last-child, .usage-table td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.usage-table tr:last-child td { border-bottom: none; }
+.price-table input { width: 108px; padding: 4px 6px; }
+.recent-table .row-fail td { color: var(--bad); }
+@media (max-width: 640px) {
+  .usage-v { font-size: 22px; }
+  .usage-chart { height: 88px; }
+  .price-table input { width: 76px; }
+}

@@ -80,6 +80,7 @@ def generate_reference(question_title: str, module_name: str = "",
         cfgs=cfgs,
         used_out=used,
         schema=REFERENCE_SCHEMA,
+        capability="reference_answer",
     )
     return parse_reference(raw, provider=provider_of(used.get("base_url", "")),
                            model=used.get("model", ""))
@@ -103,6 +104,7 @@ def stream_reference(question_title: str, module_name: str = "", cfgs=None,
         used_out=used,
         thinking=thinking,
         schema=REFERENCE_SCHEMA,
+        capability="reference_answer",
     ):
         if isinstance(delta, ReasoningDelta):
             reasoning += delta

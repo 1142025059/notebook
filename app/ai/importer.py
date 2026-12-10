@@ -148,6 +148,7 @@ def parse_questions(text: str, categories: list[tuple[int, str]],
         cfgs,
         timeout=STREAM_TIMEOUT,
         max_tokens=_output_budget(text),
+        capability="importer",
     ):
         # 拆题不开思考；万一网关仍回思考段（ReasoningDelta），不能混进 JSON 正文
         if isinstance(delta, ReasoningDelta):

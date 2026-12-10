@@ -136,6 +136,7 @@ def review_answer(question_title: str, answer_content: str, module_name: str = "
         cfgs=cfgs,
         used_out=used,
         schema=REVIEW_SCHEMA,
+        capability="reviewer",
     )
     return parse_review(raw, provider=provider_of(used.get("base_url", "")),
                         model=used.get("model", ""))
@@ -159,6 +160,7 @@ def stream_review(question_title: str, answer_content: str, module_name: str = "
         used_out=used,
         thinking=thinking,
         schema=REVIEW_SCHEMA,
+        capability="reviewer",
     ):
         if isinstance(delta, ReasoningDelta):
             reasoning += delta

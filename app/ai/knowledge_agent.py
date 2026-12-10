@@ -310,7 +310,8 @@ def run(sources: list, history: list[dict], question: str, cfgs,
         # 「思考 → 正文 → 工具」的真实顺序画出来（不是全轮拼成一坨挂最上面）
         round_reasoning: list[str] = []
         gen = llm.chat_tools_stream(messages, cfgs, turn_tools,
-                                    timeout=180, used_out=used, thinking=thinking)
+                                    timeout=180, used_out=used, thinking=thinking,
+                                    capability="knowledge_agent")
         while True:
             try:
                 delta = next(gen)

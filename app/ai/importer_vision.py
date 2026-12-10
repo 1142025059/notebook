@@ -32,7 +32,7 @@ def transcribe_image(raw: bytes, ext: str,
         raise AIError(f"不支持的图片格式：{ext or '无扩展名'}（仅支持 png / jpg / jpeg / webp）")
     data_url = "data:%s;base64,%s" % (mime, base64.b64encode(raw).decode("ascii"))
     text = chat_vision(load_prompt(), "请把这张图片里的全部文字完整转录为纯文本。",
-                       [data_url], cfgs=cfgs)
+                       [data_url], cfgs=cfgs, capability="importer_vision")
     if not text.strip():
         raise AIError("模型没有从图片中识别出文字")
     return text.strip()

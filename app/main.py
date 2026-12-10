@@ -9,7 +9,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 from .ai import chat_turn
 from .ai import tts as tts_service
+from .ai import usage as usage_service
 from .ai.capabilities import (DEFAULT_PROMPT_ROLE, get_capability,
                               get_default_scheme, get_prompt_role, get_prompt_roles,
                               get_scheme, get_schemes, is_tts, supports_thinking,
@@ -459,6 +460,79 @@ def _render_ai_providers(request: Request, note: str = "", error: str = ""):
         }
     return page(request, "ai_config_providers.html", providers=get_providers(), refs=refs,
                 note=note, error=error)
+
+
+@app.get("/usage")
+def usage_page(request: Request):
+    """用量监控：每次真正打到模型 / 语音接口的调用都在这里留一行。
+
+    金额按 ai_prices 的单价估算；没填单价的模型只统计 token / 字符，金额记 0。
+    """
+    today_start = date.today().strftime("%Y-%m-%d") + " 00:00:00"
+    week_start = (date.today() - timedelta(days=6)).strftime("%Y-%m-%d") + " 00:00:00"
+    month_start = (date.today() - timedelta(days=29)).strftime("%Y-%m-%d") + " 00:00:00"
+
+    with db() as conn:
+        today = usage_service.totals(conn, today_start)
+        week = usage_service.totals(conn, week_start)
+        month = usage_service.totals(conn, month_start)
+        whole = usage_service.totals(conn)
+        daily = {row["day"]: row for row in usage_service.daily(conn, 30)}
+        caps = usage_service.by_capability(conn, month_start)
+        models = usage_service.by_model(conn, month_start)
+        recent = usage_service.recent(conn, 60)
+        price_map = usage_service.price_map(conn)
+        known = usage_service.known_models(conn)
+
+    # 补上空白天，柱状图才是连续的一条时间轴
+    days = []
+    peak = 0.0
+    for i in range(29, -1, -1):
+        day = (date.today() - timedelta(days=i)).strftime("%Y-%m-%d")
+        row = daily.get(day) or {"day": day, "calls": 0, "cost": 0.0}
+        days.append(dict(row))
+        peak = max(peak, float(row["cost"] or 0))
+    for row in days:
+        row["height"] = round(float(row["cost"] or 0) / peak * 100, 1) if peak else 0
+
+    for row in caps:
+        row["label"] = usage_service.capability_label(row["capability"])
+
+    return page(request, "usage.html",
+                today=today, week=week, month=month, whole=whole,
+                days=days, caps=caps, models=models, recent=recent,
+                price_map=price_map, known=known,
+                saved_note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/usage/prices")
+async def usage_prices_save(request: Request):
+    """保存单价：按页面上的行序读，模型名放在 hidden 里，避免名字里的符号搞坏表单字段。"""
+    form = await request.form()
+    count = 0
+    with db() as conn:
+        while f"m{count}_name" in form:
+            name = (form.get(f"m{count}_name") or "").strip()
+            if name:
+                usage_service.save_price(
+                    conn, name,
+                    form.get(f"m{count}_in"),
+                    form.get(f"m{count}_out"),
+                    form.get(f"m{count}_chars"),
+                )
+            count += 1
+    return RedirectResponse(f"/usage?{urlencode({'note': f'已保存 {count} 个模型的单价'})}",
+                            status_code=303)
+
+
+@app.post("/usage/purge")
+def usage_purge(days: int = Form(90)):
+    """清理旧流水：默认保留 90 天，看长期趋势用不到更早的明细。"""
+    with db() as conn:
+        removed = usage_service.purge(conn, max(1, days))
+    return RedirectResponse(f"/usage?{urlencode({'note': f'已清理 {removed} 条早于 {days} 天的记录'})}",
+                            status_code=303)
 
 
 @app.get("/ai-config/providers")
