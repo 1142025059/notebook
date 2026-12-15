@@ -1,6 +1,29 @@
 import unittest
 
-from app.render import detach_list_blocks, render_md
+from app.render import detach_list_blocks, render_md, render_md_with_toc
+
+
+class RenderMdWithTocTest(unittest.TestCase):
+    """知识总结目录：标题补锚点、按 h1~h4 收集，重复标题 id 不冲突。"""
+
+    def test_toc_levels_and_ids(self):
+        src = "# 标题\n\n## 一、原理\n\n### 子项 `code`\n\n#### 细节"
+        html, toc = render_md_with_toc(src)
+        self.assertEqual([t["level"] for t in toc], [1, 2, 3, 4])
+        self.assertEqual(toc[0], {"level": 1, "id": "sec-标题", "text": "标题"})
+        # 行内代码只留文字，锚点里不出现反引号
+        self.assertEqual(toc[2]["text"], "子项 code")
+        for item in toc:
+            self.assertIn(f'id="{item["id"]}"', html)
+
+    def test_duplicate_headings_get_unique_ids(self):
+        html, toc = render_md_with_toc("## 小结\n\n## 小结\n\n## 小结")
+        self.assertEqual([t["id"] for t in toc], ["sec-小结", "sec-小结-2", "sec-小结-3"])
+        self.assertEqual(str(html).count('id="sec-小结'), 3)
+
+    def test_plain_render_keeps_heading_html_unchanged(self):
+        # 普通 render_md（聊天、预览等）不应多出 id，避免影响全站其它渲染结果
+        self.assertNotIn("id=", str(render_md("## 小结")))
 
 
 class DetachListBlocksTest(unittest.TestCase):

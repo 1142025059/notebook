@@ -101,7 +101,7 @@ from .questions import (apply_answer_version, apply_reference_version,
                         list_recent_views, list_reference_versions,
                         list_review_versions, load_categories, record_view,
                         save_answer, save_reference_answer, upsert_reference_answer)
-from .render import clean_empty_headings, first_line, render_md
+from .render import clean_empty_headings, first_line, render_md, render_md_with_toc
 
 BASE_DIR = Path(__file__).resolve().parent
 log = logging.getLogger(__name__)
@@ -1443,7 +1443,9 @@ def summary_detail_page(request: Request, summary_id: int):
         # 「上一个 / 下一个」按列表页顺序取同分类的相邻两篇，没有就不显示按钮
         nxt = next_summary(conn, summary_id, summary["module_id"])
         prv = prev_summary(conn, summary_id, summary["module_id"])
+        summary_html, toc = render_md_with_toc(summary["content"])
     return page(request, "summary_detail.html", summary=summary, messages=messages,
+                summary_html=summary_html, toc=toc,
                 usage=usage, context_window=get_context_window("summary_ask"),
                 thinking_available=supports_thinking("summary_ask"), trash=trash,
                 next_summary=nxt, prev_summary=prv)

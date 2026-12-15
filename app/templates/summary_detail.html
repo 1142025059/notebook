@@ -46,9 +46,26 @@
   </div>
 </div>
 
-<article class="card summary-article">
-  <div class="md">{{ summary.content|md }}</div>
-</article>
+<div class="summary-layout{% if toc|length >= 2 %} has-toc{% endif %}">
+  <article class="card summary-article">
+    <div class="md">{{ summary_html }}</div>
+  </article>
+  {% if toc|length >= 2 %}
+  <aside class="summary-toc" id="summary-toc" aria-label="文章目录">
+    <button class="summary-toc-toggle" type="button" aria-expanded="true" aria-controls="summary-toc-nav">
+      <span class="summary-toc-title">目录</span>
+      <span class="summary-toc-count">{{ toc|length }}</span>
+      <span class="summary-toc-caret" aria-hidden="true">▾</span>
+    </button>
+    <nav class="summary-toc-nav" id="summary-toc-nav">
+      {% for item in toc %}
+      <a class="summary-toc-link summary-toc-l{{ item.level }}{% if loop.first %} is-active{% endif %}"
+         href="#{{ item.id }}" data-toc-id="{{ item.id }}" title="{{ item.text }}">{{ item.text }}</a>
+      {% endfor %}
+    </nav>
+  </aside>
+  {% endif %}
+</div>
 
 {# AI 问答：上下文就是上面这篇总结的全文（能力 summary_ask，配置与提示词独立） #}
 <section class="card summary-qa" id="summary-qa">
@@ -159,5 +176,91 @@ document.addEventListener('DOMContentLoaded', function () {
     }
   });
 });
+
+// 知识总结目录：滚动时高亮当前章节；窄屏折叠成正文上方的「目录」面板
+(function () {
+  var toc = document.getElementById('summary-toc');
+  if (!toc) return;
+  var toggle = toc.querySelector('.summary-toc-toggle');
+  var nav = toc.querySelector('.summary-toc-nav');
+  var links = Array.prototype.slice.call(toc.querySelectorAll('.summary-toc-link'));
+  var headings = links.map(function (a) {
+    return document.getElementById(a.getAttribute('data-toc-id'));
+  });
+  if (!headings.length) return;
+  var mobile = window.matchMedia('(max-width: 1160px)');
+
+  function setOpen(open) {
+    toc.classList.toggle('is-open', open);
+    toc.classList.toggle('is-collapsed', !open);
+    if (toggle) toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+  setOpen(!mobile.matches);
+  if (toggle) {
+    toggle.addEventListener('click', function () {
+      var open = mobile.matches
+        ? toc.classList.contains('is-open')
+        : !toc.classList.contains('is-collapsed');
+      setOpen(!open);
+    });
+  }
+  // 跨断点时回到该宽度下的默认状态：宽屏展开，窄屏收起
+  var onBreakpoint = function (e) { setOpen(!e.matches); };
+  if (mobile.addEventListener) mobile.addEventListener('change', onBreakpoint);
+  else if (mobile.addListener) mobile.addListener(onBreakpoint);
+
+  var activeId = '';
+  function reveal(link) {
+    if (!nav || !nav.clientHeight) return;
+    var navRect = nav.getBoundingClientRect();
+    var r = link.getBoundingClientRect();
+    if (r.top < navRect.top + 4) nav.scrollTop -= navRect.top + 4 - r.top;
+    else if (r.bottom > navRect.bottom - 4) nav.scrollTop += r.bottom - navRect.bottom + 4;
+  }
+  function setActive(id) {
+    if (!id || id === activeId) return;
+    activeId = id;
+    links.forEach(function (a) {
+      var on = a.getAttribute('data-toc-id') === id;
+      a.classList.toggle('is-active', on);
+      if (on) reveal(a);
+    });
+  }
+  function update() {
+    var current = headings[0];
+    var line = 96;  // 标题越过视口顶部这条线就算当前章节
+    for (var i = 0; i < headings.length; i++) {
+      if (!headings[i]) continue;
+      if (headings[i].getBoundingClientRect().top <= line) current = headings[i];
+      else break;
+    }
+    // 滚到页面底部时最后几个短章节越不过线，直接高亮最后一个标题
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+      current = headings[headings.length - 1];
+    }
+    if (current) setActive(current.getAttribute('data-toc-id'));
+  }
+  var ticking = false;
+  window.addEventListener('scroll', function () {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(function () { ticking = false; update(); });
+  }, { passive: true });
+  window.addEventListener('resize', update);
+  links.forEach(function (a) {
+    a.addEventListener('click', function (e) {
+      var id = a.getAttribute('data-toc-id');
+      var h = document.getElementById(id);
+      if (!h) return;
+      e.preventDefault();
+      var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      h.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+      setActive(id);
+      if (history.replaceState) history.replaceState(null, '', '#' + encodeURIComponent(id));
+      if (mobile.matches) setOpen(false);  // 窄屏点完收起目录，赶紧看正文
+    });
+  });
+  update();
+})();
 </script>
 {% endblock %}

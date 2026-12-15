@@ -5,6 +5,7 @@
 代码块继续用 Pygments 高亮，输出结构与旧 codehilite 一致，样式不用改。
 """
 
+import html
 import re
 import threading
 from xml.sax.saxutils import escape
@@ -129,6 +130,44 @@ def render_md(text: str | None) -> Markup:
     """把 Markdown 渲染成 HTML（编辑器预览与最终展示共用这一个函数）。"""
     with _render_lock:
         return Markup(_md.render(detach_list_blocks(text)))
+
+
+# 目录只抓正文里的标题；Markdown 渲染关闭了原始 HTML，标题内只有 <code>/<em>/<a> 这类行内标签
+_TOC_HEADING_RE = re.compile(r"<(h[1-4])([^>]*)>(.*?)</\1>", re.S | re.I)
+_TOC_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _heading_slug(text: str) -> str:
+    """标题纯文本转锚点：保留中英文数字，空白和标点折成连字符。"""
+    text = (text or "").strip().lower()
+    text = re.sub(r"[^\w]+", "-", text, flags=re.UNICODE)
+    text = re.sub(r"-{2,}", "-", text).strip("-_")
+    return text[:64].strip("-_") or "section"
+
+
+def render_md_with_toc(text: str | None) -> tuple[Markup, list[dict]]:
+    """渲染 Markdown，并给 h1~h4 补上稳定 id，同时返回目录项。
+
+    目录项是 {"level", "id", "text"}，顺序与正文一致；重复标题自动补 -2/-3。
+    只在知识总结详情页使用，普通 render_md 的 HTML 不变。
+    """
+    rendered = str(render_md(text))
+    toc: list[dict] = []
+    used: dict[str, int] = {}
+
+    def add_id(match: re.Match) -> str:
+        tag = match.group(1).lower()
+        attrs = match.group(2) or ""
+        inner = match.group(3)
+        plain = html.unescape(_TOC_TAG_RE.sub("", inner)).strip()
+        base = _heading_slug(plain)
+        used[base] = used.get(base, 0) + 1
+        hid = f"sec-{base}" if used[base] == 1 else f"sec-{base}-{used[base]}"
+        toc.append({"level": int(tag[1]), "id": hid, "text": plain})
+        return f'<{tag}{attrs} id="{hid}">{inner}</{tag}>'
+
+    out = _TOC_HEADING_RE.sub(add_id, rendered)
+    return Markup(out), toc
 
 
 def first_line(text: str | None) -> str:
