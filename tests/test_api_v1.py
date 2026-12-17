@@ -141,6 +141,7 @@ class APIV1Test(unittest.TestCase):
         r = self.client.get("/approvals?back=/summaries")
         self.assertIn("/approvals/approve-all", r.text)
         self.assertIn("全部入库", r.text)
+        self.assertIn("2 个待审批批次的 2 条内容", r.text)
 
         r = self.client.post("/approvals/approve-all",
                              data={"back": "/summaries"}, follow_redirects=False)
