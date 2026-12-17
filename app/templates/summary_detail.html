@@ -29,13 +29,24 @@
     </div>
   </div>
   <div class="head-actions">
-    <a class="btn ai" href="#summary-qa" id="qa-jump"
-       title="跳到下方「AI 问答」，就这篇内容提问">问 AI</a>
+    <button class="btn ai" type="button" id="qa-jump"
+            title="打开「AI 问答」弹窗，就这篇内容提问">问 AI</button>
     <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
+    {# 顺序同分类列表页（更新时间倒序）。到头时按钮照样保留：位置固定，
+       点一下用回执说明「已经是第一篇/最后一篇」，而不是让按钮凭空消失。 #}
+    {% if prev_summary %}
+    <a class="btn" href="/summaries/{{ prev_summary.id }}"
+       title="上一篇：{{ prev_summary.title }}">上一个</a>
+    {% else %}
+    <button class="btn is-edge" type="button" data-edge-toast="已经是第一篇了"
+            title="已经是第一篇了">上一个</button>
+    {% endif %}
     {% if next_summary %}
-    {# 顺序同分类列表页（更新时间倒序），最后一篇没有「下一个」 #}
     <a class="btn" href="/summaries/{{ next_summary.id }}"
        title="下一篇：{{ next_summary.title }}">下一个</a>
+    {% else %}
+    <button class="btn is-edge" type="button" data-edge-toast="已经是最后一篇了"
+            title="已经是最后一篇了">下一个</button>
     {% endif %}
     <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
     <form method="post" action="/summaries/{{ summary.id }}/delete"
@@ -67,115 +78,341 @@
   {% endif %}
 </div>
 
-{# AI 问答：上下文就是上面这篇总结的全文（能力 summary_ask，配置与提示词独立） #}
-<section class="card summary-qa" id="summary-qa">
-  <div class="qa-head">
-    <div>
-      <h2 class="section-title">AI 问答</h2>
-      <p class="muted qa-sub">以这篇总结为上下文：追问原理、让它举例子，或让它检查你对某段的理解。</p>
-    </div>
-    {% if messages %}
-    <form method="post" action="/summaries/{{ summary.id }}/ask/reset"
-          onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
-      <button class="btn small" type="submit">重新开始</button>
-    </form>
-    {% else %}
-    {# 首屏没有对话时不显示；第一轮回答落定后由 nbChatPanel 的 onDone 放出来 #}
-    <form method="post" action="/summaries/{{ summary.id }}/ask/reset" hidden
-          id="qa-reset"
-          onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
-      <button class="btn small" type="submit">重新开始</button>
-    </form>
-    {% endif %}
-  </div>
+{# 固定入口：无论页面滚到哪都在右下角，点开是弹窗形式的 AI 问答 #}
+<button class="qa-fab" id="qa-fab" type="button"
+        aria-haspopup="dialog" aria-controls="summary-qa"
+        title="打开 AI 问答（在正文中选中文字后右键，可直接引用提问）">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5Z"/></svg>
+  <span>问 AI</span>
+</button>
 
-  <div class="chat-wrap">
-    <div class="chat-log" id="qa-log">
-      {% for m in messages %}
-      {% if m.role == 'assistant' %}
-      {% if m.reasoning %}
-      {# 思考过程：默认折叠，缩进挂在回答上方，点开才看正文 #}
-      <details class="think">
-        <summary>
-          <span class="think-label">思考过程</span>
-          <span class="think-meta">{{ m.reasoning|length }} 字 · 点击展开</span>
-        </summary>
-        <div class="think-body">{{ m.reasoning }}</div>
-      </details>
-      {% endif %}
-      <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
-      {% else %}
-      <div class="chat-msg user">{{ m.content }}</div>
-      {% endif %}
-      {% else %}
-      <div class="qa-empty" id="qa-empty">
-        <p class="muted">还没有对话。可以直接提问，也可以从这些开始：</p>
-        <div class="qa-chips">
-          <button type="button" class="qa-chip">用三句话概括这篇的核心结论</button>
-          <button type="button" class="qa-chip">文中的关键设计权衡是什么？</button>
-          <button type="button" class="qa-chip">有哪些容易踩坑的地方？</button>
-        </div>
+{# AI 问答弹窗：上下文就是上面这篇总结的全文（能力 summary_ask，配置与提示词独立） #}
+<div class="qa-modal" id="summary-qa" hidden>
+  <div class="qa-modal-backdrop"></div>
+  <section class="qa-modal-panel" role="dialog" aria-modal="true"
+           aria-labelledby="qa-modal-title" tabindex="-1">
+    <header class="qa-modal-head">
+      <div class="qa-modal-heading">
+        <h2 class="section-title" id="qa-modal-title">AI 问答</h2>
+        <p class="muted qa-sub">以这篇总结为上下文：追问原理、让它举例子；在正文中选中文字后右键，可直接引用提问。</p>
       </div>
-      {% endfor %}
-    </div>
-    <form class="chat-input-row stacked" id="qa-form">
-      <textarea id="qa-input" rows="1" maxlength="4000" autocomplete="off"
-                title="Enter 发送，Shift+Enter 换行"
-                placeholder="就这篇内容提问，如「为什么这里要做存算分离？」"></textarea>
-      <div class="chat-tools">
-        {% if thinking_available %}
-        {# 深度思考按轮开关：状态记在本地，每轮随提问一起下发，不写进 AI 配置 #}
-        <button type="button" class="think-pill" id="qa-think" aria-pressed="false"
-                title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
+      <div class="qa-modal-actions">
+        {% if messages %}
+        <form method="post" action="/summaries/{{ summary.id }}/ask/reset"
+              onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
+          <button class="btn small" type="submit">重新开始</button>
+        </form>
+        {% else %}
+        {# 首屏没有对话时不显示；第一轮回答落定后由 nbChatPanel 的 onDone 放出来 #}
+        <form method="post" action="/summaries/{{ summary.id }}/ask/reset" hidden
+              id="qa-reset"
+              onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
+          <button class="btn small" type="submit">重新开始</button>
+        </form>
         {% endif %}
-        <button class="btn primary" type="submit" id="qa-send">发送</button>
+        <button type="button" class="qa-modal-close" id="qa-close"
+                aria-label="关闭 AI 问答" title="关闭（Esc）">×</button>
       </div>
-    </form>
-    <div class="ctx-usage" id="ctx-usage"
-         data-window="{{ context_window }}"
-         data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
-         data-completion="{{ usage.completion_tokens if usage else 0 }}"
-         data-has="{{ 1 if usage else 0 }}"></div>
-  </div>
-</section>
-<p class="muted chat-footnote">回答流式输出并实时渲染 Markdown；每轮都会把这篇总结的全文带上作为上下文，模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
+    </header>
+
+    <div class="chat-wrap">
+      <div class="chat-log" id="qa-log">
+        {% for m in messages %}
+        {% if m.role == 'assistant' %}
+        {% if m.reasoning %}
+        {# 思考过程：默认折叠，缩进挂在回答上方，点开才看正文 #}
+        <details class="think">
+          <summary>
+            <span class="think-label">思考过程</span>
+            <span class="think-meta">{{ m.reasoning|length }} 字 · 点击展开</span>
+          </summary>
+          <div class="think-body">{{ m.reasoning }}</div>
+        </details>
+        {% endif %}
+        <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+        {% else %}
+        <div class="chat-msg user">{{ m.content }}</div>
+        {% endif %}
+        {% else %}
+        <div class="qa-empty" id="qa-empty">
+          <p class="muted">还没有对话。可以直接提问，也可以从这些开始：</p>
+          <div class="qa-chips">
+            <button type="button" class="qa-chip">用三句话概括这篇的核心结论</button>
+            <button type="button" class="qa-chip">文中的关键设计权衡是什么？</button>
+            <button type="button" class="qa-chip">有哪些容易踩坑的地方？</button>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      <form class="chat-input-row stacked" id="qa-form">
+        {# 选中正文后右键打开时带进来的引用内容；发送时拼在提问前面一起发出 #}
+        <div class="qa-context" id="qa-context" hidden>
+          <div class="qa-context-head">
+            <span class="qa-context-label">引用选中内容
+              <span class="qa-context-count" id="qa-context-count"></span></span>
+            <button type="button" class="qa-context-clear" id="qa-context-clear"
+                    title="移除引用">移除</button>
+          </div>
+          <blockquote class="qa-context-text" id="qa-context-text"></blockquote>
+        </div>
+        <textarea id="qa-input" rows="1" maxlength="4000" autocomplete="off"
+                  title="Enter 发送，Shift+Enter 换行"
+                  placeholder="就这篇内容提问，如「为什么这里要做存算分离？」"></textarea>
+        <div class="chat-tools">
+          {% if thinking_available %}
+          {# 深度思考按轮开关：状态记在本地，每轮随提问一起下发，不写进 AI 配置 #}
+          <button type="button" class="think-pill" id="qa-think" aria-pressed="false"
+                  title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
+          {% endif %}
+          <button class="btn primary" type="submit" id="qa-send">发送</button>
+        </div>
+      </form>
+      <div class="ctx-usage" id="ctx-usage"
+           data-window="{{ context_window }}"
+           data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
+           data-completion="{{ usage.completion_tokens if usage else 0 }}"
+           data-has="{{ 1 if usage else 0 }}"></div>
+      <p class="muted chat-footnote qa-foot">回答流式输出并实时渲染 Markdown；每轮都会把这篇总结的全文带上作为上下文，模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
+    </div>
+  </section>
+</div>
 
 <script>
-// 顶部「问 AI」：跳到问答卡片并聚焦输入框（不滚动页面顶部，只到模块位置）
-document.getElementById('qa-jump').addEventListener('click', function () {
+// AI 问答弹窗：右下角固定入口 + 顶部「问 AI」都能打开；在正文里选中文字后
+// 右键，会以选中内容为上下文直接打开弹窗，引用显示在输入框上方随问题一起发送。
+(function () {
+  var modal = document.getElementById('summary-qa');
+  var fab = document.getElementById('qa-fab');
+  var jump = document.getElementById('qa-jump');
+  var closeBtn = document.getElementById('qa-close');
+  var panel = modal.querySelector('.qa-modal-panel');
   var input = document.getElementById('qa-input');
-  setTimeout(function () { input.focus(); }, 0);
-});
+  var log = document.getElementById('qa-log');
+  var article = document.querySelector('.summary-article');
+  var contextBox = document.getElementById('qa-context');
+  var contextTextEl = document.getElementById('qa-context-text');
+  var contextCountEl = document.getElementById('qa-context-count');
+  var contextClear = document.getElementById('qa-context-clear');
 
-// 示例问题：点一下填进输入框（不直接发送，用户还能改），随后自动增高
-document.querySelectorAll('.qa-chip').forEach(function (chip) {
-  chip.addEventListener('click', function () {
-    var input = document.getElementById('qa-input');
-    input.value = chip.textContent.trim();
+  var PLACEHOLDER_DEFAULT = input.getAttribute('placeholder');
+  var PLACEHOLDER_CONTEXT = '就选中的内容提问，如「这句话是什么意思？」';
+  var MAX_CONTEXT = 1200;   // 引用过长先截断，给问题留出 4000 字上限内的空间
+  var MAX_SEND = 4000;
+  var contextText = '';
+  var sentContext = '';
+  var lastFocus = null;
+  var lastSelection = '';
+  var lastSelectionAt = 0;
+  var rightDownAt = 0;
+
+  document.body.classList.add('has-qa-fab');
+
+  function setContext(text) {
+    text = String(text || '').replace(/\r\n/g, '\n')
+      .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) { clearContext(); return; }
+    if (text.length > MAX_CONTEXT) {
+      text = text.slice(0, MAX_CONTEXT).replace(/\s+$/, '') + '…';
+    }
+    contextText = text;
+    contextTextEl.textContent = text;
+    contextTextEl.title = text;
+    contextCountEl.textContent = '· ' + text.length + ' 字';
+    contextBox.hidden = false;
+    input.placeholder = PLACEHOLDER_CONTEXT;
+  }
+
+  function clearContext() {
+    contextText = '';
+    contextTextEl.textContent = '';
+    contextTextEl.removeAttribute('title');
+    contextCountEl.textContent = '';
+    contextBox.hidden = true;
+    input.placeholder = PLACEHOLDER_DEFAULT;
+  }
+
+  // 引用 + 问题拼成一条用户消息（服务端按普通消息落库，历史里也能原样看到）
+  function composeMessage(question) {
+    if (!contextText) return question;
+    var head = '【引用内容】\n';
+    var sep = '\n\n【问题】\n';
+    var quote = contextText;
+    var room = MAX_SEND - head.length - sep.length - question.length;
+    if (room <= 1) return question;   // 问题本身已占满上限，优先保留问题
+    if (quote.length > room) {
+      quote = quote.slice(0, room - 1).replace(/\s+$/, '') + '…';
+    }
+    return head + quote + sep + question;
+  }
+
+  function openModal(context) {
+    lastSelection = '';
+    if (context) setContext(context);
+    if (!modal.hidden) {
+      input.focus();
+      return;
+    }
+    lastFocus = document.activeElement;
+    modal.hidden = false;
+    // 锁住页面滚动；补上滚动条宽度，避免打开瞬间正文横向跳动
+    var scrollbar = window.innerWidth - document.documentElement.clientWidth;
+    if (scrollbar > 0) document.body.style.paddingRight = scrollbar + 'px';
+    document.body.classList.add('qa-modal-open');
+    if (log) log.scrollTop = log.scrollHeight;
+    // 隐藏时输入框量不出高度（scrollHeight 为 0），显示出来让 nbChatInput 重新量一次
     input.dispatchEvent(new Event('input'));
+    setTimeout(function () { input.focus(); }, 0);
+  }
+
+  function closeModal() {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    document.body.classList.remove('qa-modal-open');
+    document.body.style.paddingRight = '';
+    var target = lastFocus && document.contains(lastFocus) ? lastFocus : fab;
+    if (target && target.focus) {
+      try { target.focus(); } catch (_) {}
+    }
+  }
+
+  fab.addEventListener('click', function () { openModal(); });
+  jump.addEventListener('click', function () { openModal(); });
+  closeBtn.addEventListener('click', closeModal);
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal || e.target.classList.contains('qa-modal-backdrop')) closeModal();
+  });
+  contextClear.addEventListener('click', function () {
+    clearContext();
     input.focus();
   });
-});
 
-// 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
-document.addEventListener('DOMContentLoaded', function () {
-  nbChatPanel({
-    log: document.getElementById('qa-log'),
-    form: document.getElementById('qa-form'),
-    input: document.getElementById('qa-input'),
-    sendBtn: document.getElementById('qa-send'),
-    sendUrl: '/summaries/{{ summary.id }}/ask/send',
-    stopUrl: '/summaries/{{ summary.id }}/ask/stop',
-    thinkBtn: document.getElementById('qa-think'),
-    thinkKey: 'nb:think:summary_ask',
-    ctxUsage: document.getElementById('ctx-usage'),
-    empty: document.getElementById('qa-empty'),
-    onDone: function () {
-      var reset = document.getElementById('qa-reset');
-      if (reset) reset.hidden = false;
+  // Esc 关闭；Tab 在弹窗内循环，不跑到后面的正文里
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModal();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    var nodes = panel.querySelectorAll(
+      'button:not([disabled]), a[href], textarea, input, select, [tabindex]:not([tabindex="-1"])'
+    );
+    var list = Array.prototype.filter.call(nodes, function (el) {
+      return !el.hidden && !el.closest('[hidden]') && el.offsetParent !== null;
+    });
+    if (!list.length) return;
+    var first = list[0], last = list[list.length - 1];
+    if (!panel.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
     }
   });
-});
+
+  // 记住正文里最近一次有效选区：右键时即使选区刚被浏览器收起，也能接着用
+  document.addEventListener('selectionchange', function () {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    var text = sel.toString().trim();
+    if (!text) return;
+    var node = sel.anchorNode;
+    var el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || !el.closest('.summary-article')) return;
+    lastSelection = text;
+    lastSelectionAt = Date.now();
+  });
+
+  // 右键按下时先记下当前选区：个别浏览器会在弹出菜单前把选区收起
+  document.addEventListener('mousedown', function (e) {
+    if (e.button !== 2 || !article) return;
+    var target = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
+    if (!target || !article.contains(target)) return;
+    rightDownAt = Date.now();
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    var text = sel.toString().trim();
+    if (!text) return;
+    var node = sel.anchorNode;
+    var el = node && (node.nodeType === 1 ? node : node.parentElement);
+    if (!el || !article.contains(el)) return;
+    lastSelection = text;
+    lastSelectionAt = Date.now();
+  }, true);
+
+  // 在正文里选中文字后右键：以选中内容为上下文打开问答弹窗
+  document.addEventListener('contextmenu', function (e) {
+    if (!article) return;
+    var target = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
+    if (!target || !article.contains(target)) return;
+    var sel = window.getSelection();
+    var text = sel && !sel.isCollapsed ? sel.toString().trim() : '';
+    if (text) {
+      var node = sel.anchorNode;
+      var el = node && (node.nodeType === 1 ? node : node.parentElement);
+      if (!el || !article.contains(el)) return;
+    } else if (lastSelection && rightDownAt && lastSelectionAt >= rightDownAt - 100) {
+      text = lastSelection;   // 选区在右键瞬间被浏览器收起了，用刚才记下的那份
+    } else {
+      return;
+    }
+    e.preventDefault();
+    openModal(text);
+  });
+
+  // 从「重新开始」回来（/summaries/{id}#summary-qa）：直接重新打开弹窗
+  if (location.hash === '#summary-qa') {
+    openModal();
+    if (history.replaceState) {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }
+
+  // 示例问题：点一下填进输入框（不直接发送，用户还能改），随后自动增高
+  document.querySelectorAll('.qa-chip').forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      input.value = chip.textContent.trim();
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+    });
+  });
+
+  // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
+  document.addEventListener('DOMContentLoaded', function () {
+    nbChatPanel({
+      log: log,
+      form: document.getElementById('qa-form'),
+      input: input,
+      sendBtn: document.getElementById('qa-send'),
+      sendUrl: '/summaries/{{ summary.id }}/ask/send',
+      stopUrl: '/summaries/{{ summary.id }}/ask/stop',
+      thinkBtn: document.getElementById('qa-think'),
+      thinkKey: 'nb:think:summary_ask',
+      ctxUsage: document.getElementById('ctx-usage'),
+      empty: document.getElementById('qa-empty'),
+      compose: composeMessage,
+      onSent: function () {
+        sentContext = contextText;
+        clearContext();
+      },
+      onError: function () {
+        if (sentContext) setContext(sentContext);
+        sentContext = '';
+      },
+      onDone: function () {
+        sentContext = '';
+        var reset = document.getElementById('qa-reset');
+        if (reset) reset.hidden = false;
+      }
+    });
+  });
+})();
 
 // 知识总结目录：滚动时高亮当前章节；窄屏折叠成正文上方的「目录」面板
 (function () {

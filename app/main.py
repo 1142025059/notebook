@@ -4018,7 +4018,8 @@ def summary_ask_reset(summary_id: int):
             conn.execute(
                 "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
             )
-    return redirect(f"/summaries/{summary_id}")
+    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
+    return redirect(f"/summaries/{summary_id}#summary-qa")
 
 
 @app.post("/summaries/{summary_id}/ask/stop")

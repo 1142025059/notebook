@@ -98,6 +98,30 @@ def next_summary(conn, summary_id: int, module_id: int):
     ).fetchone()
 
 
+def prev_summary(conn, summary_id: int, module_id: int):
+    """详情页「上一个」：next_summary 的镜像，条件取反、排序取反。
+
+    已经在第一篇时返回 None，页面就不显示「上一个」。
+    """
+    current = conn.execute(
+        "SELECT updated_at, id FROM knowledge_summaries WHERE id = ?",
+        (summary_id,),
+    ).fetchone()
+    if current is None:
+        return None
+    return conn.execute(
+        """
+        SELECT s.id, s.title
+        FROM knowledge_summaries s
+        WHERE s.module_id = ?
+          AND (s.updated_at > ? OR (s.updated_at = ? AND s.id > ?))
+        ORDER BY s.updated_at ASC, s.id ASC
+        LIMIT 1
+        """,
+        (module_id, current["updated_at"], current["updated_at"], current["id"]),
+    ).fetchone()
+
+
 def search_summaries(conn, q: str = "", category_id: int = 0,
                      limit: int = 50, offset: int = 0) -> list:
     """按标题/正文检索，供 API 和 MCP 使用。"""

@@ -80,6 +80,14 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn('id="summary-qa"', page)
         self.assertIn("AI 问答", page)
         self.assertIn('id="qa-send"', page)
+        # 固定入口 + 弹窗形态：入口常驻右下角，问答内容收在 dialog 里
+        self.assertIn('id="qa-fab"', page)
+        self.assertIn('class="qa-modal"', page)
+        self.assertIn('role="dialog"', page)
+        self.assertIn('aria-modal="true"', page)
+        self.assertIn('id="qa-context"', page)
+        # 选中正文后右键引用作为上下文
+        self.assertIn("contextmenu", page)
         # 没问过之前不建会话；「重新开始」先渲染成隐藏的，第一轮回答后由前端放出
         with db.db() as conn:
             self.assertIsNone(conn.execute(
@@ -88,6 +96,19 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn('id="qa-reset"', page)
         reset_tag = page.split('id="qa-reset"')[0].rsplit("<form", 1)[1]
         self.assertIn("hidden", reset_tag)
+
+    def test_quoted_selection_context_is_sent_with_question(self):
+        """前端把选中内容拼在提问前（【引用内容】/【问题】）一起下发，服务端原样入历史。"""
+        content = "【引用内容】\n参考模型\n\n【问题】\n这里的参考模型是什么意思？"
+        res, turn = self.send(content, say="指 OSI 七层模型。")
+        self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
+        self.assertEqual(turn.messages[1], {"role": "user", "content": content})
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT content FROM qa_chat_messages WHERE role = 'user' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertEqual(row["content"], content)
 
     def test_send_uses_summary_as_context_and_stores_reply(self):
         res, turn = self.send("双层架构为什么要分离控制层和执行层？",
@@ -150,6 +171,8 @@ class SummaryAskTest(unittest.TestCase):
         res = self.client.post(f"/summaries/{self.summary_id}/ask/reset",
                                follow_redirects=False)
         self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"],
+                         f"/summaries/{self.summary_id}#summary-qa")
         with db.db() as conn:
             session = conn.execute(
                 "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)

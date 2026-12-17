@@ -1943,7 +1943,8 @@ details.aicap { padding: 0; }
   top: 20px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 40px);
+  /* 底部给右下角固定的「问 AI」入口留出位置，目录末尾几项不会被它压住 */
+  max-height: calc(100vh - 100px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -2025,13 +2026,160 @@ details.aicap { padding: 0; }
 }
 .prov-sep { color: var(--border); }
 .prov-empty { color: var(--muted); }
-/* 详情页的 AI 问答：正文读完接着问。窗口给足纵向空间，否则一屏只露出
-   一两段，翻回答很费劲；高度跟随视口，矮屏也不至于压到输入区 */
-.summary-qa { padding: 16px 18px 12px; scroll-margin-top: 16px; }
-.qa-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.qa-head .section-title { margin: 0 0 4px; }
-.qa-sub { margin: 0 0 12px; font-size: 13px; }
-.summary-qa .chat-wrap { height: clamp(560px, 72vh, 920px); min-height: 560px; }
+/* 详情页的 AI 问答：右下角固定入口 + 弹窗。正文读到哪都能点开，不用滚到页尾；
+   在正文里选中文字后右键也能带着引用直接打开弹窗。 */
+.qa-fab {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px 10px 14px;
+  border: 1px solid rgba(255, 255, 255, .18);
+  border-radius: 999px;
+  background: var(--ai);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  box-shadow: 0 8px 24px rgba(83, 70, 184, .32), 0 2px 6px rgba(16, 24, 40, .12);
+  cursor: pointer;
+  transition: transform .14s ease, box-shadow .14s ease, background .14s ease;
+}
+.qa-fab:hover {
+  background: #453aa6;
+  transform: translateY(-1px);
+  box-shadow: 0 10px 28px rgba(83, 70, 184, .38), 0 2px 6px rgba(16, 24, 40, .12);
+}
+.qa-fab:active { transform: translateY(0); }
+.qa-fab svg { flex: none; width: 17px; height: 17px; }
+.qa-fab:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+/* 右下角有固定入口时，操作回执抬高一点，别压在入口上 */
+body.has-qa-fab .toast-host { bottom: 84px; }
+
+.qa-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.qa-modal[hidden] { display: none; }
+.qa-modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(15, 23, 42, .42);
+  animation: qa-fade-in .16s ease-out;
+}
+.qa-modal-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(860px, 100%);
+  height: min(780px, calc(100vh - 48px));
+  min-height: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  animation: qa-pop-in .18s ease-out;
+}
+@keyframes qa-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes qa-pop-in {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+.qa-modal-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 14px 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.qa-modal-heading { min-width: 0; }
+.qa-modal-head .section-title { margin: 0 0 3px; font-size: 16px; }
+.qa-sub { margin: 0; font-size: 12.5px; }
+.qa-modal-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.qa-modal-actions form { display: contents; }
+.qa-modal-close {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.qa-modal-close:hover { background: var(--bg); color: var(--text); }
+/* 弹窗里聊天区撑满面板剩余高度，边框圆角交给面板本身 */
+.qa-modal .chat-wrap {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.qa-foot { margin: 0; padding: 0 14px 10px; font-size: 12px; }
+
+/* 右键引用选中内容：显示在输入框上方的引用条，发送时随提问一起下发 */
+.qa-context {
+  flex: none;
+  padding: 8px 10px 9px 12px;
+  background: var(--ai-soft);
+  border: 1px solid var(--ai-border);
+  border-radius: var(--radius);
+}
+.qa-context[hidden] { display: none; }
+.qa-context-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.qa-context-label { font-size: 12px; font-weight: 600; color: var(--ai); }
+.qa-context-count { font-weight: 400; color: var(--muted); }
+.qa-context-clear {
+  padding: 1px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.qa-context-clear:hover { background: rgba(255, 255, 255, .75); color: var(--text); }
+.qa-context-text {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-height: 84px;
+  overflow-y: auto;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+body.qa-modal-open { overflow: hidden; }
+
 .qa-empty { margin: auto 0; padding: 8px 2px; }
 .qa-empty p { margin: 0 0 10px; font-size: 13px; }
 .qa-chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -2047,6 +2195,22 @@ details.aicap { padding: 0; }
   cursor: pointer;
 }
 .qa-chip:hover { border-color: #c9d8fb; color: var(--primary); background: var(--primary-soft); }
+@media (max-width: 640px) {
+  .qa-modal { padding: 10px; }
+  .qa-modal-panel {
+    width: 100%;
+    height: calc(100vh - 20px);
+    height: calc(100dvh - 20px);
+    border-radius: 12px;
+  }
+  .qa-modal-head { padding: 12px 12px 10px 14px; }
+  .qa-fab { right: 16px; bottom: 16px; padding: 10px 16px 10px 13px; }
+  body.has-qa-fab .toast-host { bottom: 76px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .qa-modal-backdrop, .qa-modal-panel { animation: none; }
+  .qa-fab { transition: none; }
+}
 .cat-new-details { height: 100%; }
 .cat-new-details > summary { list-style: none; }
 .cat-new-details > summary::-webkit-details-marker { display: none; }

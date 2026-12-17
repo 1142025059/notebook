@@ -902,7 +902,10 @@ window.nbStreamBubble = function (log) {
 //       thinkBtn + thinkKey 有值才显示「深度思考」按轮开关（状态记 localStorage）；
 //       ctxUsage 传上下文指示元素，savedHint 是「已沉淀草稿」提示文案，
 //       empty 是空状态提示块（首次发送时移除），onDone 在每轮回答落定后调用
-//       （如把首屏隐藏的「重新开始」按钮放出来）。
+//       （如把首屏隐藏的「重新开始」按钮放出来）；
+//       compose(question) 可选：发送前把输入内容加工成真正下发的消息（如拼上引用
+//       的选中内容），失败时输入框仍还原用户原始输入；onSent 在下发时调用（如清掉
+//       引用条），onError 在失败回滚后调用（如把引用条恢复回来）。
 window.nbChatPanel = function (opts) {
   var log = opts.log, form = opts.form, input = opts.input, sendBtn = opts.sendBtn;
   var abortCtrl = null;
@@ -975,8 +978,10 @@ window.nbChatPanel = function (opts) {
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
-    var content = input.value.trim();
-    if (!content || (composer && composer.busy())) return;
+    var raw = input.value.trim();
+    if (!raw || (composer && composer.busy())) return;
+    var content = opts.compose ? opts.compose(raw) : raw;
+    if (!content) return;
     if (empty) { empty.remove(); empty = null; }   // 空状态提示让位给第一轮对话
     if (composer) composer.setBusy(true);
     input.value = '';
@@ -986,6 +991,7 @@ window.nbChatPanel = function (opts) {
     abortCtrl = ctrl;
     turnId = nbTurnId();
     var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
+    if (opts.onSent) opts.onSent(content);
     var stream = null;                       // 流式回答气泡（收到首段增量时创建）
     var typing = hint('正在思考…');
     // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
@@ -1064,7 +1070,10 @@ window.nbChatPanel = function (opts) {
           if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
           stream.finish(data.reply);
           if (data.question_saved && opts.savedHint) hint(opts.savedHint);
-          if (data.usage) nbCtxUpdate(data.usage);
+          if (data.usage) {
+            if (opts.ctxUsage && opts.ctxUsage.nbSetUsage) opts.ctxUsage.nbSetUsage(data.usage);
+            else nbCtxUpdate(data.usage);
+          }
           if (opts.onDone) opts.onDone(data);
         } else if (ev === 'stopped') {
           ctrl.abort();      // 服务端已收尾，统一走停止后的清理
@@ -1100,10 +1109,11 @@ window.nbChatPanel = function (opts) {
       if (stream) stream.el.remove();
       if (think) think.remove();
       if (!input.value.trim()) {
-        input.value = content;
+        input.value = raw;
       }
       if (composer) composer.autosize();
       errorTip((err && err.message) || '网络异常，请重试');
+      if (opts.onError) opts.onError();
     }).finally(function () {
       abortCtrl = null;
       turnId = '';
