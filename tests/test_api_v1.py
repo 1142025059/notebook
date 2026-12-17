@@ -129,6 +129,34 @@ class APIV1Test(unittest.TestCase):
                 "SELECT COUNT(*) AS c FROM questions"
             ).fetchone()["c"], 1)
 
+    def test_approve_all_pending_from_list(self):
+        """审批列表页的「全部入库」把多个待审批批次一次通过。"""
+        for title, label in (("题目甲", "清单A"), ("题目乙", "清单B")):
+            r = self.client.post("/api/v1/imports/questions", json={
+                "category": "Redis", "items": [{"title": title, "answer": "回答"}],
+                "label": label,
+            })
+            self.assertEqual(r.status_code, 200)
+
+        r = self.client.get("/approvals?back=/summaries")
+        self.assertIn("/approvals/approve-all", r.text)
+        self.assertIn("全部入库", r.text)
+
+        r = self.client.post("/approvals/approve-all",
+                             data={"back": "/summaries"}, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("back=%2Fsummaries", r.headers["location"])
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM import_batches WHERE status = 'pending'"
+            ).fetchone()["c"], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 2)
+        # 全部处理完后列表页不再显示「全部入库」
+        r = self.client.get("/approvals?back=/summaries")
+        self.assertNotIn("/approvals/approve-all", r.text)
+
     def test_summaries_api_and_category_delete_guard(self):
         r = self.client.post("/summaries", data={
             "category_id": self.category_id, "title": "总结一", "content": "正文",

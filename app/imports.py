@@ -446,6 +446,25 @@ def approve_batch(conn, batch_id: int) -> dict:
     }
 
 
+def approve_all_pending(conn) -> dict:
+    """审批列表页的「全部入库」：把当前所有待审批批次的剩余条目一次性入库。
+
+    在同一个事务里逐批调用 approve_batch，任何一批失败都会整体回滚。
+    """
+    batches = list_batches(conn, "pending")
+    approved = 0
+    created_ids: list = []
+    for batch in batches:
+        result = approve_batch(conn, batch["id"])
+        approved += result["approved"]
+        created_ids.extend(result["created_ids"])
+    return {
+        "batches": len(batches),
+        "approved": approved,
+        "created_ids": created_ids,
+    }
+
+
 def reject_batch(conn, batch_id: int) -> int:
     batch = _batch_row(conn, batch_id)
     if batch is None:

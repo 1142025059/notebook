@@ -8,7 +8,16 @@
     <h1>审批列表</h1>
     <p class="muted">Agent 通过 MCP 提交的题目和知识总结会先进入这里，逐条核查后再入库。</p>
   </div>
-  <a class="btn" href="{{ back }}">返回</a>
+  <div class="head-actions">
+    {% if pending %}
+    <form method="post" action="/approvals/approve-all"
+          onsubmit="return confirm('把全部 {{ pending|length }} 个待审批批次的 {{ pending_total }} 条内容全部入库？')">
+      <input type="hidden" name="back" value="{{ back }}">
+      <button class="btn primary" type="submit">全部入库</button>
+    </form>
+    {% endif %}
+    <a class="btn" href="{{ back }}">返回</a>
+  </div>
 </div>
 
 {# 操作回执走右下角浮动栏，不占页面顶部 #}

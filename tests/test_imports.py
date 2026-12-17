@@ -4,9 +4,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app.db as db
-from app.imports import (BatchError, approve_batch, approve_item, clear_processed_batches,
-                         delete_batch, delete_item, get_batch, get_batch_detail,
-                         reject_batch, save_item, stage_questions, stage_summaries)
+from app.imports import (BatchError, approve_all_pending, approve_batch, approve_item,
+                         clear_processed_batches, delete_batch, delete_item, get_batch,
+                         get_batch_detail, reject_batch, save_item, stage_questions,
+                         stage_summaries)
 
 
 class ImportApprovalTest(unittest.TestCase):
@@ -108,6 +109,34 @@ class ImportApprovalTest(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) AS c FROM question_sets WHERE name = '整批'"
             ).fetchone()["c"], 1)
+
+    def test_approve_all_pending(self):
+        """列表页「全部入库」把所有待审批批次一起通过，已处理批次不受影响。"""
+        with db.db() as conn:
+            first = stage_questions(conn, self.category_id, [
+                {"title": "题目一"}, {"title": "题目二"},
+            ], label="清单A")
+            second = stage_summaries(conn, self.category_id, [
+                {"title": "总结一", "content": "正文"},
+            ], label="清单B")
+            done = stage_questions(conn, self.category_id, [{"title": "已处理"}])
+            approve_batch(conn, done["id"])
+
+            result = approve_all_pending(conn)
+            self.assertEqual(result["batches"], 2)
+            self.assertEqual(result["approved"], 3)
+            self.assertEqual(get_batch(conn, first["id"])["status"], "completed")
+            self.assertEqual(get_batch(conn, second["id"])["status"], "completed")
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM questions"
+            ).fetchone()["c"], 3)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM knowledge_summaries"
+            ).fetchone()["c"], 1)
+            # 没有待审批时再点一次是空操作
+            again = approve_all_pending(conn)
+            self.assertEqual(again["batches"], 0)
+            self.assertEqual(again["approved"], 0)
 
     def test_delete_processed_batch_keeps_content(self):
         with db.db() as conn:

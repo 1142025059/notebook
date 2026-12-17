@@ -75,10 +75,10 @@ from . import promptgen as promptgen_service
 from . import similarity as similarity_service
 from . import trash as trash_service
 from .db import backup_to, db, init_db, now, ROOT
-from .imports import (BatchError, approve_batch, approve_item, clear_processed_batches,
-                      count_pending_batches, delete_batch, delete_item,
-                      get_batch_detail, list_batches, list_pending_batches,
-                      reject_batch, save_item)
+from .imports import (BatchError, approve_all_pending, approve_batch, approve_item,
+                      clear_processed_batches, count_pending_batches, delete_batch,
+                      delete_item, get_batch_detail, list_batches,
+                      list_pending_batches, reject_batch, save_item)
 from .summaries import (SummaryError, create_summary, get_summary,
                         list_summaries, load_summary_categories, next_summary,
                         prev_summary, update_summary)
@@ -276,8 +276,10 @@ def approval_list_page(request: Request, back: str = ""):
                    + list_batches(conn, "rejected", limit=50))
     history.sort(key=lambda b: b["created_at"], reverse=True)
     history = history[:50]
+    pending_total = sum(b["pending"] for b in pending)
     return page(request, "approval_list.html", pending=pending, history=history,
-                back=back, note=request.query_params.get("note", ""),
+                pending_total=pending_total, back=back,
+                note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
 
@@ -348,6 +350,25 @@ def approval_approve_all(batch_id: int, back: str = Form("")):
     if created_ids:
         similarity_service.on_questions_saved(created_ids)
     return _approval_redirect(batch_id, back, note=f"已入库 {result['approved']} 条")
+
+
+@app.post("/approvals/approve-all")
+def approval_approve_all_pending(back: str = Form("")):
+    """审批列表页的「全部入库」：把所有待审批批次一次性全部通过。"""
+    back = safe_back(back, "/")
+    created_ids: list = []
+    try:
+        with db() as conn:
+            result = approve_all_pending(conn)
+            created_ids = result.get("created_ids") or []
+    except (BatchError, ValueError) as exc:
+        return _approval_redirect(None, back, error=str(exc))
+    if created_ids:
+        similarity_service.on_questions_saved(created_ids)
+    return _approval_redirect(
+        None, back,
+        note=f"已入库 {result['approved']} 条（{result['batches']} 批）",
+    )
 
 
 @app.post("/approvals/{batch_id}/reject")
