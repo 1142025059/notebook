@@ -13,6 +13,7 @@ import logging
 from urllib.parse import urlsplit
 
 from ..db import db, now
+from .capabilities import get_capability
 
 logger = logging.getLogger(__name__)
 
@@ -41,27 +42,12 @@ DEFAULT_PRICES = {
     "deepseek-v4-pro": {"input_per_1m": 4.69, "output_per_1m": 14.06, "per_1m_chars": 0.0},
 }
 
-# 能力的显示名，页面上按这个分组；不在表里的直接用 key
-CAPABILITY_LABELS = {
-    "importer": "AI 导入拆题",
-    "importer_vision": "AI 导入图片识别",
-    "reviewer": "AI 评审填入",
-    "review_debate": "AI 评审辩论",
-    "reference_answer": "AI 参考答案",
-    "reference_answer_debate": "AI 参考答案辩论",
-    "resume_quiz": "简历 AI 出题",
-    "qa_chat": "知识问答",
-    "knowledge_agent": "知识问答 Agent",
-    "resume_ask": "简历询问",
-    "summary_ask": "知识总结问答",
-    "similarity_vector": "相似题向量",
-    "tts": "语音播报",
-    "": "未标注",
-}
-
-
 def capability_label(key: str) -> str:
-    return CAPABILITY_LABELS.get(key, key or "未标注")
+    """能力显示名统一取 capabilities.py 的 name，避免两处手写名字漂移。"""
+    cap = get_capability(key) if key else None
+    if cap:
+        return cap["name"]
+    return key or "未标注"
 
 
 def provider_of(base_url: str) -> str:
