@@ -395,9 +395,12 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     -- 知识总结 AI 问答：首轮选定的召回策略与是否回答，选定后整场会话锁定；
-    -- 「重新开始」清空消息时一并复位。retrieval_mode 为空表示未选（按全文）。
+    -- 「新开上下文」推进 epoch 时复位。retrieval_mode 为空表示未选（按全文）。
     retrieval_mode TEXT NOT NULL DEFAULT '',
     answer_enabled INTEGER NOT NULL DEFAULT 1,
+    -- 上下文分段：「新开上下文」只递增 epoch、保留历史消息；模型上下文与
+    -- 模式锁定只看当前 epoch 的消息。
+    epoch      INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -417,6 +420,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     billing           TEXT NOT NULL DEFAULT '',
     -- RAG 召回题目引用（JSON）：模式、题目、章节、分数；全文模式为空
     recall            TEXT NOT NULL DEFAULT '',
+    -- 所属上下文分段（对应 qa_sessions.epoch）：新开上下文后旧消息仍保留展示
+    epoch             INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
@@ -743,6 +748,29 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_seed_reference_answer_configs(conn)
     _migrate_billing(conn)
     _migrate_rag(conn)
+    _migrate_qa_epoch(conn)
+
+
+def _migrate_qa_epoch(conn: sqlite3.Connection) -> None:
+    """知识总结 AI 问答上下文分段：会话与消息各补 epoch 列。
+
+    「新开上下文」只推进会话 epoch、保留历史消息，模型上下文与召回模式
+    锁定只看当前 epoch 的消息。老会话与老消息统一为 epoch=1。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_sessions)")}
+    if cols and "epoch" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_sessions ADD COLUMN epoch INTEGER NOT NULL DEFAULT 1"
+        )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_chat_messages)")}
+    if cols and "epoch" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_chat_messages ADD COLUMN epoch INTEGER NOT NULL DEFAULT 1"
+        )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_qa_chat_session_epoch "
+        "ON qa_chat_messages(session_id, epoch)"
+    )
 
 
 def _migrate_rag(conn: sqlite3.Connection) -> None:

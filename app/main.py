@@ -1480,8 +1480,11 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         session = get_summary_ask_session(conn, summary_id)
         messages = get_qa_chat(conn, session["id"]) if session else []
-        # 首轮选定召回策略/是否回答后锁定；重新开始清空消息后解锁
-        if session and messages:
+        # 当前上下文分段：模型上下文与模式锁定只看这一段；旧分段的消息仍展示
+        qa_epoch = ((session["epoch"] if session else 1) or 1)
+        current_messages = [m for m in messages if (m["epoch"] or 1) == qa_epoch]
+        # 首轮选定召回策略/是否回答后锁定；「新开上下文」推进分段后解锁
+        if session and current_messages:
             qa_locked = True
             stored_mode = session["retrieval_mode"] or "full"
             qa_mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
@@ -1512,7 +1515,7 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 back_url=back_url, back_query=back_query,
                 retrieval_modes=summary_rag.RETRIEVAL_MODES,
                 qa_mode=qa_mode, qa_mode_label=summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
-                qa_answer=qa_answer, qa_locked=qa_locked)
+                qa_answer=qa_answer, qa_locked=qa_locked, qa_epoch=qa_epoch)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -3424,7 +3427,7 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
     用户点停止、或中途断开时不删提问：把已经下发的正文拼起来交给
     store(reply, partial=True) 落库，刷新后半截回答仍在。partial=True 只写
     回答本身，不产生题目草稿这类副产物。若断开时还没有任何正文（例如还在
-    召回阶段），回滚本轮提问，避免留下没有回答的半轮。
+    召回阶段），也保留提问并补一条占位回答，绝不让这一轮从对话里消失。
 
     store(reply) 返回要附加到 done 事件的数据（如 question_saved），聊天页
     据此提示「已沉淀草稿」这类副产物。
@@ -3453,11 +3456,15 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 except Exception:  # noqa: BLE001
                     log.exception("回滚本轮附加状态失败")
 
-    def save_partial() -> bool:
-        """停止收尾：已经生成出来的正文不为空才落库，返回是否已落库。"""
-        say = "".join(partial_say).strip()
-        if not say:
-            return False
+    STOPPED_EMPTY_REPLY = "（已停止生成，本轮没有输出）"
+
+    def finish_stopped() -> bool:
+        """停止 / 断连收尾：有正文存正文，一个字都没生成也存占位回答。
+
+        提问永远不删：刷新后仍能看到这一轮，不会出现「上下文凭空消失」。
+        返回是否已落库。
+        """
+        say = "".join(partial_say).strip() or STOPPED_EMPTY_REPLY
         reply = {"say": say, "question": "", "done": False,
                  "reasoning": "".join(partial_reasoning), "usage": None,
                  "billing": {}, **turn_meta}
@@ -3465,7 +3472,7 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
             turn.store_now(lambda: store(reply, partial=True))
             return True
         except Exception:      # 收尾失败也不该把停止请求变成 500
-            log.exception("保存停止时的部分回复失败")
+            log.exception("保存停止时的回复失败")
             return False
 
     def done_payload(reply: dict, saved) -> dict:
@@ -3536,9 +3543,7 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                         break
                     if turn.cancelled:
                         gen.close()
-                        stored = save_partial()
-                        if not stored:
-                            drop_user_message()
+                        stored = finish_stopped()
                         yield _sse_event("stopped", {})
                         return
                     if kind == "reasoning":
@@ -3549,13 +3554,11 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                         yield _sse_event("delta", {"t": text})
             except GeneratorExit:
                 # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
-                stored = save_partial()
+                stored = finish_stopped()
                 raise
             except AIError as exc:
                 if turn.cancelled:      # 停止先到、错误后到：按停止收尾
-                    stored = save_partial()
-                    if not stored:
-                        drop_user_message()
+                    stored = finish_stopped()
                     yield _sse_event("stopped", {})
                     return
                 drop_user_message()
@@ -3565,15 +3568,21 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
             reply["billing"] = _billing_for_reply(reply, capability)
             reply.update(turn_meta)
             saved = turn.finish(lambda: store(reply))
-            if saved is None:      # 落库前用户点了停止：不写回复
+            if saved is None:
+                # 停止信号和生成完成撞在一起：回答已经完整生成，照样落库
+                saved = turn.store_now(lambda: store(reply))
+                if saved is None:
+                    yield _sse_event("stopped", {})
+                    return
+                stored = True
                 yield _sse_event("stopped", {})
                 return
             stored = True
             yield _sse_event("done", done_payload(reply, saved))
         except GeneratorExit:
-            # 召回阶段 / 下发引用时断连：还没落库就回滚本轮提问，避免留下半轮
+            # 召回阶段 / 下发引用时断连：提问保留并补占位回答，别让这一轮消失
             if not stored:
-                drop_user_message()
+                finish_stopped()
             raise
         finally:
             chat_turn.unregister(turn)
@@ -3964,10 +3973,16 @@ def get_qa_session(conn, session_id: int):
     return conn.execute("SELECT * FROM qa_sessions WHERE id = ?", (session_id,)).fetchone()
 
 
-def get_qa_chat(conn, session_id: int) -> list:
+def get_qa_chat(conn, session_id: int, epoch=None) -> list:
+    """会话消息；传 epoch 时只取该上下文分段（知识总结问答的模型上下文用）。"""
+    if epoch is None:
+        return conn.execute(
+            "SELECT * FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
+            (session_id,),
+        ).fetchall()
     return conn.execute(
-        "SELECT * FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
-        (session_id,),
+        "SELECT * FROM qa_chat_messages WHERE session_id = ? AND epoch = ? ORDER BY id",
+        (session_id, epoch),
     ).fetchall()
 
 
@@ -4170,7 +4185,8 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     独立能力 summary_ask（配置与提示词均独立），问答只用于读懂文章，不沉淀
     题库草稿（提示词要求 question 恒为空）。支持 4 种召回策略：全文召回（默认）
     / 向量召回 / BM25 关键词 / 混合召回；召回以题目为单位，目前只取 TOP1。
-    首轮选定的策略与「是否回答」整场会话锁定，重新开始清空消息后才可重选。
+    首轮选定的策略与「是否回答」在当前上下文分段内锁定，「新开上下文」推进
+    分段后才可重选（历史消息保留展示但不带入模型；「清空记录」才真正删除）。
     关闭回答时只返回召回题目、不调用模型（深度思考也随之失效）。
     失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
@@ -4182,13 +4198,15 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         if not content:
             return {"ok": False, "error": "消息内容为空"}
         session_id = _get_or_create_summary_ask_session(conn, summary)
-        history_rows = get_qa_chat(conn, session_id)
-        history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
-        locked = bool(history_rows)
         session_row = conn.execute(
-            "SELECT retrieval_mode, answer_enabled FROM qa_sessions WHERE id = ?",
+            "SELECT retrieval_mode, answer_enabled, epoch FROM qa_sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
+        epoch = (session_row["epoch"] if session_row else 1) or 1
+        # 模型上下文只取当前分段：新开上下文后旧对话仍保留展示，但不再带给模型
+        history_rows = get_qa_chat(conn, session_id, epoch)
+        history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
+        locked = bool(history_rows)
         if locked:
             # 已锁定：忽略客户端传来的 mode/answer，按首轮保存的策略继续
             stored_mode = (session_row["retrieval_mode"] if session_row else "") or "full"
@@ -4208,16 +4226,17 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
                 (mode, 1 if answer else 0, session_id),
             )
         cur = conn.execute(
-            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
-            "VALUES (?, 'user', ?, ?)",
-            (session_id, content, now()),
+            "INSERT INTO qa_chat_messages (session_id, role, content, epoch, created_at) "
+            "VALUES (?, 'user', ?, ?, ?)",
+            (session_id, content, epoch, now()),
         )
         user_msg_id = cur.lastrowid
 
     def reset_mode_if_empty(conn):
-        """首轮失败回滚后消息为空：把刚选定的策略也复位，允许重新选择。"""
+        """首轮失败回滚后当前分段为空：把刚选定的策略也复位，允许重新选择。"""
         if conn.execute(
-            "SELECT 1 FROM qa_chat_messages WHERE session_id = ? LIMIT 1", (session_id,)
+            "SELECT 1 FROM qa_chat_messages WHERE session_id = ? AND epoch = ? LIMIT 1",
+            (session_id, epoch),
         ).fetchone() is None:
             conn.execute(
                 "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 WHERE id = ?",
@@ -4237,14 +4256,14 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, billing, recall, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, recall, epoch, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
                  usage.get("completion_tokens", 0) or 0,
                  _billing_json(reply),
                  json.dumps(recall, ensure_ascii=False) if recall else "",
-                 now()),
+                 epoch, now()),
             )
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
@@ -4301,10 +4320,41 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
 @app.post("/summaries/{summary_id}/ask/reset")
 def summary_ask_reset(summary_id: int):
-    """重新开始：清空这篇总结下的问答记录，回到「就这篇内容提问」。
+    """新开上下文：保留聊天记录，只把会话推进到下一个上下文分段。
 
-    同时复位首轮锁定的召回策略与回答开关，允许重新选择模式。
+    模型上下文与召回策略锁定都只看当前分段；旧消息仍在页面上展示（带分隔线），
+    但不再带给模型，召回策略与回答开关可以重新选择。
     """
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return redirect("/summaries")
+        session = get_summary_ask_session(conn, summary_id)
+        if session:
+            epoch = (session["epoch"] or 1)
+            has_current = conn.execute(
+                "SELECT 1 FROM qa_chat_messages WHERE session_id = ? AND epoch = ? LIMIT 1",
+                (session["id"], epoch),
+            ).fetchone() is not None
+            if has_current:
+                conn.execute(
+                    "UPDATE qa_sessions SET epoch = ?, retrieval_mode = '', "
+                    "answer_enabled = 1, updated_at = ? WHERE id = ?",
+                    (epoch + 1, now(), session["id"]),
+                )
+            else:
+                # 当前分段本来就是空的：只复位模式，不重复推进分段
+                conn.execute(
+                    "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 "
+                    "WHERE id = ?",
+                    (session["id"],),
+                )
+    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
+    return redirect(f"/summaries/{summary_id}#summary-qa")
+
+
+@app.post("/summaries/{summary_id}/ask/clear")
+def summary_ask_clear(summary_id: int):
+    """清空记录：删除这篇总结下的全部问答消息（不可恢复），回到未开始状态。"""
     with db() as conn:
         if get_summary(conn, summary_id) is None:
             return redirect("/summaries")
@@ -4314,10 +4364,10 @@ def summary_ask_reset(summary_id: int):
                 "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
             )
             conn.execute(
-                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 WHERE id = ?",
+                "UPDATE qa_sessions SET epoch = 1, retrieval_mode = '', "
+                "answer_enabled = 1 WHERE id = ?",
                 (session["id"],),
             )
-    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
     return redirect(f"/summaries/{summary_id}#summary-qa")
 
 

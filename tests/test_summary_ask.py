@@ -93,14 +93,19 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn('id="qa-context"', page)
         # 选中正文后右键引用作为上下文
         self.assertIn("contextmenu", page)
-        # 没问过之前不建会话；「重新开始」先渲染成隐藏的，第一轮回答后由前端放出
+        # 没问过之前不建会话；「新开上下文」「清空记录」先渲染成隐藏的，本轮结束后由前端放出
         with db.db() as conn:
             self.assertIsNone(conn.execute(
                 "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
             ).fetchone())
         self.assertIn('id="qa-reset"', page)
-        reset_tag = page.split('id="qa-reset"')[0].rsplit("<form", 1)[1]
-        self.assertIn("hidden", reset_tag)
+        self.assertIn('id="qa-clear"', page)
+        self.assertIn("新开上下文", page)
+        self.assertIn("清空记录", page)
+        reset_attr = page.split('id="qa-reset"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", reset_attr)
+        clear_attr = page.split('id="qa-clear"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", clear_attr)
 
     def test_quoted_selection_context_is_sent_with_question(self):
         """前端把选中内容拼在提问前（【引用内容】/【问题】）一起下发，服务端原样入历史。"""
@@ -143,10 +148,10 @@ class SummaryAskTest(unittest.TestCase):
             self.assertEqual(rows[1]["content"], "因为两者的扩缩容节奏不同。")
             self.assertEqual(rows[1]["prompt_tokens"], 11)
 
-        # 重新打开详情页：历史消息与「重新开始」都在
+        # 重新打开详情页：历史消息与「新开上下文」都在
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn("因为两者的扩缩容节奏不同。", page)
-        self.assertIn("重新开始", page)
+        self.assertIn("新开上下文", page)
 
     def test_long_answer_is_not_truncated(self):
         """回答超过 2000 字时，流式增量、done 事件与落库都保留完整正文。
@@ -266,8 +271,9 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual(res.status_code, 303)
         self.assertEqual(res.headers["location"], f"/summaries/{self.summary_id}")
 
-    def test_reset_clears_chat_only(self):
-        self.send("第一个问题")
+    def test_reset_keeps_chat_and_starts_new_epoch(self):
+        """「新开上下文」保留历史记录：只推进分段，模型上下文与模式锁定只看新分段。"""
+        self.send("第一个问题", say="第一个回答")
         res = self.client.post(f"/summaries/{self.summary_id}/ask/reset",
                                follow_redirects=False)
         self.assertEqual(res.status_code, 303)
@@ -275,14 +281,70 @@ class SummaryAskTest(unittest.TestCase):
                          f"/summaries/{self.summary_id}#summary-qa")
         with db.db() as conn:
             session = conn.execute(
-                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+                "SELECT id, epoch, retrieval_mode, answer_enabled "
+                "FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()
+            rows = conn.execute(
+                "SELECT role, content, epoch FROM qa_chat_messages "
+                "WHERE session_id = ? ORDER BY id", (session["id"],),
+            ).fetchall()
+        # 消息一条没少，会话推进到第 2 段
+        self.assertEqual(session["epoch"], 2)
+        self.assertEqual(session["retrieval_mode"], "")
+        self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual([(r["role"], r["epoch"]) for r in rows],
+                         [("user", 1), ("assistant", 1)])
+        # 再点一次（当前分段为空）不会继续推进
+        self.client.post(f"/summaries/{self.summary_id}/ask/reset")
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT epoch FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["epoch"], 2)
+        # 页面仍能看到旧对话，且有分段分隔线，模式解锁
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn("第一个问题", page)
+        self.assertIn("第一个回答", page)
+        self.assertIn("新上下文开始", page)
+        self.assertIn('var ragLocked = false;', page)
+        # 新分段的第一轮：模型上下文里只有 system + 新提问，不带旧对话
+        res, turn = self.send("第二个问题", say="第二个回答")
+        self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
+        self.assertEqual(turn.messages[1], {"role": "user", "content": "第二个问题"})
+        self.assertNotIn("第一个问题", json.dumps(turn.messages, ensure_ascii=False))
+        self.assertNotIn("第一个回答", json.dumps(turn.messages, ensure_ascii=False))
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, epoch FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
+                (session["id"],),
+            ).fetchall()
+        self.assertEqual([(r["role"], r["epoch"]) for r in rows],
+                         [("user", 1), ("assistant", 1), ("user", 2), ("assistant", 2)])
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn("新上下文开始", page)
+        self.assertIn("第二个回答", page)
+
+    def test_clear_deletes_all_messages(self):
+        self.send("第一个问题", say="第一个回答")
+        res = self.client.post(f"/summaries/{self.summary_id}/ask/clear",
+                               follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"],
+                         f"/summaries/{self.summary_id}#summary-qa")
+        with db.db() as conn:
+            session = conn.execute(
+                "SELECT id, epoch, retrieval_mode, answer_enabled "
+                "FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
             ).fetchone()
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
                 (session["id"],),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
-        self.assertEqual(self.client.get(f"/summaries/{self.summary_id}").status_code, 200)
+        self.assertEqual(session["epoch"], 1)
+        self.assertEqual(session["retrieval_mode"], "")
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertNotIn("第一个回答", page)
+        self.assertIn('var ragLocked = false;', page)
 
     def test_stop_keeps_question_and_partial_answer(self):
         """点停止不该把这一轮从对话里抹掉：提问留着，已经生成的部分落库。"""
@@ -312,6 +374,68 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["content"], "两层为什么分开？")
         self.assertEqual(rows[1]["content"], "控制层负责编排")
+
+    def test_stop_before_any_output_keeps_question_with_placeholder(self):
+        """还没吐出正文就停止：提问保留并补占位回答，不能把这一轮删掉。"""
+        from app.ai import chat_turn
+
+        def stopping_turn(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                          capability="resume_quiz"):
+            chat_turn.cancel("t-stop-empty")
+            yield ("reasoning", "还没想完")
+            return {"say": "", "question": "", "done": False, "drifted": False,
+                    "usage": None, "reasoning": "还没想完"}
+
+        with patch("app.main.stream_turn", stopping_turn), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "还没输出就停了", "turn_id": "t-stop-empty"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["stopped"])
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM qa_chat_messages ORDER BY id"
+            ).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["content"], "还没输出就停了")
+        self.assertIn("已停止生成", rows[1]["content"])
+        # 刷新后这一轮还在，且「新开上下文」按钮可见（模式已锁定）
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn("还没输出就停了", page)
+        self.assertIn("已停止生成", page)
+        reset_attr = page.split('id="qa-reset"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("hidden", reset_attr)
+        self.assertIn('var ragLocked = true;', page)
+
+    def test_stop_right_at_completion_still_stores_full_reply(self):
+        """停止信号和生成完成撞在一起：完整回答已经生成，照样落库不丢。"""
+        from app.ai import chat_turn
+
+        def finishing_turn(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                           capability="resume_quiz"):
+            chat_turn.cancel("t-stop-race")
+            if False:
+                yield ("say", "")
+            return {"say": "完整回答不能丢", "question": "", "done": False,
+                    "drifted": False, "usage": {"prompt_tokens": 5, "completion_tokens": 6},
+                    "reasoning": ""}
+
+        with patch("app.main.stream_turn", finishing_turn), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "刚好点停止", "turn_id": "t-stop-race"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["stopped"])
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content FROM qa_chat_messages ORDER BY id"
+            ).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(rows[1]["content"], "完整回答不能丢")
 
     def test_failure_rolls_back_user_message(self):
         from app.ai.llm import AIError
@@ -552,12 +676,15 @@ class SummaryAskRagTest(unittest.TestCase):
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "")
         self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["epoch"], 2)
         with db.db() as conn:
-            count = conn.execute(
-                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+            # 历史消息保留（1 问 1 答，属于旧分段 1）
+            rows = conn.execute(
+                "SELECT role, epoch FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
                 (session["id"],),
-            ).fetchone()["c"]
-        self.assertEqual(count, 0)
+            ).fetchall()
+        self.assertEqual([(r["role"], r["epoch"]) for r in rows],
+                         [("user", 1), ("assistant", 1)])
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn('var ragLocked = false;', page)
         mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]

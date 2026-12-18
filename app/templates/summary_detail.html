@@ -98,19 +98,18 @@
         <p class="muted qa-sub">以这篇总结为上下文：追问原理、让它举例子；在正文中选中文字后右键，可直接引用提问。</p>
       </div>
       <div class="qa-modal-actions">
-        {% if messages %}
+        {# 新开上下文：保留聊天记录，只推进上下文分段并解锁召回策略 #}
         <form method="post" action="/summaries/{{ summary.id }}/ask/reset"
-              onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
-          <button class="btn small" type="submit">重新开始</button>
+              id="qa-reset" {% if not qa_locked %}hidden{% endif %}
+              onsubmit="return confirm('新开上下文？之前的聊天记录会保留在页面上，但不再带入模型；召回策略和回答开关可以重新选择。')">
+          <button class="btn small" type="submit">新开上下文</button>
         </form>
-        {% else %}
-        {# 首屏没有对话时不显示；第一轮回答落定后由 nbChatPanel 的 onDone 放出来 #}
-        <form method="post" action="/summaries/{{ summary.id }}/ask/reset" hidden
-              id="qa-reset"
-              onsubmit="return confirm('重新开始这段问答？聊天记录会清空，文章本身不受影响。')">
-          <button class="btn small" type="submit">重新开始</button>
+        {# 清空记录：真正删除这篇总结下的全部问答消息（不可恢复） #}
+        <form method="post" action="/summaries/{{ summary.id }}/ask/clear"
+              id="qa-clear" {% if not messages %}hidden{% endif %}
+              onsubmit="return confirm('清空这篇总结下的全部问答记录？此操作不可恢复。')">
+          <button class="btn small" type="submit">清空记录</button>
         </form>
-        {% endif %}
         <button type="button" class="qa-modal-close" id="qa-close"
                 aria-label="关闭 AI 问答" title="关闭（Esc）">×</button>
       </div>
@@ -118,7 +117,14 @@
 
     <div class="chat-wrap">
       <div class="chat-log" id="qa-log">
+        {% set ns = namespace(prev_epoch=None) %}
         {% for m in messages %}
+        {% set m_epoch = m.epoch or 1 %}
+        {% if ns.prev_epoch is not none and m_epoch != ns.prev_epoch %}
+        {# 上下文分段分隔线：新开上下文后旧对话仍保留展示，但不再带入模型 #}
+        <div class="chat-epoch-sep"><span>新上下文开始 · 以上历史对话不计入模型上下文</span></div>
+        {% endif %}
+        {% set ns.prev_epoch = m_epoch %}
         {% if m.role == 'assistant' %}
         {% if m.recall and m.recall.get('title') %}
         {# RAG 召回题目引用：直接给出召回的 TOP1 题目，再展示思考/回答 #}
@@ -155,6 +161,10 @@
           </div>
         </div>
         {% endfor %}
+        {% if messages and ns.prev_epoch is not none and qa_epoch > ns.prev_epoch %}
+        {# 新开上下文后还没提问：在旧对话末尾提示新上下文从这里开始 #}
+        <div class="chat-epoch-sep"><span>新上下文开始 · 以上历史对话不计入模型上下文</span></div>
+        {% endif %}
       </div>
       <form class="chat-input-row stacked" id="qa-form">
         {# 选中正文后右键打开时带进来的引用内容；发送时拼在提问前面一起发出 #}
@@ -180,7 +190,7 @@
           <div class="rag-picker" id="qa-rag-picker">
             <button type="button" class="rag-pill" id="qa-mode-btn"
                     aria-haspopup="listbox" aria-expanded="false"
-                    {% if qa_locked %}disabled title="本轮对话已开始，重新开始后才能切换召回策略"{% else %}title="选择召回策略：仅第一轮可选，开始问答后锁定"{% endif %}>
+                    {% if qa_locked %}disabled title="本轮对话已开始，新开上下文后才能切换召回策略"{% else %}title="选择召回策略：仅第一轮可选，开始问答后锁定"{% endif %}>
               <span class="rag-pill-label">召回</span>
               <span class="rag-pill-value" id="qa-mode-label">{{ qa_mode_label }}</span>
               <span class="rag-caret" aria-hidden="true">▾</span>
@@ -195,7 +205,7 @@
           </div>
           <button type="button" class="rag-pill{% if qa_answer %} on{% endif %}" id="qa-answer-btn"
                   aria-pressed="{{ 'true' if qa_answer else 'false' }}"
-                  {% if qa_locked %}disabled title="本轮对话已开始，重新开始后才能切换是否回答"{% elif qa_mode == 'full' %}disabled title="全文召回需要调用模型回答；切换到 RAG 召回后可关闭回答"{% else %}title="关闭后只返回召回题目，不调用模型（深度思考也随之失效）"{% endif %}>
+                  {% if qa_locked %}disabled title="本轮对话已开始，新开上下文后才能切换是否回答"{% elif qa_mode == 'full' %}disabled title="全文召回需要调用模型回答；切换到 RAG 召回后可关闭回答"{% else %}title="关闭后只返回召回题目，不调用模型（深度思考也随之失效）"{% endif %}>
             <span class="rag-pill-label">回答</span>
             <span class="rag-pill-value" id="qa-answer-label">{{ '开' if qa_answer else '关' }}</span>
           </button>
@@ -229,7 +239,7 @@
   var contextCountEl = document.getElementById('qa-context-count');
   var contextClear = document.getElementById('qa-context-clear');
 
-  // ---- RAG 召回策略 / 是否回答：首轮选定后锁定，重新开始清空消息后才可重选 ----
+  // ---- RAG 召回策略 / 是否回答：首轮选定后锁定，新开上下文后解锁可重选 ----
   var MODE_LABELS = { {% for key, label in retrieval_modes %}"{{ key }}": "{{ label }}"{% if not loop.last %}, {% endif %}{% endfor %} };
   var ragMode = "{{ qa_mode }}";
   var ragAnswer = {{ 'true' if qa_answer else 'false' }};
@@ -260,7 +270,7 @@
       answerBtn.setAttribute('aria-pressed', ragAnswer ? 'true' : 'false');
       answerBtn.disabled = ragLocked || ragMode === 'full';
       answerBtn.title = ragLocked
-        ? '本轮对话已开始，重新开始后才能切换是否回答'
+        ? '本轮对话已开始，新开上下文后才能切换是否回答'
         : (ragMode === 'full'
           ? '全文召回需要调用模型回答；切换到 RAG 召回后可关闭回答'
           : '关闭后只返回召回题目，不调用模型（深度思考也随之失效）');
@@ -269,7 +279,7 @@
     if (modeBtn) {
       modeBtn.disabled = ragLocked;
       modeBtn.title = ragLocked
-        ? '本轮对话已开始，重新开始后才能切换召回策略'
+        ? '本轮对话已开始，新开上下文后才能切换召回策略'
         : '选择召回策略：仅第一轮可选，开始问答后锁定';
       modeBtn.setAttribute('aria-expanded', (modeMenu && !modeMenu.hidden) ? 'true' : 'false');
     }
@@ -497,7 +507,7 @@
     openModal(text);
   });
 
-  // 从「重新开始」回来（/summaries/{id}#summary-qa）：直接重新打开弹窗
+  // 从「新开上下文」回来（/summaries/{id}#summary-qa）：直接重新打开弹窗
   if (location.hash === '#summary-qa') {
     openModal();
     if (history.replaceState) {
@@ -515,6 +525,15 @@
   });
 
   // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
+  // 本轮结束（正常完成 / 停止 / 断连兜底）后都放出「新开上下文」与「清空记录」：
+  // 页面是首屏无消息时这两个按钮是隐藏的，不能只在 done 时放出，否则点停止后会卡住。
+  function showSessionActions() {
+    var reset = document.getElementById('qa-reset');
+    if (reset) reset.hidden = false;
+    var clear = document.getElementById('qa-clear');
+    if (clear) clear.hidden = false;
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
     nbChatPanel({
       log: log,
@@ -540,11 +559,13 @@
       },
       onDone: function () {
         sentContext = '';
-        var reset = document.getElementById('qa-reset');
-        if (reset) reset.hidden = false;
+        showSessionActions();
         lockRag();
       },
-      onStopped: function () { lockRag(); }
+      onStopped: function () {
+        showSessionActions();
+        lockRag();
+      }
     });
   });
 })();
