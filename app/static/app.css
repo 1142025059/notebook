@@ -1446,6 +1446,87 @@ details.aicap { padding: 0; }
 .think-pill:hover { color: var(--text); border-color: #c9d8fb; }
 .think-pill.on { color: var(--primary); border-color: #c9d8fb; background: var(--primary-soft); }
 .think-pill.on::before { background: currentColor; }
+.think-pill:disabled { opacity: .45; cursor: not-allowed; }
+.think-pill:disabled:hover { color: var(--muted); border-color: var(--border); }
+
+/* 知识总结 AI 问答：召回策略下拉 + 是否回答开关（与深度思考并排的胶囊按钮） */
+.rag-picker { position: relative; display: inline-flex; }
+.rag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.rag-pill:hover { border-color: #c9d8fb; }
+.rag-pill.on { color: var(--primary); border-color: #c9d8fb; background: var(--primary-soft); }
+.rag-pill:disabled { opacity: .5; cursor: not-allowed; }
+.rag-pill:disabled:hover { border-color: var(--border); }
+.rag-pill-label { color: var(--muted); font-size: 12px; }
+.rag-pill.on .rag-pill-label { color: var(--primary); }
+.rag-pill-value { font-weight: 500; }
+.rag-caret { font-size: 10px; color: var(--muted); }
+.rag-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  min-width: 150px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+.rag-menu[hidden] { display: none; }
+.rag-option {
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.rag-option:hover { background: var(--bg); }
+.rag-option.on { color: var(--primary); background: var(--primary-soft); font-weight: 500; }
+
+/* RAG 召回题目引用：回答 / 思考块上方的引用卡片 */
+.chat-recall {
+  align-self: flex-start;
+  max-width: 78%;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.recall-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.recall-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.recall-title { color: var(--text); font-weight: 500; }
+.recall-meta { margin-top: 2px; color: var(--muted); font-size: 12px; word-break: break-word; }
 .chat-input-row textarea {
   flex: 1;
   min-width: 0;

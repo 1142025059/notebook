@@ -1087,21 +1087,28 @@ window.nbChatPanel = function (opts) {
   // 深度思考：逐轮开关，状态记在本地，刷新后保持上次选择
   var thinkBtn = opts.thinkBtn || null;
   var thinkOn = false;
+  var canThink = function () { return !opts.canThink || opts.canThink(); };
   if (thinkBtn) {
     try { thinkOn = localStorage.getItem(opts.thinkKey) === '1'; } catch (_) {}
     var syncThink = function () {
-      thinkBtn.classList.toggle('on', thinkOn);
-      thinkBtn.setAttribute('aria-pressed', thinkOn ? 'true' : 'false');
-      thinkBtn.title = thinkOn
-        ? '这一轮会先深度思考再回答（点击关闭）'
-        : '开启后这一轮先深度思考再回答（更慢、更费 token）';
+      var allowed = canThink();
+      thinkBtn.disabled = !allowed;
+      thinkBtn.classList.toggle('on', thinkOn && allowed);
+      thinkBtn.setAttribute('aria-pressed', (thinkOn && allowed) ? 'true' : 'false');
+      thinkBtn.title = !allowed
+        ? '当前模式不调用模型，深度思考不可用'
+        : (thinkOn ? '这一轮会先深度思考再回答（点击关闭）'
+                   : '开启后这一轮先深度思考再回答（更慢、更费 token）');
     };
     thinkBtn.addEventListener('click', function () {
+      if (!canThink()) return;
       thinkOn = !thinkOn;
       try { localStorage.setItem(opts.thinkKey, thinkOn ? '1' : '0'); } catch (_) {}
       syncThink();
       input.focus();
     });
+    // 外部切换「是否回答」等模式时，通知这里刷新按钮可用状态
+    thinkBtn.addEventListener('nb:sync-think', syncThink);
     syncThink();
   }
   log.scrollTop = log.scrollHeight;
@@ -1147,6 +1154,38 @@ window.nbChatPanel = function (opts) {
     return div;
   }
 
+  // RAG 召回题目引用卡片（与 summary_detail.html 历史消息里的结构一致）
+  function recallCard(recall) {
+    if (!recall || !recall.title) return null;
+    var div = document.createElement('div');
+    div.className = 'chat-recall';
+    var head = document.createElement('div');
+    head.className = 'recall-head';
+    var badge = document.createElement('span');
+    badge.className = 'recall-badge';
+    badge.textContent = '召回题目';
+    var title = document.createElement('span');
+    title.className = 'recall-title';
+    title.textContent = recall.title;
+    head.appendChild(badge);
+    head.appendChild(title);
+    var meta = document.createElement('div');
+    meta.className = 'recall-meta';
+    var parts = [];
+    if (recall.mode_label) parts.push(recall.mode_label);
+    if (recall.section) parts.push(recall.section);
+    if (recall.bm25 !== null && recall.bm25 !== undefined) {
+      parts.push('BM25 ' + Number(recall.bm25).toFixed(2));
+    }
+    if (recall.vector !== null && recall.vector !== undefined) {
+      parts.push('向量 ' + Number(recall.vector).toFixed(3));
+    }
+    meta.textContent = parts.join(' · ');
+    div.appendChild(head);
+    div.appendChild(meta);
+    return div;
+  }
+
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     var raw = input.value.trim();
@@ -1164,6 +1203,7 @@ window.nbChatPanel = function (opts) {
     var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
     if (opts.onSent) opts.onSent(content);
     var stream = null;                       // 流式回答气泡（收到首段增量时创建）
+    var recallEl = null;                     // RAG 召回题目引用卡片
     var typing = hint('正在思考…');
     // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
     var think = null, thinkBody = null, thinkMeta = null;
@@ -1198,10 +1238,25 @@ window.nbChatPanel = function (opts) {
       }
     }
 
+    var sendBody = {
+      content: content,
+      turn_id: turnId,
+      thinking: thinkOn && canThink()
+    };
+    if (opts.payload) {
+      try {
+        var extra = opts.payload();
+        if (extra && typeof extra === 'object') {
+          for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) {
+            sendBody[k] = extra[k];
+          }
+        }
+      } catch (_) {}
+    }
     fetch(opts.sendUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ content: content, turn_id: turnId, thinking: thinkOn }),
+      body: JSON.stringify(sendBody),
       signal: ctrl.signal
     }).then(function (res) {
       // 表单校验类错误直接回 JSON，不是流
@@ -1223,7 +1278,14 @@ window.nbChatPanel = function (opts) {
         if (!dataStr) return;
         var data;
         try { data = JSON.parse(dataStr); } catch (_) { return; }
-        if (ev === 'reasoning') {
+        if (ev === 'recall') {
+          if (typing) { typing.remove(); typing = null; }
+          if (!recallEl) {
+            recallEl = recallCard(data);
+            if (recallEl) log.appendChild(recallEl);
+          }
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'reasoning') {
           if (typing) { typing.remove(); typing = null; }
           ensureThink();
           thinkBody.textContent += data.t;
@@ -1238,6 +1300,10 @@ window.nbChatPanel = function (opts) {
           finished = true;
           if (typing) { typing.remove(); typing = null; }
           finishThink();
+          if (!recallEl && data.recall && data.recall.title) {
+            recallEl = recallCard(data.recall);
+            if (recallEl) log.appendChild(recallEl);
+          }
           if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
           stream.finish(data.reply);
           if (window.nbBillAttach && data.billing) window.nbBillAttach(stream.el, data.billing);
@@ -1274,10 +1340,12 @@ window.nbChatPanel = function (opts) {
         finishThink();
         if (stream) stream.finish();
         hint('已停止生成');
+        if (opts.onStopped) opts.onStopped();
         return;
       }
       // 失败：服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
       if (userDiv) userDiv.remove();
+      if (recallEl) recallEl.remove();
       if (stream) stream.el.remove();
       if (think) think.remove();
       if (!input.value.trim()) {

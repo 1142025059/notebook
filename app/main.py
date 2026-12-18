@@ -58,7 +58,8 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
                                  brief_args_json, build_messages as build_agent_messages,
                                  prepare_history, run as run_knowledge_agent)
 from .ai.resume_ask import build_messages as build_resume_ask_messages
-from .ai.summary_ask import build_messages as build_summary_ask_messages
+from .ai.summary_ask import (build_messages as build_summary_ask_messages,
+                             build_rag_messages as build_summary_ask_rag_messages)
 from .ai.reviewer import review_answer, stream_review
 from .ai.reference_answer import generate_reference, stream_reference
 from .ai.reference_debate import (MAX_USER_CHARS as MAX_REFERENCE_DEBATE_CHARS,
@@ -73,6 +74,7 @@ from . import gallery as gallery_service
 from . import mcp_admin
 from . import promptgen as promptgen_service
 from . import similarity as similarity_service
+from . import summary_rag
 from . import trash as trash_service
 from .db import backup_to, db, init_db, now, ROOT
 from .imports import (BatchError, approve_all_pending, approve_batch, approve_item,
@@ -1478,6 +1480,17 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         session = get_summary_ask_session(conn, summary_id)
         messages = get_qa_chat(conn, session["id"]) if session else []
+        # 首轮选定召回策略/是否回答后锁定；重新开始清空消息后解锁
+        if session and messages:
+            qa_locked = True
+            stored_mode = session["retrieval_mode"] or "full"
+            qa_mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
+                       else "full")
+            qa_answer = True if qa_mode == "full" else bool(session["answer_enabled"])
+        else:
+            qa_locked = False
+            qa_mode = "full"
+            qa_answer = True
         usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
                  if session else None)
         trash = trash_service.state(conn)
@@ -1496,7 +1509,10 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 usage=usage, context_window=context_window,
                 thinking_available=supports_thinking("summary_ask"), trash=trash,
                 next_summary=nxt, prev_summary=prv,
-                back_url=back_url, back_query=back_query)
+                back_url=back_url, back_query=back_query,
+                retrieval_modes=summary_rag.RETRIEVAL_MODES,
+                qa_mode=qa_mode, qa_mode_label=summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
+                qa_answer=qa_answer, qa_locked=qa_locked)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -3282,6 +3298,9 @@ class QuizSendIn(BaseModel):
     content: str = ""
     turn_id: str = ""     # 客户端生成本轮 id，停止接口按它找到并撤销这一轮
     thinking: bool = False  # 本轮是否开深度思考（聊天框旁的按钮决定，逐轮下发）
+    # 知识总结 AI 问答的召回策略（首轮选定后锁定）与是否回答（关=只返回召回题目）
+    mode: str = "full"
+    answer: bool = True
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -3379,12 +3398,21 @@ def _messages_with_billing(conn, messages, capability: str,
                     estimated=True,
                 )
             row["billing_json"] = (json.dumps(bill, ensure_ascii=False) if bill else "")
+            raw_recall = row.get("recall") or ""
+            recall = {}
+            if raw_recall:
+                try:
+                    recall = json.loads(raw_recall)
+                except (TypeError, ValueError):
+                    recall = {}
+            row["recall"] = recall if isinstance(recall, dict) else {}
         out.append(row)
     return out
 
 
 def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
-                   build, store, thinking: bool = False) -> StreamingResponse:
+                   build, store, thinking: bool = False,
+                   retrieve=None, direct=None, on_drop=None) -> StreamingResponse:
     """一轮聊天回复的 SSE 外壳（知识问答 / 简历询问 / 知识总结问答共用）。
 
     调用方已经把用户消息乐观落库，这里负责：解析配置并拼上下文（build）、
@@ -3398,14 +3426,28 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
 
     store(reply) 返回要附加到 done 事件的数据（如 question_saved），聊天页
     据此提示「已沉淀草稿」这类副产物。
+
+    retrieve() -> (pre_events, meta)：在拼上下文/调模型前执行（如 RAG 召回），
+    pre_events 是先行下发的 SSE 事件（如 recall），meta 会并入本轮 reply
+    （如 recall 引用），落库与 done 事件都能带上。
+    direct() -> reply：不走模型的路径（如关闭回答只返回召回题目），直接落库
+    并下发 done；此时不解析模型配置、不调用 stream_turn。
+    on_drop(conn)：失败回滚用户消息后在同一事务里清理附加状态（如首轮选定的
+    召回模式）。
     """
     turn = chat_turn.register(_normalize_turn_id(turn_id))
     partial_say: list[str] = []
     partial_reasoning: list[str] = []
+    turn_meta: dict = {}
 
     def drop_user_message():
         with db() as conn:
             conn.execute("DELETE FROM qa_chat_messages WHERE id = ?", (user_msg_id,))
+            if on_drop is not None:
+                try:
+                    on_drop(conn)
+                except Exception:  # noqa: BLE001
+                    log.exception("回滚本轮附加状态失败")
 
     def save_partial():
         """停止收尾：已经生成出来的正文不为空才落库，空轮次不留半个气泡。"""
@@ -3414,20 +3456,56 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
             return
         reply = {"say": say, "question": "", "done": False,
                  "reasoning": "".join(partial_reasoning), "usage": None,
-                 "billing": {}}
+                 "billing": {}, **turn_meta}
         try:
             turn.store_now(lambda: store(reply, partial=True))
         except Exception:      # 收尾失败也不该把停止请求变成 500
             log.exception("保存停止时的部分回复失败")
 
+    def done_payload(reply: dict, saved) -> dict:
+        return {
+            "reply": reply["say"],
+            "reasoning": (reply.get("reasoning") or "").strip(),
+            "usage": reply.get("usage"),
+            "billing": reply.get("billing") or {},
+            "recall": reply.get("recall") or {},
+            **(saved or {}),
+        }
+
     def sse():
         try:
+            reply = None
+            pre_events: list[tuple[str, dict]] = []
             try:
-                cfgs = resolve_configs(capability)
-                messages = build()
+                if retrieve is not None:
+                    pre_events, meta = retrieve()
+                    turn_meta.update(meta or {})
+                if direct is not None:
+                    # 不调用模型的路径（如 RAG 关闭回答：只返回召回题目）
+                    reply = direct()
+                    reply.update(turn_meta)
+                    reply.setdefault("billing", {})
+                    reply.setdefault("usage", None)
+                else:
+                    cfgs = resolve_configs(capability)
+                    messages = build()
             except AIError as exc:
                 drop_user_message()
                 yield _sse_event("error", {"error": str(exc)})
+                return
+
+            for ev_name, ev_payload in pre_events:
+                yield _sse_event(ev_name, ev_payload)
+
+            if reply is not None:
+                saved = turn.finish(lambda: store(reply))
+                if saved is None:
+                    # 检索期间点了停止但结果已经出来：照样落库，避免留下没有回答的提问
+                    saved = turn.store_now(lambda: store(reply))
+                if saved is None:
+                    yield _sse_event("stopped", {})
+                    return
+                yield _sse_event("done", done_payload(reply, saved))
                 return
 
             try:
@@ -3466,17 +3544,12 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 return
 
             reply["billing"] = _billing_for_reply(reply, capability)
+            reply.update(turn_meta)
             saved = turn.finish(lambda: store(reply))
             if saved is None:      # 落库前用户点了停止：不写回复
                 yield _sse_event("stopped", {})
                 return
-            yield _sse_event("done", {
-                "reply": reply["say"],
-                "reasoning": (reply.get("reasoning") or "").strip(),
-                "usage": reply.get("usage"),
-                "billing": reply.get("billing") or {},
-                **(saved or {}),
-            })
+            yield _sse_event("done", done_payload(reply, saved))
         finally:
             chat_turn.unregister(turn)
 
@@ -4069,8 +4142,11 @@ def _get_or_create_summary_ask_session(conn, summary) -> int:
 def summary_ask_send(summary_id: int, body: QuizSendIn):
     """用户就这篇总结提一个问题：AI 回答以 SSE 流式返回。
 
-    独立能力 summary_ask（配置与提示词均独立），上下文是这篇总结的全文；
-    问答只用于读懂文章，不沉淀题库草稿（提示词要求 question 恒为空）。
+    独立能力 summary_ask（配置与提示词均独立），问答只用于读懂文章，不沉淀
+    题库草稿（提示词要求 question 恒为空）。支持 4 种召回策略：全文召回（默认）
+    / 向量召回 / BM25 关键词 / 混合召回；召回以题目为单位，目前只取 TOP1。
+    首轮选定的策略与「是否回答」整场会话锁定，重新开始清空消息后才可重选。
+    关闭回答时只返回召回题目、不调用模型（深度思考也随之失效）。
     失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
@@ -4080,19 +4156,48 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
             return {"ok": False, "error": "知识总结不存在"}
         if not content:
             return {"ok": False, "error": "消息内容为空"}
-        # 深度思考由问答框旁的按钮按轮决定，不落配置
-        thinking = bool(body.thinking) and supports_thinking("summary_ask")
         session_id = _get_or_create_summary_ask_session(conn, summary)
-        history = [
-            {"role": m["role"], "content": m["content"]}
-            for m in get_qa_chat(conn, session_id)
-        ]
+        history_rows = get_qa_chat(conn, session_id)
+        history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
+        locked = bool(history_rows)
+        session_row = conn.execute(
+            "SELECT retrieval_mode, answer_enabled FROM qa_sessions WHERE id = ?",
+            (session_id,),
+        ).fetchone()
+        if locked:
+            # 已锁定：忽略客户端传来的 mode/answer，按首轮保存的策略继续
+            stored_mode = (session_row["retrieval_mode"] if session_row else "") or "full"
+            mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
+                    else "full")
+            answer = True if mode == "full" else bool(session_row["answer_enabled"])
+        else:
+            mode = (body.mode if body.mode == "full" or body.mode in summary_rag.RAG_MODES
+                    else "full")
+            # 全文召回没有「召回题目」可返回，必须回答
+            answer = True if mode == "full" else bool(body.answer)
+        # 深度思考由问答框旁的按钮按轮决定；关闭回答时不调用模型，思考模式失效
+        thinking = bool(body.thinking) and supports_thinking("summary_ask") and answer
+        if not locked:
+            conn.execute(
+                "UPDATE qa_sessions SET retrieval_mode = ?, answer_enabled = ? WHERE id = ?",
+                (mode, 1 if answer else 0, session_id),
+            )
         cur = conn.execute(
             "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",
             (session_id, content, now()),
         )
         user_msg_id = cur.lastrowid
+
+    def reset_mode_if_empty(conn):
+        """首轮失败回滚后消息为空：把刚选定的策略也复位，允许重新选择。"""
+        if conn.execute(
+            "SELECT 1 FROM qa_chat_messages WHERE session_id = ? LIMIT 1", (session_id,)
+        ).fetchone() is None:
+            conn.execute(
+                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 WHERE id = ?",
+                (session_id,),
+            )
 
     def build():
         return build_summary_ask_messages(
@@ -4103,15 +4208,18 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
     def store(reply, partial=False):
         usage = reply.get("usage") or {}
+        recall = reply.get("recall") or {}
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, billing, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, recall, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
                  usage.get("completion_tokens", 0) or 0,
-                 _billing_json(reply), now()),
+                 _billing_json(reply),
+                 json.dumps(recall, ensure_ascii=False) if recall else "",
+                 now()),
             )
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
@@ -4119,14 +4227,58 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
             )
         return {}
 
-    return _chat_turn_sse(turn_id=body.turn_id, user_msg_id=user_msg_id,
-                          capability="summary_ask", build=build, store=store,
-                          thinking=thinking)
+    if mode == "full":
+        return _chat_turn_sse(
+            turn_id=body.turn_id, user_msg_id=user_msg_id,
+            capability="summary_ask", build=build, store=store,
+            thinking=thinking, on_drop=reset_mode_if_empty,
+        )
+
+    recall_holder: dict = {}
+
+    def retrieve():
+        try:
+            result = summary_rag.retrieve(summary_id, summary["content"], content, mode)
+        except summary_rag.RagError as exc:
+            raise AIError(str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            log.exception("知识总结 RAG 召回失败")
+            raise AIError(f"召回失败：{exc}") from exc
+        recall_holder["result"] = result
+        cite = summary_rag.citation(result)
+        return [("recall", cite)], {"recall": cite}
+
+    def build_rag():
+        result = recall_holder.get("result") or {}
+        return build_summary_ask_rag_messages(
+            history + [{"role": "user", "content": content}],
+            summary["title"], result,
+            budget_tokens=get_context_window("summary_ask"),
+        )
+
+    def direct_recall():
+        """关闭回答：不调用模型，只把召回题目的原文作为本轮回复返回。"""
+        result = recall_holder.get("result") or {}
+        say = ((result.get("content") or "").strip()
+               or result.get("title") or "没有召回到相关题目。")
+        return {"say": say, "question": "", "done": False, "usage": None,
+                "billing": {}, "reasoning": ""}
+
+    return _chat_turn_sse(
+        turn_id=body.turn_id, user_msg_id=user_msg_id,
+        capability="summary_ask", build=build_rag, store=store,
+        thinking=thinking, retrieve=retrieve,
+        direct=None if answer else direct_recall,
+        on_drop=reset_mode_if_empty,
+    )
 
 
 @app.post("/summaries/{summary_id}/ask/reset")
 def summary_ask_reset(summary_id: int):
-    """重新开始：清空这篇总结下的问答记录，回到「就这篇内容提问」。"""
+    """重新开始：清空这篇总结下的问答记录，回到「就这篇内容提问」。
+
+    同时复位首轮锁定的召回策略与回答开关，允许重新选择模式。
+    """
     with db() as conn:
         if get_summary(conn, summary_id) is None:
             return redirect("/summaries")
@@ -4134,6 +4286,10 @@ def summary_ask_reset(summary_id: int):
         if session:
             conn.execute(
                 "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
+            )
+            conn.execute(
+                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 WHERE id = ?",
+                (session["id"],),
             )
     # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
     return redirect(f"/summaries/{summary_id}#summary-qa")

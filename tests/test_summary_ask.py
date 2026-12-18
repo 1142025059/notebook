@@ -4,7 +4,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 import app.db as db
+from app import summary_rag
 from app.summaries import create_summary
 from app.main import app
 
@@ -324,6 +327,246 @@ class SummaryAskTest(unittest.TestCase):
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages"
+            ).fetchone()["c"]
+        self.assertEqual(count, 0)
+
+
+RAG_CONTENT = """# 网络笔记
+
+## 传输层
+
+### TCP 三次握手是什么？
+
+TCP 三次握手用于建立连接：客户端发送 SYN，服务端回复 SYN-ACK，客户端再发 ACK。
+
+### UDP 和 TCP 的区别？
+
+UDP 无连接、不可靠；TCP 面向连接、可靠传输。
+
+## 应用层
+
+### HTTP 和 HTTPS 的区别？
+
+HTTP 明文传输，HTTPS 在 HTTP 与 TCP 之间加入 TLS 加密。
+"""
+
+
+class SummaryAskRagTest(unittest.TestCase):
+    """知识总结 AI 问答的 RAG 模式：4 种召回策略、TOP1 引用、首轮后锁定、关闭回答不调模型。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            module_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) VALUES ('网络', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            self.summary_id = create_summary(
+                conn, module_id, "网络笔记", RAG_CONTENT)
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def post(self, payload: dict):
+        return self.client.post(
+            f"/summaries/{self.summary_id}/ask/send", json=payload)
+
+    def session(self):
+        with db.db() as conn:
+            return conn.execute(
+                "SELECT * FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()
+
+    def test_keyword_no_answer_returns_recall_without_llm(self):
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")), \
+                patch("app.main.resolve_configs",
+                      side_effect=AssertionError("关闭回答不应解析模型配置")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-rag",
+                "mode": "keyword", "answer": False, "thinking": True,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["recall", "done"])
+        recall = events[0][1]
+        self.assertEqual(recall["title"], "TCP 三次握手是什么？")
+        self.assertEqual(recall["section"], "传输层")
+        self.assertEqual(recall["mode"], "keyword")
+        self.assertEqual(recall["mode_label"], "BM25 关键词")
+        done = events[-1][1]
+        self.assertIn("SYN-ACK", done["reply"])
+        self.assertEqual(done["recall"]["title"], "TCP 三次握手是什么？")
+        self.assertIsNone(done["usage"])
+
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "keyword")
+        self.assertEqual(session["answer_enabled"], 0)
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content, recall, prompt_tokens, completion_tokens "
+                "FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
+                (session["id"],),
+            ).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertEqual(json.loads(rows[1]["recall"])["title"], "TCP 三次握手是什么？")
+        self.assertEqual(rows[1]["prompt_tokens"], 0)
+
+        # 刷新页面：引用卡片、锁定状态与禁用按钮都在
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('class="chat-recall"', page)
+        self.assertIn("TCP 三次握手是什么？", page)
+        self.assertIn("BM25 关键词", page)
+        self.assertIn('var ragLocked = true;', page)
+        self.assertIn('var ragMode = "keyword";', page)
+        self.assertIn('var ragAnswer = false;', page)
+        mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", mode_attr)
+        answer_attr = page.split('id="qa-answer-btn"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", answer_attr)
+
+    def test_mode_locked_after_first_turn(self):
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t1",
+                "mode": "keyword", "answer": False,
+            })
+            # 第二轮即使客户端请求切回全文 + 回答，服务端也按首轮锁定的 keyword/不回答执行
+            res = self.post({
+                "content": "UDP 和 TCP 的区别", "turn_id": "t2",
+                "mode": "full", "answer": True,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["recall", "done"])
+        self.assertEqual(events[0][1]["mode"], "keyword")
+        self.assertEqual(events[0][1]["title"], "UDP 和 TCP 的区别？")
+        self.assertIn("UDP 无连接", events[-1][1]["reply"])
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "keyword")
+        self.assertEqual(session["answer_enabled"], 0)
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()["c"]
+        self.assertEqual(count, 4)
+
+    def test_rag_answer_mode_only_puts_recalled_question_in_context(self):
+        captured = {}
+
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            captured["messages"] = messages
+            captured["thinking"] = thinking
+            captured["capability"] = capability
+            yield ("say", "三次握手用于同步初始序列号。")
+            return {
+                "say": "三次握手用于同步初始序列号。", "question": "", "done": False,
+                "drifted": False,
+                "usage": {"prompt_tokens": 120, "completion_tokens": 20,
+                          "prompt_cache_hit_tokens": 40, "prompt_cache_miss_tokens": 80},
+                "reasoning": "",
+                "model": "deepseek-v4.1-flash-1017",
+                "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1",
+            }
+
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-ans",
+                "mode": "keyword", "answer": True, "thinking": True,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["recall", "delta", "done"])
+        system = captured["messages"][0]["content"]
+        self.assertIn("检索模式说明", system)
+        self.assertIn("TCP 三次握手是什么？", system)
+        self.assertIn("SYN-ACK", system)
+        # 只带召回的 TOP1 题目，其他题目正文不能出现在上下文里
+        self.assertNotIn("UDP 无连接", system)
+        self.assertNotIn("HTTP 明文传输", system)
+        self.assertEqual(captured["capability"], "summary_ask")
+        self.assertTrue(captured["thinking"])
+        done = events[-1][1]
+        self.assertEqual(done["recall"]["title"], "TCP 三次握手是什么？")
+        self.assertEqual(done["billing"]["cache_hit_tokens"], 40)
+        self.assertEqual(done["billing"]["total"], 0.0001608)
+
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('class="chat-recall"', page)
+        self.assertIn('class="bill-slot"', page)
+
+    def test_vector_mode_uses_local_embedding(self):
+        def fake_embed(texts):
+            rows = []
+            for text in texts:
+                if "UDP" in text:
+                    rows.append([0.0, 1.0, 0.0])
+                elif "HTTP" in text:
+                    rows.append([1.0, 0.0, 0.0])
+                else:
+                    rows.append([0.0, 0.0, 1.0])
+            return np.asarray(rows, dtype=np.float32)
+
+        with patch("app.summary_rag.embed_texts", fake_embed), \
+                patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post({
+                "content": "UDP 和 TCP 的区别", "turn_id": "t-vec",
+                "mode": "vector", "answer": False,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["recall", "done"])
+        recall = events[0][1]
+        self.assertEqual(recall["title"], "UDP 和 TCP 的区别？")
+        self.assertEqual(recall["mode_label"], "向量召回")
+        self.assertAlmostEqual(recall["vector"], 1.0, places=3)
+        self.assertIsNone(recall["bm25"])
+
+    def test_reset_unlocks_mode(self):
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t1",
+                "mode": "keyword", "answer": False,
+            })
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/reset", follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"],
+                         f"/summaries/{self.summary_id}#summary-qa")
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "")
+        self.assertEqual(session["answer_enabled"], 1)
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()["c"]
+        self.assertEqual(count, 0)
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('var ragLocked = false;', page)
+        mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("disabled", mode_attr)
+
+    def test_first_turn_failure_resets_mode(self):
+        with patch("app.summary_rag.retrieve",
+                   side_effect=summary_rag.RagError("本地 bge-m3 模型未就绪")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-err",
+                "mode": "hybrid", "answer": False,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["error"])
+        self.assertIn("bge-m3", events[0][1]["error"])
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "")
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (session["id"],),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
 

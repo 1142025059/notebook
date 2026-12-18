@@ -394,6 +394,10 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
     summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
+    -- 知识总结 AI 问答：首轮选定的召回策略与是否回答，选定后整场会话锁定；
+    -- 「重新开始」清空消息时一并复位。retrieval_mode 为空表示未选（按全文）。
+    retrieval_mode TEXT NOT NULL DEFAULT '',
+    answer_enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -411,6 +415,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     -- 本轮计费快照（JSON）：模型、缓存命中/未命中 token、单价、各项金额、窗口占比
     billing           TEXT NOT NULL DEFAULT '',
+    -- RAG 召回题目引用（JSON）：模式、题目、章节、分数；全文模式为空
+    recall            TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
@@ -490,6 +496,18 @@ CREATE TABLE IF NOT EXISTS summary_views (
     viewed_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_summary_views_time ON summary_views(viewed_at DESC);
+
+-- 知识总结 RAG：每篇总结的题目级向量缓存（bge-m3 本地编码，不调 API）。
+-- vecs 是 count × dim 的 float32 拼接 BLOB；正文 hash 或模型变化即过期重算。
+CREATE TABLE IF NOT EXISTS summary_rag_index (
+    summary_id   INTEGER PRIMARY KEY REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    model        TEXT NOT NULL,
+    dim          INTEGER NOT NULL,
+    count        INTEGER NOT NULL,
+    vecs         BLOB NOT NULL,
+    updated_at   TEXT NOT NULL
+);
 
 -- 相似题检索：关键词索引。一题一行，tokens 是分词结果（空格分隔，可重复）。
 -- 纯本地计算，随时可重建；只作缓存用——缺失或题干改动时检索会现场补算。
@@ -724,6 +742,30 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_import_item_reference(conn)
     _migrate_seed_reference_answer_configs(conn)
     _migrate_billing(conn)
+    _migrate_rag(conn)
+
+
+def _migrate_rag(conn: sqlite3.Connection) -> None:
+    """知识总结 RAG：qa_sessions 补召回模式/回答开关列，qa_chat_messages 补召回引用列。
+
+    老库补默认值即可：已有会话 retrieval_mode 为空、answer_enabled=1，页面按
+    「全文召回 + 回答」锁定处理；历史消息 recall 为空不渲染引用块。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_sessions)")}
+    if cols:
+        if "retrieval_mode" not in cols:
+            conn.execute(
+                "ALTER TABLE qa_sessions ADD COLUMN retrieval_mode TEXT NOT NULL DEFAULT ''"
+            )
+        if "answer_enabled" not in cols:
+            conn.execute(
+                "ALTER TABLE qa_sessions ADD COLUMN answer_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_chat_messages)")}
+    if cols and "recall" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_chat_messages ADD COLUMN recall TEXT NOT NULL DEFAULT ''"
+        )
 
 
 def _migrate_billing(conn: sqlite3.Connection) -> None:

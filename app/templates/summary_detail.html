@@ -120,6 +120,16 @@
       <div class="chat-log" id="qa-log">
         {% for m in messages %}
         {% if m.role == 'assistant' %}
+        {% if m.recall and m.recall.get('title') %}
+        {# RAG 召回题目引用：直接给出召回的 TOP1 题目，再展示思考/回答 #}
+        <div class="chat-recall">
+          <div class="recall-head">
+            <span class="recall-badge">召回题目</span>
+            <span class="recall-title">{{ m.recall.title }}</span>
+          </div>
+          <div class="recall-meta">{{ m.recall.get('mode_label', '') }}{% if m.recall.get('section') %} · {{ m.recall.section }}{% endif %}{% if m.recall.get('bm25') is not none %} · BM25 {{ '%.2f'|format(m.recall.get('bm25')) }}{% endif %}{% if m.recall.get('vector') is not none %} · 向量 {{ '%.3f'|format(m.recall.get('vector')) }}{% endif %}</div>
+        </div>
+        {% endif %}
         {% if m.reasoning %}
         {# 思考过程：默认折叠，缩进挂在回答上方，点开才看正文 #}
         <details class="think">
@@ -166,6 +176,29 @@
           <button type="button" class="think-pill" id="qa-think" aria-pressed="false"
                   title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
           {% endif %}
+          {# 召回策略：全文 / 向量 / BM25 / 混合，首轮选定后锁定 #}
+          <div class="rag-picker" id="qa-rag-picker">
+            <button type="button" class="rag-pill" id="qa-mode-btn"
+                    aria-haspopup="listbox" aria-expanded="false"
+                    {% if qa_locked %}disabled title="本轮对话已开始，重新开始后才能切换召回策略"{% else %}title="选择召回策略：仅第一轮可选，开始问答后锁定"{% endif %}>
+              <span class="rag-pill-label">召回</span>
+              <span class="rag-pill-value" id="qa-mode-label">{{ qa_mode_label }}</span>
+              <span class="rag-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="rag-menu" id="qa-mode-menu" role="listbox" hidden>
+              {% for key, label in retrieval_modes %}
+              <button type="button" class="rag-option{% if key == qa_mode %} on{% endif %}"
+                      data-mode="{{ key }}" role="option"
+                      aria-selected="{{ 'true' if key == qa_mode else 'false' }}">{{ label }}</button>
+              {% endfor %}
+            </div>
+          </div>
+          <button type="button" class="rag-pill{% if qa_answer %} on{% endif %}" id="qa-answer-btn"
+                  aria-pressed="{{ 'true' if qa_answer else 'false' }}"
+                  {% if qa_locked %}disabled title="本轮对话已开始，重新开始后才能切换是否回答"{% elif qa_mode == 'full' %}disabled title="全文召回需要调用模型回答；切换到 RAG 召回后可关闭回答"{% else %}title="关闭后只返回召回题目，不调用模型（深度思考也随之失效）"{% endif %}>
+            <span class="rag-pill-label">回答</span>
+            <span class="rag-pill-value" id="qa-answer-label">{{ '开' if qa_answer else '关' }}</span>
+          </button>
           <button class="btn primary" type="submit" id="qa-send">发送</button>
         </div>
       </form>
@@ -174,7 +207,7 @@
            data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
            data-completion="{{ usage.completion_tokens if usage else 0 }}"
            data-has="{{ 1 if usage else 0 }}"></div>
-      <p class="muted chat-footnote qa-foot">回答流式输出并实时渲染 Markdown；每轮都会把这篇总结的全文带上作为上下文，模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
+      <p class="muted chat-footnote qa-foot">回答流式输出并实时渲染 Markdown；全文召回每轮带上整篇总结，向量 / BM25 / 混合召回只带召回的 TOP1 题目。模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
     </div>
   </section>
 </div>
@@ -195,6 +228,103 @@
   var contextTextEl = document.getElementById('qa-context-text');
   var contextCountEl = document.getElementById('qa-context-count');
   var contextClear = document.getElementById('qa-context-clear');
+
+  // ---- RAG 召回策略 / 是否回答：首轮选定后锁定，重新开始清空消息后才可重选 ----
+  var MODE_LABELS = { {% for key, label in retrieval_modes %}"{{ key }}": "{{ label }}"{% if not loop.last %}, {% endif %}{% endfor %} };
+  var ragMode = "{{ qa_mode }}";
+  var ragAnswer = {{ 'true' if qa_answer else 'false' }};
+  var ragLocked = {{ 'true' if qa_locked else 'false' }};
+  var modeBtn = document.getElementById('qa-mode-btn');
+  var modeMenu = document.getElementById('qa-mode-menu');
+  var modeLabel = document.getElementById('qa-mode-label');
+  var answerBtn = document.getElementById('qa-answer-btn');
+  var answerLabel = document.getElementById('qa-answer-label');
+  var thinkBtn = document.getElementById('qa-think');
+
+  function closeModeMenu() {
+    if (modeMenu) modeMenu.hidden = true;
+    if (modeBtn) modeBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function syncRagUi() {
+    if (modeLabel) modeLabel.textContent = MODE_LABELS[ragMode] || ragMode;
+    if (modeMenu) {
+      Array.prototype.forEach.call(modeMenu.querySelectorAll('.rag-option'), function (opt) {
+        var on = opt.getAttribute('data-mode') === ragMode;
+        opt.classList.toggle('on', on);
+        opt.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    }
+    if (answerBtn) {
+      answerBtn.classList.toggle('on', ragAnswer);
+      answerBtn.setAttribute('aria-pressed', ragAnswer ? 'true' : 'false');
+      answerBtn.disabled = ragLocked || ragMode === 'full';
+      answerBtn.title = ragLocked
+        ? '本轮对话已开始，重新开始后才能切换是否回答'
+        : (ragMode === 'full'
+          ? '全文召回需要调用模型回答；切换到 RAG 召回后可关闭回答'
+          : '关闭后只返回召回题目，不调用模型（深度思考也随之失效）');
+      if (answerLabel) answerLabel.textContent = ragAnswer ? '开' : '关';
+    }
+    if (modeBtn) {
+      modeBtn.disabled = ragLocked;
+      modeBtn.title = ragLocked
+        ? '本轮对话已开始，重新开始后才能切换召回策略'
+        : '选择召回策略：仅第一轮可选，开始问答后锁定';
+      modeBtn.setAttribute('aria-expanded', (modeMenu && !modeMenu.hidden) ? 'true' : 'false');
+    }
+    if (thinkBtn) thinkBtn.dispatchEvent(new Event('nb:sync-think'));
+  }
+
+  function setMode(mode) {
+    if (ragLocked || !MODE_LABELS[mode]) return;
+    ragMode = mode;
+    if (ragMode === 'full') ragAnswer = true;   // 全文召回必须调用模型回答
+    closeModeMenu();
+    syncRagUi();
+  }
+
+  function setAnswer(on) {
+    if (ragLocked || ragMode === 'full') return;
+    ragAnswer = !!on;
+    syncRagUi();
+  }
+
+  function lockRag() {
+    if (ragLocked) return;
+    ragLocked = true;
+    closeModeMenu();
+    syncRagUi();
+  }
+
+  if (modeBtn && modeMenu) {
+    modeBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (ragLocked) return;
+      modeMenu.hidden = !modeMenu.hidden;
+      modeBtn.setAttribute('aria-expanded', modeMenu.hidden ? 'false' : 'true');
+    });
+    modeMenu.addEventListener('click', function (e) {
+      var opt = e.target.closest ? e.target.closest('.rag-option') : null;
+      if (!opt || ragLocked) return;
+      setMode(opt.getAttribute('data-mode'));
+    });
+    document.addEventListener('click', function (e) {
+      if (modeMenu.hidden) return;
+      if (e.target === modeBtn || modeBtn.contains(e.target)) return;
+      closeModeMenu();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && !modeMenu.hidden) closeModeMenu();
+    });
+  }
+  if (answerBtn) {
+    answerBtn.addEventListener('click', function () {
+      if (ragLocked || ragMode === 'full') return;
+      setAnswer(!ragAnswer);
+    });
+  }
+  syncRagUi();
 
   var PLACEHOLDER_DEFAULT = input.getAttribute('placeholder');
   var PLACEHOLDER_CONTEXT = '就选中的内容提问，如「这句话是什么意思？」';
@@ -395,6 +525,8 @@
       stopUrl: '/summaries/{{ summary.id }}/ask/stop',
       thinkBtn: document.getElementById('qa-think'),
       thinkKey: 'nb:think:summary_ask',
+      canThink: function () { return ragAnswer; },
+      payload: function () { return { mode: ragMode, answer: ragAnswer }; },
       ctxUsage: document.getElementById('ctx-usage'),
       empty: document.getElementById('qa-empty'),
       compose: composeMessage,
@@ -410,7 +542,9 @@
         sentContext = '';
         var reset = document.getElementById('qa-reset');
         if (reset) reset.hidden = false;
-      }
+        lockRag();
+      },
+      onStopped: function () { lockRag(); }
     });
   });
 })();

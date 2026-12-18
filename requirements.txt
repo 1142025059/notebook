@@ -10,3 +10,9 @@ mcp==2.3.0
 httpx==0.29.0
 Pillow==13.0.0
 edge-tts==7.4.2
+numpy==2.5.5
+jieba==0.42.1
+# 知识总结 RAG 的本地 bge-m3 向量召回还需要（按需安装，不装时仅向量召回不可用）：
+#   torch==2.8.0（2.9+ 在本机 DLL 初始化失败）
+#   transformers
+# 模型放在 data/models/bge-m3/（config.json、tokenizer.json、pytorch_model.bin 等）
