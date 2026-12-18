@@ -3,6 +3,8 @@
 知识总结与「知识库」不同：后者是 PDF/网页/文件夹来源的解析文本，
 这里是 Agent 或人工沉淀的成篇文章。本模块不依赖 FastAPI。
 """
+from datetime import datetime
+
 from .db import now
 from .questions import get_category
 from .render import clean_empty_headings
@@ -179,3 +181,39 @@ def update_summary(conn, summary_id: int, module_id: int,
 def delete_summary(conn, summary_id: int) -> bool:
     cur = conn.execute("DELETE FROM knowledge_summaries WHERE id = ?", (summary_id,))
     return cur.rowcount > 0
+
+
+# ---------- 浏览历史：一篇一条，重复访问只刷新时间 ----------
+
+def record_summary_view(conn, summary_id: int) -> None:
+    """记下「打开过这篇总结」。
+
+    时间精确到微秒：连着点开几篇常在同一秒内，秒级时间戳分不出先后。
+    """
+    conn.execute(
+        """
+        INSERT INTO summary_views (summary_id, viewed_at) VALUES (?, ?)
+        ON CONFLICT(summary_id) DO UPDATE SET viewed_at = excluded.viewed_at
+        """,
+        (summary_id, datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")),
+    )
+
+
+def list_recent_summary_views(conn, limit: int = 300) -> list:
+    """最近浏览的知识总结（一篇一条），按浏览时间倒序；总结已删掉的不返回。"""
+    return conn.execute(
+        """
+        SELECT v.viewed_at, s.id, s.title, s.module_id,
+               m.name AS category_name
+        FROM summary_views v
+        JOIN knowledge_summaries s ON s.id = v.summary_id
+        JOIN modules m ON m.id = s.module_id
+        ORDER BY v.viewed_at DESC
+        LIMIT ?
+        """,
+        (limit,),
+    ).fetchall()
+
+
+def clear_summary_views(conn) -> None:
+    conn.execute("DELETE FROM summary_views")

@@ -31,18 +31,18 @@
   <div class="head-actions">
     <button class="btn ai" type="button" id="qa-jump"
             title="打开「AI 问答」弹窗，就这篇内容提问">问 AI</button>
-    <a class="btn" href="/summaries/categories/{{ summary.module_id }}">返回</a>
+    <a class="btn" href="{{ back_url }}">返回</a>
     {# 顺序同分类列表页（更新时间倒序）。到头时按钮照样保留：位置固定，
        点一下用回执说明「已经是第一篇/最后一篇」，而不是让按钮凭空消失。 #}
     {% if prev_summary %}
-    <a class="btn" href="/summaries/{{ prev_summary.id }}"
+    <a class="btn" href="/summaries/{{ prev_summary.id }}{{ back_query }}"
        title="上一篇：{{ prev_summary.title }}">上一个</a>
     {% else %}
     <button class="btn is-edge" type="button" data-edge-toast="已经是第一篇了"
             title="已经是第一篇了">上一个</button>
     {% endif %}
     {% if next_summary %}
-    <a class="btn" href="/summaries/{{ next_summary.id }}"
+    <a class="btn" href="/summaries/{{ next_summary.id }}{{ back_query }}"
        title="下一篇：{{ next_summary.title }}">下一个</a>
     {% else %}
     <button class="btn is-edge" type="button" data-edge-toast="已经是最后一篇了"
@@ -51,7 +51,7 @@
     <a class="btn" href="/summaries/{{ summary.id }}/edit">编辑</a>
     <form method="post" action="/summaries/{{ summary.id }}/delete"
           {{ ui.delete_confirm('这篇知识总结', trash) }}>
-      <input type="hidden" name="back" value="/summaries/categories/{{ summary.module_id }}">
+      <input type="hidden" name="back" value="{{ back_url }}">
       <button class="btn danger" type="submit">删除</button>
     </form>
   </div>

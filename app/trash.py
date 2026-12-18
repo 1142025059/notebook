@@ -136,7 +136,7 @@ def move_question(conn, question_id: int) -> dict:
 
 
 def move_summary(conn, summary_id: int) -> dict:
-    """删知识总结：同题目，快照里带上它的 AI 问答会话。"""
+    """删知识总结：同题目，快照里带上它的 AI 问答会话与浏览记录。"""
     row = conn.execute(
         "SELECT s.id, s.title, m.name AS category_name FROM knowledge_summaries s "
         "LEFT JOIN modules m ON m.id = s.module_id WHERE s.id = ?",
@@ -214,6 +214,8 @@ def _summary_payload(conn, summary_id: int) -> dict:
         "qa_session": session,
         "qa_messages": [],
         "qa_questions": [],
+        "view": _one(
+            conn, "SELECT * FROM summary_views WHERE summary_id = ?", (summary_id,)),
     }
     if session is not None:
         payload["qa_messages"] = _rows(
@@ -377,4 +379,11 @@ def _restore_summary(conn, payload: dict) -> tuple[int, bool]:
                 question_id = None
             _insert(conn, "qa_questions", item,
                     {"session_id": session_id, "question_id": question_id})
+    view = payload.get("view")
+    if view:
+        conn.execute(
+            "INSERT OR REPLACE INTO summary_views (summary_id, viewed_at) "
+            "VALUES (?, ?)",
+            (summary_id, view.get("viewed_at") or now()),
+        )
     return summary_id, fallback

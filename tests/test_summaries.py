@@ -4,9 +4,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app.db as db
-from app.summaries import (SummaryError, create_summary, delete_summary,
-                           get_summary, list_summaries, load_summary_categories,
-                           next_summary, search_summaries, update_summary)
+from app.summaries import (SummaryError, clear_summary_views, create_summary,
+                           delete_summary, get_summary, list_recent_summary_views,
+                           list_summaries, load_summary_categories, next_summary,
+                           record_summary_view, search_summaries, update_summary)
+from app.main import app
+from fastapi.testclient import TestClient
 
 
 class SummaryServiceTest(unittest.TestCase):
@@ -80,6 +83,112 @@ class SummaryServiceTest(unittest.TestCase):
             self.assertEqual(next_summary(conn, b, self.category_id)["id"], a)
             # 不存在的条目
             self.assertIsNone(next_summary(conn, 9999, self.category_id))
+
+    def test_view_history_upserts_orders_and_cascades(self):
+        with db.db() as conn:
+            a = create_summary(conn, self.category_id, "Redis AOF", "AOF 是日志追加")
+            b = create_summary(conn, self.category_id, "Redis RDB", "RDB 是快照")
+            conn.execute(
+                "INSERT INTO summary_views (summary_id, viewed_at) VALUES (?, ?)",
+                (a, "2020-01-01 10:00:00.000001"),
+            )
+            conn.execute(
+                "INSERT INTO summary_views (summary_id, viewed_at) VALUES (?, ?)",
+                (b, "2020-01-01 10:00:00.000002"),
+            )
+            views = list_recent_summary_views(conn)
+            self.assertEqual([v["id"] for v in views], [b, a])
+            self.assertEqual(views[0]["category_name"], "Redis")
+            # 再打开一次 a：不新增记录，只把浏览时间刷新到最前
+            record_summary_view(conn, a)
+            views = list_recent_summary_views(conn)
+            self.assertEqual([v["id"] for v in views], [a, b])
+            self.assertEqual(len(views), 2)
+            # 总结删掉，浏览记录跟着级联删除
+            delete_summary(conn, b)
+            self.assertEqual([v["id"] for v in list_recent_summary_views(conn)], [a])
+            clear_summary_views(conn)
+            self.assertEqual(list_recent_summary_views(conn), [])
+
+
+class SummaryHistoryRouteTest(unittest.TestCase):
+    """知识总结浏览历史：详情页自动记录、列表倒序、清空、删除后不留记录。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.category_id = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) "
+                "VALUES ('计算机网络', 0, ?)",
+                (db.now(),),
+            ).lastrowid
+            self.first = create_summary(conn, self.category_id, "HTTPS 笔记",
+                                        "# HTTPS\n\n正文")
+            self.second = create_summary(conn, self.category_id, "TCP 笔记",
+                                         "# TCP\n\n正文")
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_detail_records_view_and_history_lists_recent_first(self):
+        self.client.get(f"/summaries/{self.first}")
+        self.client.get(f"/summaries/{self.second}")
+        # 重复打开第一篇：只刷新时间，不新增记录
+        self.client.get(f"/summaries/{self.first}")
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT summary_id FROM summary_views ORDER BY summary_id"
+            ).fetchall()
+        self.assertEqual([r["summary_id"] for r in rows],
+                         [self.first, self.second])
+
+        page = self.client.get("/summaries/history").text
+        self.assertIn("浏览历史", page)
+        self.assertIn("共 2 条", page)
+        self.assertIn(f'href="/summaries/{self.first}?back=/summaries/history"', page)
+        self.assertIn(f'href="/summaries/{self.second}?back=/summaries/history"', page)
+        self.assertIn("计算机网络", page)
+        # 最近看的第一篇排在第二篇前面
+        self.assertLess(page.index("HTTPS 笔记"), page.index("TCP 笔记"))
+
+    def test_home_entry_and_detail_back_to_history(self):
+        home = self.client.get("/summaries").text
+        self.assertIn('href="/summaries/history"', home)
+        detail = self.client.get(
+            f"/summaries/{self.first}?back=/summaries/history").text
+        self.assertIn('<a class="btn" href="/summaries/history">返回</a>', detail)
+        # 上/下一篇保留 back，翻页后「返回」仍回到历史列表
+        self.assertIn(f'href="/summaries/{self.second}?back=%2Fsummaries%2Fhistory"',
+                      detail)
+        # 不带 back 时仍回所属分类
+        plain = self.client.get(f"/summaries/{self.second}").text
+        self.assertIn(
+            f'<a class="btn" href="/summaries/categories/{self.category_id}">返回</a>',
+            plain)
+
+    def test_clear_history_keeps_summaries(self):
+        self.client.get(f"/summaries/{self.first}")
+        res = self.client.post("/summaries/history/clear", follow_redirects=False)
+        self.assertEqual(res.status_code, 303)
+        self.assertEqual(res.headers["location"], "/summaries/history")
+        page = self.client.get("/summaries/history").text
+        self.assertIn("还没有浏览记录", page)
+        self.assertNotIn("HTTPS 笔记", page)
+        self.assertEqual(self.client.get(f"/summaries/{self.first}").status_code, 200)
+
+    def test_deleted_summary_drops_out_of_history(self):
+        self.client.get(f"/summaries/{self.first}")
+        with db.db() as conn:
+            delete_summary(conn, self.first)
+        page = self.client.get("/summaries/history").text
+        self.assertNotIn("HTTPS 笔记", page)
+        self.assertIn("共 0 条", page)
 
 
 if __name__ == "__main__":

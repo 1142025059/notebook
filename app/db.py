@@ -479,6 +479,14 @@ CREATE TABLE IF NOT EXISTS question_views (
 );
 CREATE INDEX IF NOT EXISTS idx_question_views_time ON question_views(viewed_at DESC);
 
+-- 知识总结的浏览历史：与 question_views 同构。打开总结详情就记一条，
+-- 一篇只留一条（summary_id 主键），再次访问只刷新时间；总结删了历史跟着删。
+CREATE TABLE IF NOT EXISTS summary_views (
+    summary_id INTEGER PRIMARY KEY REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
+    viewed_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summary_views_time ON summary_views(viewed_at DESC);
+
 -- 相似题检索：关键词索引。一题一行，tokens 是分词结果（空格分隔，可重复）。
 -- 纯本地计算，随时可重建；只作缓存用——缺失或题干改动时检索会现场补算。
 CREATE TABLE IF NOT EXISTS question_keyword_index (

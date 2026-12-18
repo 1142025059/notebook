@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block title %}浏览历史 · 知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>浏览历史</h1>
+    <p class="muted">最近打开过的知识总结，一篇一条、按浏览时间倒序 · 共 {{ views|length }} 条</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/summaries">返回知识总结</a>
+    {% if views %}
+    <form method="post" action="/summaries/history/clear"
+          onsubmit="return confirm('清空全部浏览历史？只删记录，不影响知识总结。')">
+      <button class="btn danger" type="submit">清空历史</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<ul class="qlist">
+  {% for v in views %}
+  <li class="qitem">
+    {# 带上 back，详情页的「返回」直接回到历史列表 #}
+    <a class="qitem-title" href="/summaries/{{ v.id }}?back=/summaries/history">{{ v.title|first_line }}</a>
+    <div class="qitem-meta">
+      <a class="muted" href="/summaries/categories/{{ v.module_id }}">{{ v.category_name }}</a>
+      <span class="muted">浏览 {{ v.viewed_at[:16] }}</span>
+    </div>
+  </li>
+  {% else %}
+  <li class="empty">
+    <p>还没有浏览记录。打开任意知识总结，这里会自动记下最近看过的文章。</p>
+  </li>
+  {% endfor %}
+</ul>
+{% endblock %}

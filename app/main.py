@@ -79,9 +79,10 @@ from .imports import (BatchError, approve_all_pending, approve_batch, approve_it
                       clear_processed_batches, count_pending_batches, delete_batch,
                       delete_item, get_batch_detail, list_batches,
                       list_pending_batches, reject_batch, save_item)
-from .summaries import (SummaryError, create_summary, get_summary,
-                        list_summaries, load_summary_categories, next_summary,
-                        prev_summary, update_summary)
+from .summaries import (SummaryError, clear_summary_views, create_summary,
+                        get_summary, list_recent_summary_views, list_summaries,
+                        load_summary_categories, next_summary, prev_summary,
+                        record_summary_view, update_summary)
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
@@ -1423,6 +1424,22 @@ def summary_category_page(request: Request, category_id: int, q: str = ""):
                 summaries=summaries, q=q.strip(), trash=trash)
 
 
+# ---------- 知识总结浏览历史：打开总结详情就记一条，一篇一条、按时间倒序 ----------
+
+@app.get("/summaries/history")
+def summary_history(request: Request):
+    with db() as conn:
+        views = list_recent_summary_views(conn)
+    return page(request, "summary_history.html", views=views)
+
+
+@app.post("/summaries/history/clear")
+def summary_history_clear():
+    with db() as conn:
+        clear_summary_views(conn)
+    return redirect("/summaries/history")
+
+
 @app.get("/summaries/new")
 def summary_new_page(request: Request, category: int = 0):
     with db() as conn:
@@ -1450,11 +1467,13 @@ def summary_create(category_id: int = Form(...), title: str = Form(""),
 
 
 @app.get("/summaries/{summary_id}")
-def summary_detail_page(request: Request, summary_id: int):
+def summary_detail_page(request: Request, summary_id: int, back: str = ""):
     with db() as conn:
         summary = get_summary(conn, summary_id)
         if summary is None:
             return redirect("/summaries")
+        # 打开详情就记一条浏览历史：一篇只留一条，重复访问只刷新时间
+        record_summary_view(conn, summary_id)
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         session = get_summary_ask_session(conn, summary_id)
         messages = get_qa_chat(conn, session["id"]) if session else []
@@ -1465,11 +1484,16 @@ def summary_detail_page(request: Request, summary_id: int):
         nxt = next_summary(conn, summary_id, summary["module_id"])
         prv = prev_summary(conn, summary_id, summary["module_id"])
         summary_html, toc = render_md_with_toc(summary["content"])
+    # 从浏览历史进来时带 ?back=/summaries/history，「返回」和上/下一篇都回到历史列表
+    explicit_back = safe_back(back, "")
+    back_url = explicit_back or f"/summaries/categories/{summary['module_id']}"
+    back_query = f"?{urlencode({'back': explicit_back})}" if explicit_back else ""
     return page(request, "summary_detail.html", summary=summary, messages=messages,
                 summary_html=summary_html, toc=toc,
                 usage=usage, context_window=get_context_window("summary_ask"),
                 thinking_available=supports_thinking("summary_ask"), trash=trash,
-                next_summary=nxt, prev_summary=prv)
+                next_summary=nxt, prev_summary=prv,
+                back_url=back_url, back_query=back_query)
 
 
 @app.get("/summaries/{summary_id}/edit")

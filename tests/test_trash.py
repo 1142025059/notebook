@@ -151,6 +151,27 @@ class TrashServiceTest(unittest.TestCase):
             self.assertEqual(len(messages), 1)
             self.assertIn("Plan-and-Execute", messages[0]["content"])
 
+    def test_move_summary_keeps_view_history(self):
+        with db.db() as conn:
+            conn.execute(
+                "INSERT INTO summary_views (summary_id, viewed_at) VALUES (?, ?)",
+                (self.summary_id, "2026-01-01 08:00:00.000000"),
+            )
+            result = trash.move_summary(conn, self.summary_id)
+            self.assertTrue(result["trashed"])
+            # 总结删掉后浏览记录级联删除，快照里留着
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM summary_views WHERE summary_id = ?",
+                (self.summary_id,)).fetchone())
+        with db.db() as conn:
+            item = trash.list_items(conn)[0]
+            restored = trash.restore(conn, item["id"])
+            view = conn.execute(
+                "SELECT viewed_at FROM summary_views WHERE summary_id = ?",
+                (restored["target_id"],)).fetchone()
+            self.assertIsNotNone(view)
+            self.assertEqual(view["viewed_at"], "2026-01-01 08:00:00.000000")
+
     def test_full_trash_deletes_directly(self):
         with db.db() as conn:
             ts = db.now()
