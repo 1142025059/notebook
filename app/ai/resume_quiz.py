@@ -26,6 +26,10 @@ from .llm import (AIError, ReasoningDelta, chat_messages_stream, extract_json_ob
 
 MAX_HISTORY_CHARS = 60_000  # 历史消息总长兜底上限，超出从最旧截断
 MAX_USER_CHARS = 4000       # 单条候选人消息长度上限
+# 只限制「沉淀成题库草稿的题干」长度；回答正文（say）绝不截断——知识问答 /
+# 总结问答复用本模块的 stream_turn，长回答超过 2000 字很常见，截断会导致
+# 流式时显示完整、done 收尾时被截短的正文覆盖（尾部凭空消失）。
+MAX_QUESTION_CHARS = 2000
 
 # 本轮回复的结构（strict 约束解码）：字段名、类型、必填都由 schema 保证，模型
 # 不可能再自编字段（裸提示词时确实出现过把 say 写成 answer 的情况）。不支持
@@ -103,7 +107,7 @@ def parse_reply(raw: str) -> dict:
         raise AIError("模型这轮没有返回有效内容，请重试一次")
     if not say:
         say = question  # 只有题干没有 say 时，题干就是本轮要说的话
-    return {"say": say[:2000], "question": question[:2000], "done": done}
+    return {"say": say, "question": question[:MAX_QUESTION_CHARS], "done": done}
 
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
@@ -258,7 +262,7 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
                 break
     if reply is None:
         say = (extractor.snapshot() or _strip_think(raw)).strip()
-        reply = {"say": say[:2000], "question": "", "done": False, "drifted": True}
+        reply = {"say": say, "question": "", "done": False, "drifted": True}
     else:
         reply["drifted"] = False
     reply["usage"] = usage or None

@@ -143,6 +143,40 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn("因为两者的扩缩容节奏不同。", page)
         self.assertIn("重新开始", page)
 
+    def test_long_answer_is_not_truncated(self):
+        """回答超过 2000 字时，流式增量、done 事件与落库都保留完整正文。
+
+        回归：resume_quiz.parse_reply 曾把 say 截到 2000 字，导致流式时
+        显示完整、done 收尾时尾部被截短的正文覆盖（用户看到输出到一半消失）。
+        """
+        long_say = ("结论：" + "加密只解决机密性等问题。" * 250
+                    + "一句话总结：**HTTPS 是安全下限，不是万能药。**")
+        self.assertGreater(len(long_say), 2000)
+        raw = json.dumps(
+            {"say": long_say, "question": "", "done": False}, ensure_ascii=False
+        )
+
+        def fake_stream(*args, **kwargs):
+            yield raw
+
+        with patch("app.ai.resume_quiz.chat_messages_stream", fake_stream), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "HTTPS 解决了什么？", "turn_id": "t-long"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["delta", "done"])
+        streamed = "".join(d["t"] for k, d in events if k == "delta")
+        self.assertEqual(streamed, long_say)
+        self.assertEqual(events[-1][1]["reply"], long_say)
+        with db.db() as conn:
+            stored = conn.execute(
+                "SELECT content FROM qa_chat_messages WHERE role = 'assistant' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()["content"]
+        self.assertEqual(stored, long_say)
+
     def test_thinking_streams_reasoning_and_keeps_it(self):
         res, turn = self.send("为什么事件驱动？", say="为了解耦。",
                               reasoning="先想清楚事件流的边界", thinking=True)
