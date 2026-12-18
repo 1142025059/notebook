@@ -392,8 +392,9 @@ class SummaryAskRagTest(unittest.TestCase):
                 "mode": "keyword", "answer": False, "thinking": True,
             })
         events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["recall", "done"])
-        recall = events[0][1]
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        self.assertIn("BM25", events[0][1]["t"])
+        recall = events[1][1]
         self.assertEqual(recall["title"], "TCP 三次握手是什么？")
         self.assertEqual(recall["section"], "传输层")
         self.assertEqual(recall["mode"], "keyword")
@@ -441,9 +442,9 @@ class SummaryAskRagTest(unittest.TestCase):
                 "mode": "full", "answer": True,
             })
         events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["recall", "done"])
-        self.assertEqual(events[0][1]["mode"], "keyword")
-        self.assertEqual(events[0][1]["title"], "UDP 和 TCP 的区别？")
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        self.assertEqual(events[1][1]["mode"], "keyword")
+        self.assertEqual(events[1][1]["title"], "UDP 和 TCP 的区别？")
         self.assertIn("UDP 无连接", events[-1][1]["reply"])
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "keyword")
@@ -481,7 +482,7 @@ class SummaryAskRagTest(unittest.TestCase):
                 "mode": "keyword", "answer": True, "thinking": True,
             })
         events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["recall", "delta", "done"])
+        self.assertEqual([k for k, _ in events], ["status", "recall", "delta", "done"])
         system = captured["messages"][0]["content"]
         self.assertIn("检索模式说明", system)
         self.assertIn("TCP 三次握手是什么？", system)
@@ -518,13 +519,24 @@ class SummaryAskRagTest(unittest.TestCase):
                 "content": "UDP 和 TCP 的区别", "turn_id": "t-vec",
                 "mode": "vector", "answer": False,
             })
-        events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["recall", "done"])
-        recall = events[0][1]
-        self.assertEqual(recall["title"], "UDP 和 TCP 的区别？")
-        self.assertEqual(recall["mode_label"], "向量召回")
-        self.assertAlmostEqual(recall["vector"], 1.0, places=3)
-        self.assertIsNone(recall["bm25"])
+            events = parse_sse(res.text)
+            self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+            self.assertIn("首次向量召回", events[0][1]["t"])
+            recall = events[1][1]
+            self.assertEqual(recall["title"], "UDP 和 TCP 的区别？")
+            self.assertEqual(recall["mode_label"], "向量召回")
+            self.assertAlmostEqual(recall["vector"], 1.0, places=3)
+            self.assertIsNone(recall["bm25"])
+            # 第二次同一篇总结走缓存，状态提示不再说「首次」
+            self.client.post(f"/summaries/{self.summary_id}/ask/reset")
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-vec-2",
+                "mode": "vector", "answer": False,
+            })
+            events = parse_sse(res.text)
+            self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+            self.assertNotIn("首次", events[0][1]["t"])
+            self.assertIn("bge-m3", events[0][1]["t"])
 
     def test_reset_unlocks_mode(self):
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
@@ -551,6 +563,38 @@ class SummaryAskRagTest(unittest.TestCase):
         mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
         self.assertNotIn("disabled", mode_attr)
 
+    def test_stop_during_retrieval_still_stores_recall(self):
+        """检索期间点了停止：结果出来照样落库，刷新后不会只剩一条没有回答的提问。"""
+        from app.ai import chat_turn
+
+        result = {
+            "mode": "keyword", "mode_label": "BM25 关键词", "index": 0,
+            "title": "TCP 三次握手是什么？", "section": "传输层",
+            "content": "TCP 三次握手用于建立连接。", "score": 3.3,
+            "bm25": 3.3, "vector": None, "units_total": 3,
+        }
+
+        def fake_retrieve(*args, **kwargs):
+            chat_turn.cancel("t-stop-rag")
+            return result
+
+        with patch("app.main.summary_rag.retrieve", fake_retrieve), \
+                patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-stop-rag",
+                "mode": "keyword", "answer": False,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        self.assertEqual(events[-1][1]["recall"]["title"], "TCP 三次握手是什么？")
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT role, content, recall FROM qa_chat_messages ORDER BY id"
+            ).fetchall()
+        self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
+        self.assertIn("TCP 三次握手", rows[1]["content"])
+        self.assertEqual(json.loads(rows[1]["recall"])["title"], "TCP 三次握手是什么？")
+
     def test_first_turn_failure_resets_mode(self):
         with patch("app.summary_rag.retrieve",
                    side_effect=summary_rag.RagError("本地 bge-m3 模型未就绪")):
@@ -559,8 +603,8 @@ class SummaryAskRagTest(unittest.TestCase):
                 "mode": "hybrid", "answer": False,
             })
         events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["error"])
-        self.assertIn("bge-m3", events[0][1]["error"])
+        self.assertEqual([k for k, _ in events], ["status", "error"])
+        self.assertIn("bge-m3", events[1][1]["error"])
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "")
         with db.db() as conn:

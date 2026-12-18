@@ -39,12 +39,13 @@ RETRIEVAL_MODES = [
 MODE_LABELS = dict(RETRIEVAL_MODES)
 RAG_MODES = {"vector", "keyword", "hybrid"}
 
-MODEL_KEY = "bge-m3#cls-v3"
+MODEL_KEY = "bge-m3#cls-v4"
 MODEL_DIR_DEFAULT = ROOT / "data" / "models" / "bge-m3"
-# 题目召回按「标题 + 开头正文」编码即可区分题目：截短文本 + 96 token 上限，
-# 让 96 道题的首次索引约 20s（CPU），查询命中缓存后约 0.3s。
-EMBED_MAX_LENGTH = 96
-EMBED_TEXT_CHARS = 120
+# 题目召回按标题编码即可区分题目（标题本身就是问句时只编码标题；主题式标题
+# 才补开头正文）。短输入 + 64 token 上限，让 115 道题的首次索引约 14s（CPU），
+# 查询命中缓存后约 0.3s；预热过的文章直接走缓存。
+EMBED_MAX_LENGTH = 64
+EMBED_TEXT_CHARS = 100
 EMBED_BATCH = 16
 RRF_K = 60.0
 MAX_CACHE = 16
@@ -352,10 +353,19 @@ def embed_texts(texts: list[str]) -> np.ndarray:
     return np.vstack(rows) if rows else np.zeros((0, 0), dtype=np.float32)
 
 
+_QUESTION_HINT = re.compile(
+    r"[?？]|什么|怎么|如何|为什么|为何|哪些|哪个|区别|原理|是否|吗|呢|讲讲|讲一讲|说说|"
+    r"了解|介绍|对比|优缺点|场景|实现|流程|过程"
+)
+
+
 def _unit_embed_text(unit: dict) -> str:
+    """送去 bge-m3 的题目文本：问句式标题只编码标题；主题式标题补开头正文。"""
     title = unit.get("title") or ""
     section = unit.get("section") or ""
     body = unit.get("content") or ""
+    if _QUESTION_HINT.search(title):
+        return title[:EMBED_TEXT_CHARS]
     head = f"{section} / {title}" if section else title
     return f"{head}\n{body}"[:EMBED_TEXT_CHARS]
 
@@ -460,3 +470,54 @@ def citation(result: dict) -> dict:
         "vector": result.get("vector"),
         "units_total": result.get("units_total", 0),
     }
+
+
+def retrieval_status(summary_id: int, content: str, mode: str) -> str:
+    """给前端「正在思考…」提示用的状态文案：区分命中缓存与首次建向量索引。"""
+    if mode == "keyword":
+        return "正在用 BM25 关键词召回题目…"
+    units, _ = analyze(content)
+    digest = _content_hash(content)
+    try:
+        with db() as conn:
+            row = conn.execute(
+                "SELECT content_hash, model, count FROM summary_rag_index WHERE summary_id = ?",
+                (summary_id,),
+            ).fetchone()
+    except Exception:  # noqa: BLE001
+        row = None
+    cached = (row is not None and row["content_hash"] == digest
+              and row["model"] == MODEL_KEY and row["count"] == len(units))
+    if cached:
+        return "正在用本地 bge-m3 向量召回题目…"
+    return (f"首次向量召回：正在本地编码本文 {len(units)} 道题"
+            "（约 10–20 秒，之后会缓存）…")
+
+
+def warm_summary(summary_id: int, content: str) -> int:
+    """预热一篇总结的向量索引（本地编码，不调 API）；返回题目数。"""
+    units, _ = analyze(content)
+    if not units:
+        return 0
+    _vectors_for(summary_id, content, units)
+    return len(units)
+
+
+def warm_all() -> dict:
+    """预热所有知识总结的向量索引，供评测 / 启动前批量准备。"""
+    with db() as conn:
+        rows = conn.execute("SELECT id, content FROM knowledge_summaries ORDER BY id").fetchall()
+    units = 0
+    for row in rows:
+        units += warm_summary(row["id"], row["content"])
+    return {"summaries": len(rows), "units": units}
+
+
+if __name__ == "__main__":
+    import sys
+
+    if "--warm-all" in sys.argv:
+        from .db import init_db
+
+        init_db()
+        print(warm_all())

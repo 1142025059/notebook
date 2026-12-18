@@ -1278,7 +1278,11 @@ window.nbChatPanel = function (opts) {
         if (!dataStr) return;
         var data;
         try { data = JSON.parse(dataStr); } catch (_) { return; }
-        if (ev === 'recall') {
+        if (ev === 'status') {
+          if (typing) typing.textContent = data.t || '正在检索…';
+          else typing = hint(data.t || '正在检索…');
+          log.scrollTop = log.scrollHeight;
+        } else if (ev === 'recall') {
           if (typing) { typing.remove(); typing = null; }
           if (!recallEl) {
             recallEl = recallCard(data);

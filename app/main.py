@@ -3412,7 +3412,8 @@ def _messages_with_billing(conn, messages, capability: str,
 
 def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                    build, store, thinking: bool = False,
-                   retrieve=None, direct=None, on_drop=None) -> StreamingResponse:
+                   retrieve=None, direct=None, on_drop=None,
+                   status=None) -> StreamingResponse:
     """一轮聊天回复的 SSE 外壳（知识问答 / 简历询问 / 知识总结问答共用）。
 
     调用方已经把用户消息乐观落库，这里负责：解析配置并拼上下文（build）、
@@ -3422,16 +3423,19 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
 
     用户点停止、或中途断开时不删提问：把已经下发的正文拼起来交给
     store(reply, partial=True) 落库，刷新后半截回答仍在。partial=True 只写
-    回答本身，不产生题目草稿这类副产物。
+    回答本身，不产生题目草稿这类副产物。若断开时还没有任何正文（例如还在
+    召回阶段），回滚本轮提问，避免留下没有回答的半轮。
 
     store(reply) 返回要附加到 done 事件的数据（如 question_saved），聊天页
     据此提示「已沉淀草稿」这类副产物。
 
+    status：str 或 callable，在召回前先下发一条 status 事件，更新界面上的
+    「正在思考…」提示（如首次向量召回需要本地编码题目）。
     retrieve() -> (pre_events, meta)：在拼上下文/调模型前执行（如 RAG 召回），
     pre_events 是先行下发的 SSE 事件（如 recall），meta 会并入本轮 reply
     （如 recall 引用），落库与 done 事件都能带上。
-    direct() -> reply：不走模型的路径（如关闭回答只返回召回题目），直接落库
-    并下发 done；此时不解析模型配置、不调用 stream_turn。
+    direct() -> reply：不走模型的路径（如关闭回答只返回召回题目），先落库再
+    下发 recall/done；此时不解析模型配置、不调用 stream_turn。
     on_drop(conn)：失败回滚用户消息后在同一事务里清理附加状态（如首轮选定的
     召回模式）。
     """
@@ -3449,18 +3453,20 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 except Exception:  # noqa: BLE001
                     log.exception("回滚本轮附加状态失败")
 
-    def save_partial():
-        """停止收尾：已经生成出来的正文不为空才落库，空轮次不留半个气泡。"""
+    def save_partial() -> bool:
+        """停止收尾：已经生成出来的正文不为空才落库，返回是否已落库。"""
         say = "".join(partial_say).strip()
         if not say:
-            return
+            return False
         reply = {"say": say, "question": "", "done": False,
                  "reasoning": "".join(partial_reasoning), "usage": None,
                  "billing": {}, **turn_meta}
         try:
             turn.store_now(lambda: store(reply, partial=True))
+            return True
         except Exception:      # 收尾失败也不该把停止请求变成 500
             log.exception("保存停止时的部分回复失败")
+            return False
 
     def done_payload(reply: dict, saved) -> dict:
         return {
@@ -3473,10 +3479,15 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
         }
 
     def sse():
+        stored = False
         try:
             reply = None
             pre_events: list[tuple[str, dict]] = []
             try:
+                if status is not None:
+                    msg = status() if callable(status) else status
+                    if msg:
+                        yield _sse_event("status", {"t": msg})
                 if retrieve is not None:
                     pre_events, meta = retrieve()
                     turn_meta.update(meta or {})
@@ -3494,10 +3505,8 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 yield _sse_event("error", {"error": str(exc)})
                 return
 
-            for ev_name, ev_payload in pre_events:
-                yield _sse_event(ev_name, ev_payload)
-
             if reply is not None:
+                # 先落库再下发事件：即使客户端在写回前断开，刷新后仍是完整的一轮
                 saved = turn.finish(lambda: store(reply))
                 if saved is None:
                     # 检索期间点了停止但结果已经出来：照样落库，避免留下没有回答的提问
@@ -3505,8 +3514,14 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 if saved is None:
                     yield _sse_event("stopped", {})
                     return
+                stored = True
+                for ev_name, ev_payload in pre_events:
+                    yield _sse_event(ev_name, ev_payload)
                 yield _sse_event("done", done_payload(reply, saved))
                 return
+
+            for ev_name, ev_payload in pre_events:
+                yield _sse_event(ev_name, ev_payload)
 
             try:
                 # stream_turn：yield (kind, 文本)，kind 为 say / reasoning；
@@ -3521,7 +3536,9 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                         break
                     if turn.cancelled:
                         gen.close()
-                        save_partial()
+                        stored = save_partial()
+                        if not stored:
+                            drop_user_message()
                         yield _sse_event("stopped", {})
                         return
                     if kind == "reasoning":
@@ -3532,11 +3549,13 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                         yield _sse_event("delta", {"t": text})
             except GeneratorExit:
                 # 客户端中途断开：已生成的部分照样留着，刷新后还能看到
-                save_partial()
+                stored = save_partial()
                 raise
             except AIError as exc:
                 if turn.cancelled:      # 停止先到、错误后到：按停止收尾
-                    save_partial()
+                    stored = save_partial()
+                    if not stored:
+                        drop_user_message()
                     yield _sse_event("stopped", {})
                     return
                 drop_user_message()
@@ -3549,7 +3568,13 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
             if saved is None:      # 落库前用户点了停止：不写回复
                 yield _sse_event("stopped", {})
                 return
+            stored = True
             yield _sse_event("done", done_payload(reply, saved))
+        except GeneratorExit:
+            # 召回阶段 / 下发引用时断连：还没落库就回滚本轮提问，避免留下半轮
+            if not stored:
+                drop_user_message()
+            raise
         finally:
             chat_turn.unregister(turn)
 
@@ -4268,6 +4293,7 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         turn_id=body.turn_id, user_msg_id=user_msg_id,
         capability="summary_ask", build=build_rag, store=store,
         thinking=thinking, retrieve=retrieve,
+        status=lambda: summary_rag.retrieval_status(summary_id, summary["content"], mode),
         direct=None if answer else direct_recall,
         on_drop=reset_mode_if_empty,
     )
