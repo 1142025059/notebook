@@ -594,6 +594,177 @@
   };
 })();
 
+// ---------- 每轮消耗计费：气泡下方按钮 + 弹层明细（类似 DeepSeek「本轮消耗额度」） ----------
+// 数据来自服务端 billing 快照：模型、输入缓存命中/未命中与输出三档的单价/用量/金额、
+// 合计金额、本轮结束后的上下文窗口占用。历史消息由模板输出 .bill-slot[data-billing]，
+// 流式回答在 done 事件后用 nbBillAttach 挂到气泡下方；两者共用同一套弹层渲染。
+(function () {
+  var ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+    'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/>' +
+    '<path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>';
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function fmtInt(n) {
+    n = Math.max(0, Math.round(Number(n) || 0));
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  }
+  function fmtPrice(n) {
+    n = Number(n) || 0;
+    if (!isFinite(n)) return '0';
+    var s = n.toFixed(6).replace(/\.?0+$/, '');
+    return s || '0';
+  }
+  function fmtYuan(n) {
+    n = Number(n) || 0;
+    if (!isFinite(n)) return '0';
+    var s = n.toFixed(8).replace(/\.?0+$/, '');
+    return s || '0';
+  }
+  function fmtPct(pct) {
+    var v = Number(pct) || 0;
+    return String(Math.round(v * 10) / 10) + '%';
+  }
+
+  function section(title, price, tokens, amount) {
+    return '<div class="bill-sec">' +
+      '<div class="bill-sec-title">' + title + '</div>' +
+      '<div class="bill-line"><span>单价</span><span>' + fmtPrice(price) + ' 元 / 百万 tokens</span></div>' +
+      '<div class="bill-line"><span>用量</span><span>' + fmtInt(tokens) + ' tokens</span></div>' +
+      '<div class="bill-line"><span>金额</span><span>' + fmtYuan(amount) + ' 元</span></div>' +
+      '</div>';
+  }
+
+  function buildCard(bill) {
+    var prices = bill.prices || {};
+    var amounts = bill.amounts || {};
+    var model = bill.model || '未记录模型';
+    var provider = bill.provider ? ' · ' + esc(bill.provider) : '';
+    var sub = (bill.estimated ? '历史消息按当前单价估算（未记录缓存明细）' : '按当前单价计算') +
+              ' · ' + esc(model) + provider;
+    var foot;
+    if (bill.context_window > 0) {
+      var p = Math.min(100, Math.max(0, Number(bill.context_used_pct) || 0));
+      foot = '<span class="bill-ring" style="--p:' + p.toFixed(2) + '%"></span>' +
+             '<span>截至本轮，对话长度已用 ' + fmtPct(p) + '</span>';
+    } else {
+      foot = '<span class="bill-ring" style="--p:0%"></span>' +
+             '<span>截至本轮，对话长度已用 —（未配置上下文窗口）</span>';
+    }
+    var footTitle = '本轮上下文 ' + fmtInt(bill.context_used || 0) + ' tokens' +
+      (bill.context_window ? ' / 窗口 ' + fmtInt(bill.context_window) + ' tokens' : '');
+    return '<div class="bill-head">' +
+        '<div class="bill-head-left"><span class="bill-ico" aria-hidden="true">' + ICON + '</span>' +
+        '<span class="bill-title">本轮消耗额度</span>' +
+        (bill.estimated ? '<span class="bill-badge">估算</span>' : '') +
+        '</div><div class="bill-total">' + fmtYuan(bill.total) + ' 元</div></div>' +
+      '<div class="bill-sub">' + sub + '</div>' +
+      '<div class="bill-divider"></div>' +
+      section('输入 缓存命中', prices.cache_hit, bill.cache_hit_tokens, amounts.cache_hit) +
+      section('输入 缓存未命中', prices.cache_miss, bill.cache_miss_tokens, amounts.cache_miss) +
+      section('输出', prices.output, bill.completion_tokens, amounts.output) +
+      '<div class="bill-divider"></div>' +
+      '<div class="bill-foot" title="' + esc(footTitle) + '">' + foot + '</div>';
+  }
+
+  var pop = null;
+  function ensurePop() {
+    if (pop) return pop;
+    pop = document.createElement('div');
+    pop.className = 'bill-popover';
+    pop.id = 'bill-popover';
+    pop.hidden = true;
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '本轮消耗明细');
+    document.body.appendChild(pop);
+    return pop;
+  }
+  function hidePop() {
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    var active = document.querySelector('.bill-toggle[aria-expanded="true"]');
+    if (active) active.setAttribute('aria-expanded', 'false');
+  }
+  function showPop(btn) {
+    var bill = btn._bill;
+    if (!bill) return;
+    var el = ensurePop();
+    el.innerHTML = buildCard(bill);
+    el.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    var rect = btn.getBoundingClientRect();
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    var vh = document.documentElement.clientHeight || window.innerHeight;
+    var pw = el.offsetWidth;
+    var ph = el.offsetHeight;
+    var left = Math.min(Math.max(8, rect.left), Math.max(8, vw - pw - 8));
+    var top = rect.bottom + 8;
+    if (top + ph > vh - 8) top = Math.max(8, rect.top - ph - 8);
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }
+
+  function initSlot(slot) {
+    if (!slot || slot.dataset.ready === '1') return;
+    var bill;
+    try { bill = JSON.parse(slot.dataset.billing || ''); } catch (_) { return; }
+    if (!bill || typeof bill.total !== 'number') return;
+    slot.dataset.ready = '1';
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bill-toggle';
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.title = '查看本轮消耗明细';
+    btn.innerHTML = ICON + '<span>本轮消耗 ' + fmtYuan(bill.total) + ' 元</span>';
+    btn._bill = bill;
+    slot.appendChild(btn);
+  }
+
+  window.nbBillInit = function (root) {
+    (root || document).querySelectorAll('.bill-slot').forEach(initSlot);
+  };
+  // 流式回答收尾：在回答气泡下方挂一个计费按钮（服务端 done 事件带回 billing 快照）
+  window.nbBillAttach = function (bubble, bill) {
+    if (!bubble || !bill || typeof bill.total !== 'number') return;
+    var row = document.createElement('div');
+    row.className = 'chat-bill-row';
+    var slot = document.createElement('span');
+    slot.className = 'bill-slot';
+    slot.dataset.billing = JSON.stringify(bill);
+    row.appendChild(slot);
+    bubble.insertAdjacentElement('afterend', row);
+    initSlot(slot);
+  };
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest ? e.target.closest('.bill-toggle') : null;
+    if (btn) {
+      e.preventDefault();
+      var opening = !(pop && !pop.hidden && btn.getAttribute('aria-expanded') === 'true');
+      hidePop();
+      if (opening) showPop(btn);
+      return;
+    }
+    if (pop && !pop.hidden && !(e.target.closest && e.target.closest('#bill-popover'))) {
+      hidePop();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') hidePop();
+  });
+  window.addEventListener('scroll', function (e) {
+    if (pop && !pop.hidden && e.target && pop.contains && pop.contains(e.target)) return;
+    hidePop();
+  }, true);
+  window.addEventListener('resize', hidePop);
+  document.addEventListener('DOMContentLoaded', function () { window.nbBillInit(document); });
+})();
+
 // ---------- 聊天输入框：多行输入 + 发送 / 停止按钮 ----------
 // 三处聊天页共用：textarea 随内容自动增高（最多约 6 行）；Enter 发送、
 // Shift+Enter 换行，中文输入法选词中的 Enter 不发送；流式回复期间按钮
@@ -1069,6 +1240,7 @@ window.nbChatPanel = function (opts) {
           finishThink();
           if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
           stream.finish(data.reply);
+          if (window.nbBillAttach && data.billing) window.nbBillAttach(stream.el, data.billing);
           if (data.question_saved && opts.savedHint) hint(opts.savedHint);
           if (data.usage) {
             if (opts.ctxUsage && opts.ctxUsage.nbSetUsage) opts.ctxUsage.nbSetUsage(data.usage);

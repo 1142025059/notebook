@@ -1290,6 +1290,75 @@ details.aicap { padding: 0; }
 }
 .chat-hint { align-self: center; font-size: 12px; color: var(--muted); text-align: center; }
 
+/* 每轮消耗计费：气泡下方的小按钮 + 点击弹出的明细卡（参考 DeepSeek「本轮消耗额度」） */
+.chat-bill-row {
+  align-self: flex-start;
+  margin-top: -4px;
+  margin-left: 2px;
+}
+.bill-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.bill-toggle:hover { color: var(--text); border-color: #c9d8fb; }
+.bill-toggle svg { width: 13px; height: 13px; flex: none; }
+.bill-popover {
+  position: fixed;
+  z-index: 400;
+  width: 330px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.bill-popover[hidden] { display: none; }
+.bill-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bill-head-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.bill-ico { display: inline-flex; color: var(--text); }
+.bill-ico svg { width: 16px; height: 16px; }
+.bill-title { font-weight: 600; font-size: 14px; }
+.bill-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+}
+.bill-total { font-weight: 600; font-size: 15px; white-space: nowrap; }
+.bill-sub { margin-top: 4px; color: var(--muted); font-size: 12px; word-break: break-all; }
+.bill-divider { height: 1px; margin: 10px 0; background: var(--border); }
+.bill-sec + .bill-sec { margin-top: 10px; }
+.bill-sec-title { font-weight: 500; margin-bottom: 2px; }
+.bill-line { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12.5px; }
+.bill-line span:last-child { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bill-foot { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+.bill-ring {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  background: conic-gradient(var(--primary) var(--p, 0%), var(--border) 0);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 3px));
+}
+
 /* 思考过程：缩进 + 折叠。和回答气泡左右对齐，但更淡更小，展开才看正文 */
 .think {
   align-self: flex-start;

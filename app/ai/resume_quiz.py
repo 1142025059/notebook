@@ -212,7 +212,8 @@ class SayExtractor:
 
 
 def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts: int = 2,
-                temperature: float = 0.2, thinking: bool = False):
+                temperature: float = 0.2, thinking: bool = False,
+                capability: str = "resume_quiz"):
     """流式完成一轮对话（生成器）：yield (kind, 文本)，return 回复字典。
 
     kind = "say"（回答正文）或 "reasoning"（思考过程，只有开了思考模式才有）。
@@ -224,23 +225,27 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
 
     返回字典带 drifted 标记：True 表示本轮协议漂移走了降级路径（question
     大概率丢失），调用方可据此用用户原话兜底提取题目草稿；reasoning 是本轮
-    思考过程全文，供调用方落库展示。
+    思考过程全文，供调用方落库展示；model / base_url 是实际连上的那条配置，
+    供本轮计费快照使用。
 
     temperature 由调用方按能力给：面试出题要提问路线多样化，调高采样
-    温度；问答类保持低温求稳。
+    温度；问答类保持低温求稳。capability 只用于用量流水的归属（知识问答 /
+    简历询问 / 知识总结问答共用本函数，不传时按 resume_quiz 记）。
     """
     reply = None
     usage: dict = {}
+    used: dict = {}
     reasoning_parts: list[str] = []
     for attempt in range(1, attempts + 1):
         extractor = SayExtractor()
         chunks: list[str] = []
         streamed = False
         usage = {}
+        used = {}
         for delta in chat_messages_stream(messages, cfgs, temperature=temperature,
-                                          usage_out=usage, schema=TURN_SCHEMA,
-                                          thinking=thinking,
-                                          capability="resume_quiz"):
+                                          usage_out=usage, used_out=used,
+                                          schema=TURN_SCHEMA, thinking=thinking,
+                                          capability=capability):
             if isinstance(delta, ReasoningDelta):
                 # 思考段先流出来：已展示给用户的内容不能再撤回，所以也算「已下发」
                 streamed = True
@@ -267,4 +272,6 @@ def stream_turn(messages: list[dict], cfgs: list[tuple[str, str, str]], attempts
         reply["drifted"] = False
     reply["usage"] = usage or None
     reply["reasoning"] = "".join(reasoning_parts)
+    reply["model"] = used.get("model") or (cfgs[0][2] if cfgs else "")
+    reply["base_url"] = used.get("base_url") or (cfgs[0][0] if cfgs else "")
     return reply

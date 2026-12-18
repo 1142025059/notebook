@@ -542,6 +542,7 @@ async def usage_prices_save(request: Request):
                     form.get(f"m{count}_in"),
                     form.get(f"m{count}_out"),
                     form.get(f"m{count}_chars"),
+                    cache_hit_per_1m=form.get(f"m{count}_hit"),
                 )
             count += 1
     return RedirectResponse(f"/usage?{urlencode({'note': f'已保存 {count} 个模型的单价'})}",
@@ -1484,13 +1485,15 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         nxt = next_summary(conn, summary_id, summary["module_id"])
         prv = prev_summary(conn, summary_id, summary["module_id"])
         summary_html, toc = render_md_with_toc(summary["content"])
+        context_window = get_context_window("summary_ask")
+        messages = _messages_with_billing(conn, messages, "summary_ask", context_window)
     # 从浏览历史进来时带 ?back=/summaries/history，「返回」和上/下一篇都回到历史列表
     explicit_back = safe_back(back, "")
     back_url = explicit_back or f"/summaries/categories/{summary['module_id']}"
     back_query = f"?{urlencode({'back': explicit_back})}" if explicit_back else ""
     return page(request, "summary_detail.html", summary=summary, messages=messages,
                 summary_html=summary_html, toc=toc,
-                usage=usage, context_window=get_context_window("summary_ask"),
+                usage=usage, context_window=context_window,
                 thinking_available=supports_thinking("summary_ask"), trash=trash,
                 next_summary=nxt, prev_summary=prv,
                 back_url=back_url, back_query=back_query)
@@ -3269,8 +3272,10 @@ def resume_quiz_page(request: Request, resume_id: int):
             return redirect("/resumes")
         messages = get_resume_chat(conn, resume_id)
         usage = _last_chat_usage(conn, "resume_chat_messages", "resume_id", resume_id)
+        context_window = get_context_window("resume_quiz")
+        messages = _messages_with_billing(conn, messages, "resume_quiz", context_window)
     return page(request, "resume_quiz.html", current=current, messages=messages,
-                usage=usage, context_window=get_context_window("resume_quiz"))
+                usage=usage, context_window=context_window)
 
 
 class QuizSendIn(BaseModel):
@@ -3304,6 +3309,80 @@ def _last_chat_usage(conn, table: str, key_col: str, key_val: int) -> dict | Non
     }
 
 
+def _billing_for_reply(reply: dict, capability: str) -> dict:
+    """按本轮真实 usage 与实际连上的模型生成计费快照。
+
+    失败只记 warning 返回空 dict——计费展示不能影响回答本身落库。
+    """
+    try:
+        norm = usage_service.normalize_usage(reply.get("usage"))
+        model = reply.get("model") or ""
+        base_url = reply.get("base_url") or ""
+        if not model:
+            try:
+                cfgs = resolve_configs(capability)
+                if cfgs:
+                    base_url, _, model = cfgs[0]
+            except AIError:
+                pass
+        with db() as conn:
+            return usage_service.build_billing(
+                conn, capability=capability, model=model, base_url=base_url,
+                prompt_tokens=norm["prompt_tokens"],
+                completion_tokens=norm["completion_tokens"],
+                cache_hit_tokens=norm["cache_hit_tokens"],
+                cache_miss_tokens=norm["cache_miss_tokens"],
+                cache_reported=norm["cache_reported"],
+                context_window=get_context_window(capability),
+            )
+    except Exception:  # noqa: BLE001
+        log.warning("生成本轮计费快照失败", exc_info=True)
+        return {}
+
+
+def _billing_json(reply: dict) -> str:
+    bill = reply.get("billing") or {}
+    return json.dumps(bill, ensure_ascii=False) if bill else ""
+
+
+def _messages_with_billing(conn, messages, capability: str,
+                           context_window: int) -> list[dict]:
+    """消息行转 dict，并给 assistant 消息补上计费快照供页面渲染。
+
+    新消息直接用落库时的 billing 快照；老消息没有快照但有 token 用量时，
+    按当前单价估算（缓存明细未知按全部未命中），弹层会注明是估算值。
+    """
+    model = ""
+    try:
+        cfgs = resolve_configs(capability)
+        if cfgs:
+            model = cfgs[0][2]
+    except AIError:
+        pass
+    out = []
+    for msg in messages:
+        row = dict(msg)
+        bill = {}
+        if row.get("role") == "assistant":
+            raw = row.get("billing") or ""
+            if raw:
+                try:
+                    bill = json.loads(raw)
+                except (TypeError, ValueError):
+                    bill = {}
+            if not bill and (row.get("prompt_tokens") or row.get("completion_tokens")):
+                bill = usage_service.build_billing(
+                    conn, capability=capability, model=model,
+                    prompt_tokens=row.get("prompt_tokens") or 0,
+                    completion_tokens=row.get("completion_tokens") or 0,
+                    cache_reported=False, context_window=context_window,
+                    estimated=True,
+                )
+            row["billing_json"] = (json.dumps(bill, ensure_ascii=False) if bill else "")
+        out.append(row)
+    return out
+
+
 def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                    build, store, thinking: bool = False) -> StreamingResponse:
     """一轮聊天回复的 SSE 外壳（知识问答 / 简历询问 / 知识总结问答共用）。
@@ -3334,7 +3413,8 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
         if not say:
             return
         reply = {"say": say, "question": "", "done": False,
-                 "reasoning": "".join(partial_reasoning), "usage": None}
+                 "reasoning": "".join(partial_reasoning), "usage": None,
+                 "billing": {}}
         try:
             turn.store_now(lambda: store(reply, partial=True))
         except Exception:      # 收尾失败也不该把停止请求变成 500
@@ -3353,7 +3433,8 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
             try:
                 # stream_turn：yield (kind, 文本)，kind 为 say / reasoning；
                 # 返回最终解析结果（漂移时自动重试/降级）
-                gen = stream_turn(messages, cfgs, thinking=thinking)
+                gen = stream_turn(messages, cfgs, thinking=thinking,
+                                  capability=capability)
                 while True:
                     try:
                         kind, text = next(gen)
@@ -3384,6 +3465,7 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 yield _sse_event("error", {"error": str(exc)})
                 return
 
+            reply["billing"] = _billing_for_reply(reply, capability)
             saved = turn.finish(lambda: store(reply))
             if saved is None:      # 落库前用户点了停止：不写回复
                 yield _sse_event("stopped", {})
@@ -3392,6 +3474,7 @@ def _chat_turn_sse(*, turn_id: str, user_msg_id: int, capability: str,
                 "reply": reply["say"],
                 "reasoning": (reply.get("reasoning") or "").strip(),
                 "usage": reply.get("usage"),
+                "billing": reply.get("billing") or {},
                 **(saved or {}),
             })
         finally:
@@ -3511,15 +3594,17 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
             stored = reply["say"]
             if reply["question"] and reply["question"] not in reply["say"]:
                 stored = reply["say"] + "\n\n" + reply["question"]
+            reply["billing"] = _billing_for_reply(reply, "resume_quiz")
 
             def store(partial=False):
                 with db() as conn:
                     conn.execute(
                         "INSERT INTO resume_chat_messages (resume_id, role, content, "
-                        "prompt_tokens, completion_tokens, created_at) "
-                        "VALUES (?, 'assistant', ?, ?, ?, ?)",
+                        "prompt_tokens, completion_tokens, billing, created_at) "
+                        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
                         (resume_id, stored, usage.get("prompt_tokens", 0) or 0,
-                         usage.get("completion_tokens", 0) or 0, now()),
+                         usage.get("completion_tokens", 0) or 0,
+                         _billing_json(reply), now()),
                     )
                     question_saved = False
                     if not partial and reply["question"] and conn.execute(
@@ -3543,7 +3628,8 @@ def resume_quiz_send(resume_id: int, body: QuizSendIn):
                 return
             yield _sse_event("done", {"reply": stored,
                                       "question_saved": saved["question_saved"],
-                                      "done": reply["done"], "usage": reply.get("usage")})
+                                      "done": reply["done"], "usage": reply.get("usage"),
+                                      "billing": reply.get("billing") or {}})
         finally:
             chat_turn.unregister(turn)
 
@@ -3596,8 +3682,10 @@ def resume_ask_page(request: Request, resume_id: int):
         session_id = _get_or_create_resume_ask_session(conn, current)
         messages = get_qa_chat(conn, session_id)
         usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
+        context_window = get_context_window("resume_ask")
+        messages = _messages_with_billing(conn, messages, "resume_ask", context_window)
     return page(request, "resume_qa.html", current=current, messages=messages,
-                usage=usage, context_window=get_context_window("resume_ask"))
+                usage=usage, context_window=context_window)
 
 
 @app.post("/resumes/{resume_id}/ask/send")
@@ -3648,11 +3736,12 @@ def resume_ask_send(resume_id: int, body: QuizSendIn):
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
+                 usage.get("completion_tokens", 0) or 0,
+                 _billing_json(reply), now()),
             )
             question_saved = False
             if draft_title and conn.execute(
@@ -3836,6 +3925,8 @@ def render_qa_session(request: Request, session_id: int):
             return redirect(f"/summaries/{current['summary_id']}")
         messages = get_qa_chat(conn, session_id)
         usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
+        context_window = get_context_window("qa_chat")
+        messages = _messages_with_billing(conn, messages, "qa_chat", context_window)
         questions = conn.execute(
             "SELECT * FROM qa_questions WHERE session_id = ? ORDER BY id",
             (session_id,),
@@ -3848,7 +3939,7 @@ def render_qa_session(request: Request, session_id: int):
         request, "qa_session.html",
         current=current, messages=messages, questions=questions, categories=categories,
         pending_count=pending_count, added_count=len(questions) - pending_count,
-        usage=usage, context_window=get_context_window("qa_chat"),
+        usage=usage, context_window=context_window,
         thinking_available=supports_thinking("qa_chat"),
         back=f"/qa/{session_id}",
         edit_id=int(edit_id) if edit_id.isdigit() else 0,
@@ -3905,11 +3996,12 @@ def qa_send(session_id: int, body: QuizSendIn):
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
+                 usage.get("completion_tokens", 0) or 0,
+                 _billing_json(reply), now()),
             )
             question_saved = False
             if draft_title and conn.execute(
@@ -4014,11 +4106,12 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
-                 usage.get("completion_tokens", 0) or 0, now()),
+                 usage.get("completion_tokens", 0) or 0,
+                 _billing_json(reply), now()),
             )
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",

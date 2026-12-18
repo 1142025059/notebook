@@ -27,9 +27,11 @@ def parse_sse(text: str) -> list[tuple[str, dict]]:
 
 def fake_turn(say: str, reasoning: str = "", question: str = ""):
     """stream_turn 的替身：记录本轮 messages，先吐思考再吐正文。"""
-    def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+    def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+             capability="resume_quiz"):
         fake.messages = messages
         fake.thinking = thinking
+        fake.capability = capability
         if reasoning:
             yield ("reasoning", reasoning)
         yield ("say", say)
@@ -177,6 +179,67 @@ class SummaryAskTest(unittest.TestCase):
             ).fetchone()["content"]
         self.assertEqual(stored, long_say)
 
+    def test_billing_snapshot_and_history_slot(self):
+        """本轮计费快照：done 事件带回、落库保存、刷新后历史气泡下方仍可看明细。"""
+        long_usage = {
+            "prompt_tokens": 17373, "completion_tokens": 1835,
+            "prompt_cache_hit_tokens": 5760, "prompt_cache_miss_tokens": 11613,
+        }
+
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            fake.capability = capability
+            yield ("say", "计费测试回答")
+            return {"say": "计费测试回答", "question": "", "done": False,
+                    "drifted": False, "usage": long_usage, "reasoning": "",
+                    "model": "deepseek-v4.1-flash-1017",
+                    "base_url": "https://maas.qianwenaiapi.com/compatible-mode/v1"}
+
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.client.post(
+                f"/summaries/{self.summary_id}/ask/send",
+                json={"content": "HTTPS 解决了什么？", "turn_id": "t-bill"},
+            )
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["delta", "done"])
+        self.assertEqual(fake.capability, "summary_ask")
+        bill = events[-1][1]["billing"]
+        self.assertEqual(bill["total"], 0.0190682)
+        self.assertEqual(bill["amounts"],
+                         {"cache_hit": 0.0001152, "cache_miss": 0.011613,
+                          "output": 0.00734})
+        self.assertEqual(bill["cache_hit_tokens"], 5760)
+        self.assertEqual(bill["cache_miss_tokens"], 11613)
+        self.assertEqual(bill["context_used_pct"], 9.6)
+        self.assertEqual(bill["capability"], "summary_ask")
+
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT billing, prompt_tokens, completion_tokens FROM qa_chat_messages "
+                "WHERE role = 'assistant' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        stored = json.loads(row["billing"])
+        self.assertEqual(stored["total"], 0.0190682)
+        self.assertEqual(row["prompt_tokens"], 17373)
+
+        # 刷新页面：历史消息渲染出计费槽位（数据由前端脚本接管成按钮/弹层）
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('class="bill-slot"', page)
+        self.assertIn("deepseek-v4.1-flash-1017", page)
+        self.assertIn("0.0190682", page)
+
+    def test_legacy_message_without_billing_gets_estimated_slot(self):
+        """升级前的历史消息没有 billing 快照，但有 token 用量 → 按当前单价估算展示。"""
+        self.send("旧问题", say="旧回答")
+        with db.db() as conn:
+            conn.execute(
+                "UPDATE qa_chat_messages SET billing = '' WHERE role = 'assistant'"
+            )
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('class="bill-slot"', page)
+        self.assertIn("&#34;estimated&#34;: true", page)
+
     def test_thinking_streams_reasoning_and_keeps_it(self):
         res, turn = self.send("为什么事件驱动？", say="为了解耦。",
                               reasoning="先想清楚事件流的边界", thinking=True)
@@ -222,7 +285,8 @@ class SummaryAskTest(unittest.TestCase):
         """点停止不该把这一轮从对话里抹掉：提问留着，已经生成的部分落库。"""
         from app.ai import chat_turn
 
-        def stopping_turn(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+        def stopping_turn(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                          capability="resume_quiz"):
             yield ("say", "控制层负责编排")
             chat_turn.cancel("t-stop")      # 模拟用户在这一刻点了停止
             yield ("say", "，执行层负责跑任务")

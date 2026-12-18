@@ -105,16 +105,17 @@
 <section class="card">
   <h2 class="section-title">单价</h2>
   <p class="muted">
-    已按 2026-12 官方价预填 8 个模型（qwen3.8-flash 0.8/2.7、qwen3.8-max 12/36、
-    向量模型 0.5 与 0.125、qwen3-tts-flash 8 元每百万字符）。DeepSeek 官方按美元计价，
-    这里按 7.1 折成人民币，填的是<strong>低谷价</strong>——工作日 9–12、14–18 点会翻倍。
+    已按 2026-12 官方价预填 8 个模型：qwen3.8-flash 未命中 0.8 / 命中 0.1 / 输出 2.7，
+    qwen3.8-max 12 / 36，向量模型 0.5 与 0.125，qwen3-tts-flash 8 元每百万字符；
+    DeepSeek 低谷价：缓存命中 0.02 / 未命中 1 / 输出 4（工作日 9–12、14–18 点会翻倍）。
+    输入按缓存命中 / 未命中分两档计费，<strong>缓存命中单价留 0 表示不享受折扣、按未命中价计</strong>。
     表格列的是「实际调用过 / 配置里出现 / 内置参考价」的模型，其余按需补。
     价格变了直接改；填 0 表示不计金额。
   </p>
   {% if known %}
   <form method="post" action="/usage/prices">
     <table class="usage-table price-table">
-      <thead><tr><th>模型</th><th>输入 / 百万 token</th><th>输出 / 百万 token</th><th>字符 / 百万</th></tr></thead>
+      <thead><tr><th>模型</th><th>输入未命中 / 百万 token</th><th>输入命中 / 百万 token</th><th>输出 / 百万 token</th><th>字符 / 百万</th></tr></thead>
       <tbody>
         {% for name in known %}
         {% set p = price_map.get(name, {}) %}
@@ -122,11 +123,12 @@
           <td>
             <code>{{ name }}</code>
             {% if p.get('custom') %}<span class="price-tag custom">自定义</span>
-            {% elif p.get('input_per_1m') or p.get('output_per_1m') or p.get('per_1m_chars') %}<span class="price-tag ref">参考价</span>
+            {% elif p.get('input_per_1m') or p.get('cache_hit_per_1m') or p.get('output_per_1m') or p.get('per_1m_chars') %}<span class="price-tag ref">参考价</span>
             {% else %}<span class="price-tag none">未填</span>{% endif %}
             <input type="hidden" name="m{{ loop.index0 }}_name" value="{{ name }}">
           </td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_in" value="{{ p.get('input_per_1m', '') }}"></td>
+          <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_hit" value="{{ p.get('cache_hit_per_1m', '') }}"></td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_out" value="{{ p.get('output_per_1m', '') }}"></td>
           <td><input type="number" step="0.01" min="0" name="m{{ loop.index0 }}_chars" value="{{ p.get('per_1m_chars', '') }}"></td>
         </tr>
@@ -157,7 +159,8 @@
         <td><code>{{ r.model or '-' }}</code></td>
         <td>
           {% if r.kind == 'tts' %}{{ r.chars }} 字符
-          {% else %}{{ r.prompt_tokens }} + {{ r.completion_tokens }} tokens{% endif %}
+          {% else %}{{ r.prompt_tokens }} + {{ r.completion_tokens }} tokens
+          {% if r.cache_hit_tokens %}<br><span class="muted">输入命中 {{ r.cache_hit_tokens }} / 未命中 {{ r.cache_miss_tokens }}</span>{% endif %}{% endif %}
         </td>
         <td>{{ '%.4f'|format(r.cost) }}</td>
       </tr>

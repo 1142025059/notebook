@@ -166,8 +166,10 @@ class ThinkingOffFieldsTest(unittest.TestCase):
 
 def fake_turn(reasoning: str, say: str):
     """stream_turn 的替身：先吐思考，再吐正文，返回完整结果。"""
-    def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False):
+    def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+             capability="resume_quiz"):
         fake.thinking = thinking
+        fake.capability = capability
         if reasoning:
             yield ("reasoning", reasoning)
         yield ("say", say)

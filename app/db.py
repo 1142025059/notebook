@@ -379,6 +379,8 @@ CREATE TABLE IF NOT EXISTS resume_chat_messages (
     content    TEXT NOT NULL,
     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
+    -- 本轮计费快照（JSON）：模型、缓存命中/未命中 token、单价、各项金额、窗口占比
+    billing           TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume_id);
@@ -407,6 +409,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     reasoning  TEXT NOT NULL DEFAULT '',
     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
+    -- 本轮计费快照（JSON）：模型、缓存命中/未命中 token、单价、各项金额、窗口占比
+    billing           TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
@@ -528,6 +532,9 @@ CREATE TABLE IF NOT EXISTS ai_usage (
     provider          TEXT NOT NULL DEFAULT '',
     prompt_tokens     INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
+    -- 输入 token 的缓存命中 / 未命中拆分（上游未返回缓存明细时全部算未命中）
+    cache_hit_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_miss_tokens INTEGER NOT NULL DEFAULT 0,
     chars             INTEGER NOT NULL DEFAULT 0,
     cost              REAL NOT NULL DEFAULT 0,
     ok                INTEGER NOT NULL DEFAULT 1,
@@ -542,7 +549,10 @@ CREATE INDEX IF NOT EXISTS idx_ai_usage_cap ON ai_usage(capability, created_at D
 -- 没填价的调用只统计 token 和字符，金额记 0。
 CREATE TABLE IF NOT EXISTS ai_prices (
     model          TEXT PRIMARY KEY,
+    -- 输入分两档：缓存未命中按 input_per_1m，命中按 cache_hit_per_1m；
+    -- cache_hit_per_1m 留 0 表示按未命中价计（不假设有缓存折扣）
     input_per_1m   REAL NOT NULL DEFAULT 0,
+    cache_hit_per_1m REAL NOT NULL DEFAULT 0,
     output_per_1m  REAL NOT NULL DEFAULT 0,
     per_1m_chars   REAL NOT NULL DEFAULT 0,
     updated_at     TEXT NOT NULL DEFAULT ''
@@ -713,6 +723,36 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_import_provenance(conn)
     _migrate_import_item_reference(conn)
     _migrate_seed_reference_answer_configs(conn)
+    _migrate_billing(conn)
+
+
+def _migrate_billing(conn: sqlite3.Connection) -> None:
+    """计费统计：用量流水补缓存命中/未命中列，单价表补缓存命中价，聊天消息补计费快照列。
+
+    老库补默认值即可：历史消息 billing 为空时页面按当前单价估算，
+    历史用量记录的缓存命中为 0（全部按未命中价计），与升级前金额口径一致。
+    """
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_usage)")}
+    if cols:
+        if "cache_hit_tokens" not in cols:
+            conn.execute(
+                "ALTER TABLE ai_usage ADD COLUMN cache_hit_tokens INTEGER NOT NULL DEFAULT 0"
+            )
+        if "cache_miss_tokens" not in cols:
+            conn.execute(
+                "ALTER TABLE ai_usage ADD COLUMN cache_miss_tokens INTEGER NOT NULL DEFAULT 0"
+            )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_prices)")}
+    if cols and "cache_hit_per_1m" not in cols:
+        conn.execute(
+            "ALTER TABLE ai_prices ADD COLUMN cache_hit_per_1m REAL NOT NULL DEFAULT 0"
+        )
+    for table in ("qa_chat_messages", "resume_chat_messages"):
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if cols and "billing" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN billing TEXT NOT NULL DEFAULT ''"
+            )
 
 
 def _migrate_import_item_reference(conn: sqlite3.Connection) -> None:

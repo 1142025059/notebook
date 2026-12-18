@@ -21,25 +21,34 @@ KIND_CHAT = "chat"
 KIND_TTS = "tts"
 
 # 内置参考价（元 / 百万 token 或 百万字符），2026-12 官方价：
-#   qwen3.8-flash  输入 0.8 / 输出 2.7 / 缓存命中输入 0.1
-#   qwen3.8-max    输入 12  / 输出 36
+#   qwen3.8-flash  输入未命中 0.8 / 输出 2.7 / 缓存命中输入 0.1
+#   qwen3.8-max    输入未命中 12  / 输出 36
+#   DeepSeek       缓存命中 0.02 / 未命中 1 / 输出 4（低谷价，高峰时段翻倍）
 #   qwen3-tts-flash 0.8 元/万字符 = 8 元/百万字符
 # 只收有据可查的；没列到的模型照记用量、金额算 0，页面上可以自己补。
+# 缓存命中单价留 0 表示不享受缓存折扣、按未命中价计。
 # 表里存了某个模型（哪怕全填 0）就以表为准，不会被参考价覆盖。
 DEFAULT_PRICES = {
     # 通义千问（阿里百炼 · 华北2北京，元/百万 token）
-    "qwen3.8-flash": {"input_per_1m": 0.8, "output_per_1m": 2.7, "per_1m_chars": 0.0},
-    "qwen3.8-max": {"input_per_1m": 12.0, "output_per_1m": 36.0, "per_1m_chars": 0.0},
+    "qwen3.8-flash": {"input_per_1m": 0.8, "cache_hit_per_1m": 0.1,
+                      "output_per_1m": 2.7, "per_1m_chars": 0.0},
+    "qwen3.8-max": {"input_per_1m": 12.0, "cache_hit_per_1m": 0.0,
+                    "output_per_1m": 36.0, "per_1m_chars": 0.0},
     # 向量模型只有输入计费，输出不收费
-    "qwen3.7-text-embedding": {"input_per_1m": 0.5, "output_per_1m": 0.0, "per_1m_chars": 0.0},
-    "qwen3.7-text-embedding-flash": {"input_per_1m": 0.125, "output_per_1m": 0.0, "per_1m_chars": 0.0},
+    "qwen3.7-text-embedding": {"input_per_1m": 0.5, "cache_hit_per_1m": 0.0,
+                               "output_per_1m": 0.0, "per_1m_chars": 0.0},
+    "qwen3.7-text-embedding-flash": {"input_per_1m": 0.125, "cache_hit_per_1m": 0.0,
+                                     "output_per_1m": 0.0, "per_1m_chars": 0.0},
     # 语音按字符计费（0.8 元/万字符）
-    "qwen3-tts-flash": {"input_per_1m": 0.0, "output_per_1m": 0.0, "per_1m_chars": 8.0},
-    # DeepSeek 官方是美元价，按 7.1 折成人民币；填的是「低谷价」，高峰时段翻倍
-    #（低谷：工作日 9–12、14–18 点之外，含整个周末）
-    "deepseek-flash": {"input_per_1m": 1.07, "output_per_1m": 4.26, "per_1m_chars": 0.0},
-    "deepseek-v4.1-flash": {"input_per_1m": 1.07, "output_per_1m": 4.26, "per_1m_chars": 0.0},
-    "deepseek-v4-pro": {"input_per_1m": 4.69, "output_per_1m": 14.06, "per_1m_chars": 0.0},
+    "qwen3-tts-flash": {"input_per_1m": 0.0, "cache_hit_per_1m": 0.0,
+                        "output_per_1m": 0.0, "per_1m_chars": 8.0},
+    # DeepSeek 官方低谷价（元/百万 token）：缓存命中 0.02 / 未命中 1 / 输出 4
+    "deepseek-flash": {"input_per_1m": 1.0, "cache_hit_per_1m": 0.02,
+                       "output_per_1m": 4.0, "per_1m_chars": 0.0},
+    "deepseek-v4.1-flash": {"input_per_1m": 1.0, "cache_hit_per_1m": 0.02,
+                            "output_per_1m": 4.0, "per_1m_chars": 0.0},
+    "deepseek-v4-pro": {"input_per_1m": 4.69, "cache_hit_per_1m": 0.0,
+                        "output_per_1m": 14.06, "per_1m_chars": 0.0},
 }
 
 def capability_label(key: str) -> str:
@@ -83,32 +92,160 @@ def _price_row(conn, model: str):
     return best if best is not None else _default_price(model)
 
 
-def estimate(conn, kind: str, model: str, prompt_tokens: int = 0,
-             completion_tokens: int = 0, chars: int = 0) -> float:
-    """按当前单价估算金额（元）。没填价就是 0。"""
+def _num(row, key: str) -> float:
+    """安全读取单价字段：老库缺列 / 值为空都按 0 处理。"""
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        value = 0
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_cache_tokens(prompt_tokens: int = 0, cache_hit_tokens=0,
+                       cache_miss_tokens=0) -> tuple[int, int]:
+    """把输入 token 拆成（缓存命中，缓存未命中）。
+
+    上游没给任何缓存明细时，全部按未命中计（与旧口径一致，不会因为缺字段
+    反而把输入算成便宜的缓存价）。只给了一边时用 prompt_tokens 补另一边；
+    两边都给但与 prompt_tokens 对不上时以命中数为准补齐未命中，避免重复计费。
+    """
+    prompt = max(0, int(prompt_tokens or 0))
+    hit = max(0, int(cache_hit_tokens or 0))
+    miss = max(0, int(cache_miss_tokens or 0))
+    if hit <= 0 and miss <= 0:
+        return 0, prompt
+    if miss <= 0:
+        hit = min(hit, prompt)
+        return hit, max(0, prompt - hit)
+    if hit <= 0:
+        miss = min(miss, prompt)
+        return max(0, prompt - miss), miss
+    if prompt > 0 and hit + miss != prompt:
+        hit = min(hit, prompt)
+        miss = max(0, prompt - hit)
+    return hit, miss
+
+
+def normalize_usage(usage: dict | None) -> dict:
+    """把上游返回的 usage 归一成计费需要的字段。
+
+    DeepSeek 用 prompt_cache_hit_tokens / prompt_cache_miss_tokens；
+    OpenAI 兼容网关多把命中数放在 prompt_tokens_details.cached_tokens。
+    """
+    data = usage if isinstance(usage, dict) else {}
+    prompt = max(0, int(data.get("prompt_tokens") or 0))
+    completion = max(0, int(data.get("completion_tokens") or 0))
+    hit_raw = data.get("prompt_cache_hit_tokens")
+    miss_raw = data.get("prompt_cache_miss_tokens")
+    if hit_raw is None:
+        details = data.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            hit_raw = details.get("cached_tokens")
+    reported = hit_raw is not None or miss_raw is not None
+    hit, miss = parse_cache_tokens(prompt, hit_raw or 0, miss_raw or 0)
+    return {"prompt_tokens": prompt, "completion_tokens": completion,
+            "cache_hit_tokens": hit, "cache_miss_tokens": miss,
+            "cache_reported": reported}
+
+
+def price_for(conn, model: str) -> dict:
+    """当前生效单价（元 / 百万 token 或百万字符）；没填价的模型全部为 0。"""
     row = _price_row(conn, model)
     if row is None:
-        return 0.0
+        return {"input_per_1m": 0.0, "cache_hit_per_1m": 0.0,
+                "output_per_1m": 0.0, "per_1m_chars": 0.0}
+    return {"input_per_1m": _num(row, "input_per_1m"),
+            "cache_hit_per_1m": _num(row, "cache_hit_per_1m"),
+            "output_per_1m": _num(row, "output_per_1m"),
+            "per_1m_chars": _num(row, "per_1m_chars")}
+
+
+def _effective_hit_price(prices: dict) -> float:
+    """缓存命中单价：填了正数按它，留 0 表示不享受折扣、按未命中价计。"""
+    hit = prices.get("cache_hit_per_1m") or 0.0
+    return hit if hit > 0 else (prices.get("input_per_1m") or 0.0)
+
+
+def estimate(conn, kind: str, model: str, prompt_tokens: int = 0,
+             completion_tokens: int = 0, chars: int = 0,
+             cache_hit_tokens: int = 0, cache_miss_tokens: int = 0) -> float:
+    """按当前单价估算金额（元）。没填价就是 0。"""
+    prices = price_for(conn, model)
     if kind == KIND_TTS:
-        return round(chars / 1_000_000 * (row["per_1m_chars"] or 0), 6)
+        return round(chars / 1_000_000 * prices["per_1m_chars"], 8)
+    hit, miss = parse_cache_tokens(prompt_tokens, cache_hit_tokens, cache_miss_tokens)
     return round(
-        prompt_tokens / 1_000_000 * (row["input_per_1m"] or 0)
-        + completion_tokens / 1_000_000 * (row["output_per_1m"] or 0),
-        6,
+        hit / 1_000_000 * _effective_hit_price(prices)
+        + miss / 1_000_000 * prices["input_per_1m"]
+        + completion_tokens / 1_000_000 * prices["output_per_1m"],
+        8,
     )
+
+
+def build_billing(conn, *, kind: str = KIND_CHAT, capability: str = "",
+                  model: str = "", base_url: str = "",
+                  prompt_tokens: int = 0, completion_tokens: int = 0,
+                  cache_hit_tokens: int = 0, cache_miss_tokens: int = 0,
+                  cache_reported: bool = True, context_window: int = 0,
+                  estimated: bool = False) -> dict:
+    """生成一轮对话的计费快照（可直接 JSON 落库，供聊天页弹层展示）。
+
+    快照里存下当轮单价与各项金额，之后改单价不会改写历史消息的账。
+    estimated=True 表示历史消息缺缓存明细，按当前单价估算（弹层会注明）。
+    """
+    prices = price_for(conn, model)
+    prompt = max(0, int(prompt_tokens or 0))
+    completion = max(0, int(completion_tokens or 0))
+    hit, miss = parse_cache_tokens(prompt, cache_hit_tokens, cache_miss_tokens)
+    hit_price = _effective_hit_price(prices)
+    in_price = prices["input_per_1m"]
+    out_price = prices["output_per_1m"]
+    amounts = {
+        "cache_hit": round(hit / 1_000_000 * hit_price, 8),
+        "cache_miss": round(miss / 1_000_000 * in_price, 8),
+        "output": round(completion / 1_000_000 * out_price, 8),
+    }
+    total = round(amounts["cache_hit"] + amounts["cache_miss"] + amounts["output"], 8)
+    used = prompt + completion
+    window = max(0, int(context_window or 0))
+    return {
+        "kind": kind,
+        "capability": capability or "",
+        "model": model or "",
+        "provider": provider_of(base_url),
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "cache_hit_tokens": hit,
+        "cache_miss_tokens": miss,
+        "cache_reported": bool(cache_reported),
+        "prices": {"cache_hit": hit_price, "cache_miss": in_price, "output": out_price},
+        "amounts": amounts,
+        "total": total,
+        "context_window": window,
+        "context_used": used,
+        "context_used_pct": round(used * 100 / window, 2) if window > 0 else None,
+        "estimated": bool(estimated),
+    }
 
 
 def record(conn, kind: str = KIND_CHAT, capability: str = "", model: str = "",
            provider: str = "", prompt_tokens: int = 0, completion_tokens: int = 0,
-           chars: int = 0, ok: bool = True, note: str = "") -> None:
+           chars: int = 0, ok: bool = True, note: str = "",
+           cache_hit_tokens: int = 0, cache_miss_tokens: int = 0) -> None:
     """写一条流水（调用方持有连接时用）。"""
-    cost = estimate(conn, kind, model, prompt_tokens, completion_tokens, chars)
+    hit, miss = parse_cache_tokens(prompt_tokens, cache_hit_tokens, cache_miss_tokens)
+    cost = estimate(conn, kind, model, prompt_tokens, completion_tokens, chars,
+                    cache_hit_tokens=hit, cache_miss_tokens=miss)
     conn.execute(
         "INSERT INTO ai_usage (kind, capability, model, provider, prompt_tokens, "
-        "completion_tokens, chars, cost, ok, note, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "completion_tokens, cache_hit_tokens, cache_miss_tokens, chars, cost, ok, "
+        "note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (kind, capability or "", model or "", provider or "",
-         int(prompt_tokens or 0), int(completion_tokens or 0), int(chars or 0),
+         int(prompt_tokens or 0), int(completion_tokens or 0),
+         hit, miss, int(chars or 0),
          cost, 1 if ok else 0, (note or "")[:200], now()),
     )
 
@@ -125,11 +262,14 @@ def record_safe(conn_factory=db, **kwargs) -> None:
 def record_call(kind: str = KIND_CHAT, capability: str = "", model: str = "",
                 base_url: str = "", prompt_tokens: int = 0,
                 completion_tokens: int = 0, chars: int = 0,
+                cache_hit_tokens: int = 0, cache_miss_tokens: int = 0,
                 ok: bool = True, note: str = "") -> None:
     """给调用点用的便捷入口：传 base_url 自动取提供商域名。"""
     record_safe(kind=kind, capability=capability, model=model,
                 provider=provider_of(base_url), prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens, chars=chars,
+                cache_hit_tokens=cache_hit_tokens,
+                cache_miss_tokens=cache_miss_tokens,
                 ok=ok, note=note)
 
 
@@ -191,7 +331,8 @@ def by_model(conn, since: str = "") -> list[dict]:
 def recent(conn, limit: int = 60) -> list[dict]:
     rows = conn.execute(
         "SELECT id, kind, capability, model, provider, prompt_tokens, completion_tokens, "
-        "chars, cost, ok, note, created_at FROM ai_usage ORDER BY id DESC LIMIT ?",
+        "cache_hit_tokens, cache_miss_tokens, chars, cost, ok, note, created_at "
+        "FROM ai_usage ORDER BY id DESC LIMIT ?",
         (limit,),
     ).fetchall()
     return [dict(r) for r in rows]
@@ -222,16 +363,18 @@ def price_map(conn) -> dict:
     for name in known_models(conn):
         row = _price_row(conn, name)
         if row is None:
-            data = {"model": name, "input_per_1m": 0.0, "output_per_1m": 0.0,
-                    "per_1m_chars": 0.0}
+            data = {"model": name, "input_per_1m": 0.0, "cache_hit_per_1m": 0.0,
+                    "output_per_1m": 0.0, "per_1m_chars": 0.0}
         else:
             data = dict(row)
+        data.setdefault("cache_hit_per_1m", 0.0)
         data["custom"] = name in stored
         out[name] = data
     return out
 
 
-def save_price(conn, model: str, input_per_1m=0, output_per_1m=0, per_1m_chars=0) -> None:
+def save_price(conn, model: str, input_per_1m=0, output_per_1m=0, per_1m_chars=0,
+               cache_hit_per_1m=0) -> None:
     def _num(value):
         try:
             return max(0.0, float(value or 0))
@@ -239,11 +382,15 @@ def save_price(conn, model: str, input_per_1m=0, output_per_1m=0, per_1m_chars=0
             return 0.0
 
     conn.execute(
-        "INSERT INTO ai_prices (model, input_per_1m, output_per_1m, per_1m_chars, updated_at) "
-        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(model) DO UPDATE SET "
-        "input_per_1m = excluded.input_per_1m, output_per_1m = excluded.output_per_1m, "
+        "INSERT INTO ai_prices (model, input_per_1m, cache_hit_per_1m, "
+        "output_per_1m, per_1m_chars, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(model) DO UPDATE SET "
+        "input_per_1m = excluded.input_per_1m, "
+        "cache_hit_per_1m = excluded.cache_hit_per_1m, "
+        "output_per_1m = excluded.output_per_1m, "
         "per_1m_chars = excluded.per_1m_chars, updated_at = excluded.updated_at",
-        (model, _num(input_per_1m), _num(output_per_1m), _num(per_1m_chars), now()),
+        (model, _num(input_per_1m), _num(cache_hit_per_1m),
+         _num(output_per_1m), _num(per_1m_chars), now()),
     )
 
 

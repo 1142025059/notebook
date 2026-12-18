@@ -418,12 +418,18 @@ def _request_with_extras(base: str, key: str, path: str, body: dict,
 
 def _log_usage(capability: str, base: str, model: str, usage,
                ok: bool = True, note: str = "") -> None:
-    """把一次调用的用量记进流水；失败只 warning，不影响调用结果。"""
-    data = usage if isinstance(usage, dict) else {}
+    """把一次调用的用量记进流水；失败只 warning，不影响调用结果。
+
+    输入 token 会拆成缓存命中 / 未命中两档（DeepSeek 直接返回两档，OpenAI 兼容
+    网关多给 prompt_tokens_details.cached_tokens），没给明细时全部算未命中。
+    """
+    norm = usage_log.normalize_usage(usage)
     usage_log.record_call(
         kind=usage_log.KIND_CHAT, capability=capability, model=model, base_url=base,
-        prompt_tokens=int(data.get("prompt_tokens") or 0),
-        completion_tokens=int(data.get("completion_tokens") or 0),
+        prompt_tokens=norm["prompt_tokens"],
+        completion_tokens=norm["completion_tokens"],
+        cache_hit_tokens=norm["cache_hit_tokens"],
+        cache_miss_tokens=norm["cache_miss_tokens"],
         ok=ok, note=note,
     )
 

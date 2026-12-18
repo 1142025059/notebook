@@ -47,6 +47,7 @@
       </details>
       {% endif %}
       <div class="chat-msg assistant md-bubble">{{ m.content|md }}</div>
+      {% if m.billing_json %}<div class="chat-bill-row"><span class="bill-slot" data-billing="{{ m.billing_json }}"></span></div>{% endif %}
       {% else %}
       <div class="chat-msg user">{{ m.content }}</div>
       {% endif %}
