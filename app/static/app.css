@@ -1527,24 +1527,6 @@ details.aicap { padding: 0; }
 }
 .recall-title { color: var(--text); font-weight: 500; }
 .recall-meta { margin-top: 2px; color: var(--muted); font-size: 12px; word-break: break-word; }
-
-/* 上下文分段分隔线：新开上下文后旧对话保留展示，但不再带入模型 */
-.chat-epoch-sep {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 4px 0;
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.chat-epoch-sep::before,
-.chat-epoch-sep::after {
-  content: "";
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
 .chat-input-row textarea {
   flex: 1;
   min-width: 0;

@@ -1480,11 +1480,8 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         session = get_summary_ask_session(conn, summary_id)
         messages = get_qa_chat(conn, session["id"]) if session else []
-        # 当前上下文分段：模型上下文与模式锁定只看这一段；旧分段的消息仍展示
-        qa_epoch = ((session["epoch"] if session else 1) or 1)
-        current_messages = [m for m in messages if (m["epoch"] or 1) == qa_epoch]
-        # 首轮选定召回策略/是否回答后锁定；「新开上下文」推进分段后解锁
-        if session and current_messages:
+        # 首轮选定召回策略/是否回答后锁定；「清空记录」清空消息后解锁
+        if session and messages:
             qa_locked = True
             stored_mode = session["retrieval_mode"] or "full"
             qa_mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
@@ -1515,7 +1512,7 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 back_url=back_url, back_query=back_query,
                 retrieval_modes=summary_rag.RETRIEVAL_MODES,
                 qa_mode=qa_mode, qa_mode_label=summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
-                qa_answer=qa_answer, qa_locked=qa_locked, qa_epoch=qa_epoch)
+                qa_answer=qa_answer, qa_locked=qa_locked)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -3973,16 +3970,10 @@ def get_qa_session(conn, session_id: int):
     return conn.execute("SELECT * FROM qa_sessions WHERE id = ?", (session_id,)).fetchone()
 
 
-def get_qa_chat(conn, session_id: int, epoch=None) -> list:
-    """会话消息；传 epoch 时只取该上下文分段（知识总结问答的模型上下文用）。"""
-    if epoch is None:
-        return conn.execute(
-            "SELECT * FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
-            (session_id,),
-        ).fetchall()
+def get_qa_chat(conn, session_id: int) -> list:
     return conn.execute(
-        "SELECT * FROM qa_chat_messages WHERE session_id = ? AND epoch = ? ORDER BY id",
-        (session_id, epoch),
+        "SELECT * FROM qa_chat_messages WHERE session_id = ? ORDER BY id",
+        (session_id,),
     ).fetchall()
 
 
@@ -4185,8 +4176,7 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     独立能力 summary_ask（配置与提示词均独立），问答只用于读懂文章，不沉淀
     题库草稿（提示词要求 question 恒为空）。支持 4 种召回策略：全文召回（默认）
     / 向量召回 / BM25 关键词 / 混合召回；召回以题目为单位，目前只取 TOP1。
-    首轮选定的策略与「是否回答」在当前上下文分段内锁定，「新开上下文」推进
-    分段后才可重选（历史消息保留展示但不带入模型；「清空记录」才真正删除）。
+    首轮选定的策略与「是否回答」整场会话锁定，「清空记录」清空消息后才可重选。
     关闭回答时只返回召回题目、不调用模型（深度思考也随之失效）。
     失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
@@ -4199,12 +4189,10 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
             return {"ok": False, "error": "消息内容为空"}
         session_id = _get_or_create_summary_ask_session(conn, summary)
         session_row = conn.execute(
-            "SELECT retrieval_mode, answer_enabled, epoch FROM qa_sessions WHERE id = ?",
+            "SELECT retrieval_mode, answer_enabled FROM qa_sessions WHERE id = ?",
             (session_id,),
         ).fetchone()
-        epoch = (session_row["epoch"] if session_row else 1) or 1
-        # 模型上下文只取当前分段：新开上下文后旧对话仍保留展示，但不再带给模型
-        history_rows = get_qa_chat(conn, session_id, epoch)
+        history_rows = get_qa_chat(conn, session_id)
         history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
         locked = bool(history_rows)
         if locked:
@@ -4226,17 +4214,16 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
                 (mode, 1 if answer else 0, session_id),
             )
         cur = conn.execute(
-            "INSERT INTO qa_chat_messages (session_id, role, content, epoch, created_at) "
-            "VALUES (?, 'user', ?, ?, ?)",
-            (session_id, content, epoch, now()),
+            "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+            "VALUES (?, 'user', ?, ?)",
+            (session_id, content, now()),
         )
         user_msg_id = cur.lastrowid
 
     def reset_mode_if_empty(conn):
-        """首轮失败回滚后当前分段为空：把刚选定的策略也复位，允许重新选择。"""
+        """首轮失败回滚后消息为空：把刚选定的策略也复位，允许重新选择。"""
         if conn.execute(
-            "SELECT 1 FROM qa_chat_messages WHERE session_id = ? AND epoch = ? LIMIT 1",
-            (session_id, epoch),
+            "SELECT 1 FROM qa_chat_messages WHERE session_id = ? LIMIT 1", (session_id,)
         ).fetchone() is None:
             conn.execute(
                 "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 WHERE id = ?",
@@ -4256,14 +4243,14 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, billing, recall, epoch, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, recall, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
                  usage.get("completion_tokens", 0) or 0,
                  _billing_json(reply),
                  json.dumps(recall, ensure_ascii=False) if recall else "",
-                 epoch, now()),
+                 now()),
             )
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
@@ -4318,43 +4305,12 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     )
 
 
-@app.post("/summaries/{summary_id}/ask/reset")
-def summary_ask_reset(summary_id: int):
-    """新开上下文：保留聊天记录，只把会话推进到下一个上下文分段。
-
-    模型上下文与召回策略锁定都只看当前分段；旧消息仍在页面上展示（带分隔线），
-    但不再带给模型，召回策略与回答开关可以重新选择。
-    """
-    with db() as conn:
-        if get_summary(conn, summary_id) is None:
-            return redirect("/summaries")
-        session = get_summary_ask_session(conn, summary_id)
-        if session:
-            epoch = (session["epoch"] or 1)
-            has_current = conn.execute(
-                "SELECT 1 FROM qa_chat_messages WHERE session_id = ? AND epoch = ? LIMIT 1",
-                (session["id"], epoch),
-            ).fetchone() is not None
-            if has_current:
-                conn.execute(
-                    "UPDATE qa_sessions SET epoch = ?, retrieval_mode = '', "
-                    "answer_enabled = 1, updated_at = ? WHERE id = ?",
-                    (epoch + 1, now(), session["id"]),
-                )
-            else:
-                # 当前分段本来就是空的：只复位模式，不重复推进分段
-                conn.execute(
-                    "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 "
-                    "WHERE id = ?",
-                    (session["id"],),
-                )
-    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
-    return redirect(f"/summaries/{summary_id}#summary-qa")
-
-
 @app.post("/summaries/{summary_id}/ask/clear")
 def summary_ask_clear(summary_id: int):
-    """清空记录：删除这篇总结下的全部问答消息（不可恢复），回到未开始状态。"""
+    """清空记录：删除这篇总结下的全部问答消息，并复位召回策略与回答开关。
+
+    清空后回到「就这篇内容提问」的初始状态，可重新选择召回策略；不可恢复。
+    """
     with db() as conn:
         if get_summary(conn, summary_id) is None:
             return redirect("/summaries")
@@ -4364,10 +4320,11 @@ def summary_ask_clear(summary_id: int):
                 "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
             )
             conn.execute(
-                "UPDATE qa_sessions SET epoch = 1, retrieval_mode = '', "
-                "answer_enabled = 1 WHERE id = ?",
+                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1 "
+                "WHERE id = ?",
                 (session["id"],),
             )
+    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
     return redirect(f"/summaries/{summary_id}#summary-qa")
 
 
