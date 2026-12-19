@@ -98,12 +98,9 @@
         <p class="muted qa-sub">以这篇总结为上下文：检索模式只列可点开的题目入口，问答模式由 AI 作答；在正文中选中文字后右键，可直接引用提问。</p>
       </div>
       <div class="qa-modal-actions">
-        {# 清空记录：删除这篇总结下的全部问答消息并解锁召回策略 #}
-        <form method="post" action="/summaries/{{ summary.id }}/ask/clear"
-              id="qa-clear" {% if not messages %}hidden{% endif %}
-              onsubmit="return confirm('清空这篇总结下的全部问答记录？清空后可重新选择模式、检索策略与数量，此操作不可恢复。')">
-          <button class="btn small" type="submit">清空记录</button>
-        </form>
+        {# 清空记录：无感删除这篇总结下的全部问答消息并复位状态（不刷新页面） #}
+        <button class="btn small" type="button" id="qa-clear" {% if not messages %}hidden{% endif %}
+                title="清空这篇总结下的全部问答记录">清空记录</button>
         <button type="button" class="qa-modal-close" id="qa-close"
                 aria-label="关闭 AI 问答" title="关闭（Esc）">×</button>
       </div>
@@ -294,6 +291,7 @@
   var fab = document.getElementById('qa-fab');
   var jump = document.getElementById('qa-jump');
   var closeBtn = document.getElementById('qa-close');
+  var clearBtn = document.getElementById('qa-clear');
   var panel = modal.querySelector('.qa-modal-panel');
   var input = document.getElementById('qa-input');
   var log = document.getElementById('qa-log');
@@ -635,7 +633,7 @@
     openModal(text);
   });
 
-  // 从「清空记录」回来（/summaries/{id}#summary-qa）：直接重新打开弹窗
+  // 从带 #summary-qa 锚点的链接进入时直接打开问答弹窗（普通表单提交的兼容路径）
   if (location.hash === '#summary-qa') {
     openModal();
     if (history.replaceState) {
@@ -644,13 +642,16 @@
   }
 
   // 示例问题：点一下填进输入框（不直接发送，用户还能改），随后自动增高
-  document.querySelectorAll('.qa-chip').forEach(function (chip) {
-    chip.addEventListener('click', function () {
-      input.value = chip.textContent.trim();
-      input.dispatchEvent(new Event('input'));
-      input.focus();
+  function bindChips(root) {
+    Array.prototype.forEach.call((root || document).querySelectorAll('.qa-chip'), function (chip) {
+      chip.addEventListener('click', function () {
+        input.value = chip.textContent.trim();
+        input.dispatchEvent(new Event('input'));
+        input.focus();
+      });
     });
-  });
+  }
+  bindChips(document);
 
   // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
   // 本轮结束（正常完成 / 停止 / 断连兜底）后都放出「清空记录」：
@@ -660,8 +661,39 @@
     if (clear) clear.hidden = false;
   }
 
+  var chatPanel = null;
+
+  // 无感清空成功后的界面复位：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP1」
+  function resetChatView() {
+    var emptyEl = document.createElement('div');
+    emptyEl.className = 'qa-empty';
+    emptyEl.id = 'qa-empty';
+    emptyEl.innerHTML = '<p class="muted">还没有对话。可以直接提问，也可以从这些开始：</p>'
+      + '<div class="qa-chips">'
+      + '<button type="button" class="qa-chip">用三句话概括这篇的核心结论</button>'
+      + '<button type="button" class="qa-chip">文中的关键设计权衡是什么？</button>'
+      + '<button type="button" class="qa-chip">有哪些容易踩坑的地方？</button>'
+      + '</div>';
+    bindChips(emptyEl);
+    if (chatPanel) chatPanel.reset(emptyEl);
+    else { log.innerHTML = ''; log.appendChild(emptyEl); }
+    // 关闭可能还开着的题目详情弹窗
+    var recallModal = document.getElementById('recall-modal');
+    var recallClose = document.getElementById('recall-modal-close');
+    if (recallModal && !recallModal.hidden && recallClose) recallClose.click();
+    chatMode = 'retrieval';
+    ragMode = 'hybrid';
+    topK = 1;
+    ragLocked = false;
+    closeModeMenu();
+    syncRagUi();
+    if (clearBtn) clearBtn.hidden = true;
+    if (window.nbCtxUpdate) window.nbCtxUpdate(null);   // 上下文用量回到「—」
+    input.focus();
+  }
+
   document.addEventListener('DOMContentLoaded', function () {
-    nbChatPanel({
+    chatPanel = nbChatPanel({
       log: log,
       form: document.getElementById('qa-form'),
       input: input,
@@ -686,6 +718,10 @@
         if (sentContext) setContext(sentContext);
         sentContext = '';
       },
+      onBusy: function (busy) {
+        // 生成中禁用清空，避免服务端落库与删除竞态
+        if (clearBtn) clearBtn.disabled = busy;
+      },
       onDone: function () {
         sentContext = '';
         showSessionActions();
@@ -696,6 +732,32 @@
         lockRag();
       }
     });
+
+    if (clearBtn) {
+      clearBtn.addEventListener('click', function () {
+        if (clearBtn.disabled) return;
+        if (!window.confirm('清空这篇总结下的全部问答记录？清空后可重新选择模式、检索策略与数量，此操作不可恢复。')) return;
+        var label = clearBtn.textContent;
+        clearBtn.disabled = true;
+        clearBtn.textContent = '清空中…';
+        fetch('/summaries/{{ summary.id }}/ask/clear', {
+          method: 'POST',
+          headers: { 'Accept': 'application/json' }
+        }).then(function (res) {
+          return res.json().catch(function () { return { ok: false }; }).then(function (data) {
+            if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || '清空失败');
+            return data;
+          });
+        }).then(function () {
+          resetChatView();
+        }).catch(function () {
+          window.alert('清空失败，请稍后重试');
+        }).then(function () {
+          clearBtn.disabled = false;
+          clearBtn.textContent = label;
+        });
+      });
+    }
   });
 })();
 

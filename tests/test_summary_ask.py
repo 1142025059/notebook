@@ -742,6 +742,43 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertNotIn("disabled", mode_attr)
         self.assertNotIn('class="chat-recall"', page)
 
+    def test_clear_ajax_returns_json_without_redirect(self):
+        """无感清空：Accept: application/json 时返回 JSON 不跳转，数据照样清空并解锁模式。"""
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-ajax",
+                "mode": "keyword", "answer": False, "top_k": 3,
+            })
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/clear",
+            headers={"Accept": "application/json"}, follow_redirects=False)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"ok": True})
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "")
+        self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["top_k"], 1)
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (session["id"],),
+            ).fetchone()["c"]
+        self.assertEqual(count, 0)
+        # 页面结构：清空记录是普通按钮（无表单跳转），走 fetch 并在前端复位
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertNotIn(f'action="/summaries/{self.summary_id}/ask/clear"', page)
+        clear_tag = page.split('id="qa-clear"', 1)[0].rsplit("<", 1)[-1]
+        self.assertIn("button", clear_tag)
+        self.assertIn("Accept", page)
+        self.assertIn("resetChatView", page)
+        self.assertIn("chatPanel = nbChatPanel(", page)
+        # 不存在的总结：JSON 模式返回 404，不重定向
+        res404 = self.client.post(
+            "/summaries/999999/ask/clear",
+            headers={"Accept": "application/json"}, follow_redirects=False)
+        self.assertEqual(res404.status_code, 404)
+        self.assertFalse(res404.json()["ok"])
+
     def test_stop_during_retrieval_still_stores_recall(self):
         """检索期间点了停止：结果出来照样落库，刷新后不会只剩一条没有回答的提问。"""
         from app.ai import chat_turn

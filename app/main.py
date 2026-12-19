@@ -4749,13 +4749,18 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
 
 @app.post("/summaries/{summary_id}/ask/clear")
-def summary_ask_clear(summary_id: int):
+def summary_ask_clear(summary_id: int, request: Request):
     """清空记录：删除这篇总结下的全部问答消息，并复位模式 / 召回策略 / 数量。
 
     清空后回到「就这篇内容提问」的初始状态，可重新选择；不可恢复。
+    前端用 fetch（Accept: application/json）无感调用时返回 JSON 不跳转；
+    普通表单提交仍按原方式重定向回详情页并打开问答弹窗。
     """
+    wants_json = "application/json" in (request.headers.get("accept") or "")
     with db() as conn:
         if get_summary(conn, summary_id) is None:
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "这篇知识总结不存在"}, status_code=404)
             return redirect("/summaries")
         session = get_summary_ask_session(conn, summary_id)
         if session:
@@ -4767,6 +4772,8 @@ def summary_ask_clear(summary_id: int):
                 "WHERE id = ?",
                 (session["id"],),
             )
+    if wants_json:
+        return {"ok": True}
     # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
     return redirect(f"/summaries/{summary_id}#summary-qa")
 

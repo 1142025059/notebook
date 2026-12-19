@@ -1127,6 +1127,12 @@ window.nbChatPanel = function (opts) {
   composer = nbChatInput(form, input, sendBtn, stopTurn);
   if (opts.ctxUsage) nbCtxInit(opts.ctxUsage);
 
+  // 发送 / 停止时同步 busy 状态（外部可据此禁用「清空记录」等按钮，避免流式写入与清空竞态）
+  function setBusy(next) {
+    if (composer) composer.setBusy(next);
+    if (opts.onBusy) opts.onBusy(!!next);
+  }
+
   function bubble(role, html) {
     var div = document.createElement('div');
     div.className = 'chat-msg ' + role + (role === 'assistant' ? ' md-bubble' : '');
@@ -1274,7 +1280,7 @@ window.nbChatPanel = function (opts) {
     var content = opts.compose ? opts.compose(raw) : raw;
     if (!content) return;
     if (empty) { empty.remove(); empty = null; }   // 空状态提示让位给第一轮对话
-    if (composer) composer.setBusy(true);
+    setBusy(true);
     input.value = '';
     if (composer) composer.autosize();
     var finished = false;
@@ -1492,11 +1498,21 @@ window.nbChatPanel = function (opts) {
     }).finally(function () {
       abortCtrl = null;
       turnId = '';
-      if (composer) composer.setBusy(false);
+      setBusy(false);
       input.focus();
       log.scrollTop = log.scrollHeight;
     });
   });
+
+  // 无感清空对话后的面板复位：清空日志并接管新的空状态提示块（下次发送时由这里移除）
+  return {
+    reset: function (nextEmpty) {
+      log.innerHTML = '';
+      empty = nextEmpty || null;
+      if (empty) log.appendChild(empty);
+      log.scrollTop = 0;
+    }
+  };
 };
 
 // ---------- 本地目录选择弹窗 ----------
