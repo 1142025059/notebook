@@ -1165,6 +1165,7 @@ window.nbChatPanel = function (opts) {
   // recall.items 是 TOP-K 列表；旧消息只有单条引用字段，按一条无正文的入口兼容。
   function recallMeta(recall) {
     var parts = [];
+    if (recall.summary_title) parts.push('《' + recall.summary_title + '》');
     if (recall.mode_label) parts.push(recall.mode_label);
     if (recall.section) parts.push(recall.section);
     if (recall.bm25 !== null && recall.bm25 !== undefined) {
@@ -1256,6 +1257,16 @@ window.nbChatPanel = function (opts) {
       q.className = 'recall-q';
       q.textContent = item.title;
       tpl.content.appendChild(q);
+      if (item.summary_id) {
+        var src = document.createElement('div');
+        src.className = 'recall-source muted';
+        src.appendChild(document.createTextNode('来源：'));
+        var srcLink = document.createElement('a');
+        srcLink.href = '/summaries/' + item.summary_id;
+        srcLink.textContent = item.summary_title || '查看原文';
+        src.appendChild(srcLink);
+        tpl.content.appendChild(src);
+      }
       if (item.content && String(item.content).trim()) {
         var ans = document.createElement('div');
         ans.className = 'recall-answer md';

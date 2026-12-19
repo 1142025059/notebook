@@ -69,3 +69,90 @@ def build_rag_messages(history: list[dict], title: str, units,
     return build_chat_messages(prompt, history, context_text,
                                budget_tokens=budget_tokens,
                                context_label=RAG_CONTEXT_LABEL)
+
+
+# ---------- 分类 / 全局范围：提示词与上下文按范围整体拼装 ----------
+
+SCOPE_CONTEXT_LABEL = "知识总结范围全文"
+SCOPE_RAG_CONTEXT_LABEL = "知识总结范围全文（检索模式：仅召回以下题目，不是全文）"
+SCOPE_RAG_NOTE_HEAD = (
+    "## 检索模式说明（重要）\n\n"
+    "本次不是全文模式：系统只提供了从当前知识总结范围中检索到的相关题目，"
+    "不是范围内的全部内容。每道题目标明了来源总结；回答只依据下面提供的题目内容，"
+    "并在依据某篇总结时注明《总结标题》。题目里没有直接讲到时，按上面的规则先说明"
+    "「在当前范围内没有直接讲到」，再补充通用知识，不要假设你看到了其他总结或章节。"
+)
+
+
+def _scope_note(scope_label: str, count: int) -> str:
+    return (
+        "## 范围说明（重要）\n\n"
+        f"你正在回答「{scope_label}」范围内共 {count} 篇知识总结的问题。"
+        "下面提供了该范围内的总结全文；跨多篇回答时请注明依据来自哪篇总结（用《总结标题》）。"
+        "如果材料里没有提到，请明确说明该范围内没有相关内容，再补充通用知识。"
+        "若上下文超出预算被截断，请提醒用户改用检索策略（向量 / BM25 / 混合召回）。"
+    )
+
+
+def _scope_rag_note(scope_label: str, count: int) -> str:
+    return (
+        f"{SCOPE_RAG_NOTE_HEAD}\n\n"
+        f"检索范围：{scope_label}；本次共召回 {count} 道最相关的题目（TOP{count}）。"
+    )
+
+
+def _summary_source(row) -> str:
+    if isinstance(row, dict):
+        return row.get("category_name") or ""
+    try:
+        return row["category_name"] or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def build_scope_messages(history: list[dict], scope_label: str, summaries,
+                         budget_tokens: int = 0) -> list[dict]:
+    """分类 / 全局的全文模式上下文：范围内全部总结标题 + 正文。"""
+    sections = []
+    for row in summaries or []:
+        if isinstance(row, dict):
+            title = row.get("title") or ""
+            content = row.get("content") or ""
+        else:
+            title = row["title"] or ""
+            content = row["content"] or ""
+        head = f"## 《{title}》" if title else "## （未命名总结）"
+        category = _summary_source(row)
+        if category:
+            head += f"（分类：{category}）"
+        sections.append(head + "\n\n" + content)
+    context_text = "\n\n---\n\n".join(sections)
+    prompt = load_prompt() + "\n\n" + _scope_note(scope_label, len(sections))
+    return build_chat_messages(prompt, history, context_text,
+                               budget_tokens=budget_tokens,
+                               context_label=SCOPE_CONTEXT_LABEL)
+
+
+def build_scope_rag_messages(history: list[dict], scope_label: str, units,
+                             budget_tokens: int = 0) -> list[dict]:
+    """分类 / 全局的 RAG 模式上下文：每道题标明来源总结，避免跨篇混淆。"""
+    if isinstance(units, dict):
+        units = [units]
+    units = [u for u in (units or []) if isinstance(u, dict)]
+    blocks = []
+    for i, unit in enumerate(units, 1):
+        heading = unit.get("title") or ""
+        section = unit.get("section") or ""
+        source = unit.get("summary_title") or ""
+        content = unit.get("content") or ""
+        label = f"{section} > {heading}" if section else heading
+        if source:
+            label = f"《{source}》{label}"
+        block = f"### 题目 {i}：{label}\n\n{content}" if content else f"### 题目 {i}：{label}"
+        blocks.append(block)
+    body = "\n\n".join(blocks)
+    context_text = f"检索范围：{scope_label}\n\n{body}" if scope_label else body
+    prompt = load_prompt() + "\n\n" + _scope_rag_note(scope_label, len(units))
+    return build_chat_messages(prompt, history, context_text,
+                               budget_tokens=budget_tokens,
+                               context_label=SCOPE_RAG_CONTEXT_LABEL)

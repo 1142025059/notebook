@@ -11,6 +11,8 @@
     <p class="muted">{{ total }} 篇 · {{ categories|length }} 个分类 · Agent 或人工沉淀的技术与实践文章；分类与题库共用。</p>
   </div>
   <div class="head-actions">
+    <button class="btn ai" type="button" id="qa-jump"
+            {% if not qa_has_content %}disabled title="还没有知识总结"{% else %}title="打开「AI 问答」弹窗，就全部知识总结提问"{% endif %}>问 AI</button>
     {% include "_approval_inbox.html" %}
     <a class="btn primary" href="/summaries/new">新建总结</a>
   </div>
@@ -44,6 +46,8 @@
   </div>
 </div>
 <p class="set-hint muted">拖动卡片可以调整分类顺序，题库、知识库、知识总结三处共用这一套顺序；分类的重命名和删除在题库首页统一管理，这里只负责知识总结的阅读与维护。</p>
+
+{% include "_summary_qa.html" %}
 
 <script>
 // 拖拽换位：与题库 / 知识库共用一套分类顺序（实现见 app.js）

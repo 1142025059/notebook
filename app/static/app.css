@@ -1763,6 +1763,9 @@ details.aicap { padding: 0; }
   line-height: 1.75;
 }
 .recall-modal-body .recall-q { margin-bottom: 8px; color: var(--text); font-weight: 600; font-size: 15px; }
+.recall-modal-body .recall-source { margin: -2px 0 10px; color: var(--muted); font-size: 12px; }
+.recall-modal-body .recall-source a { color: var(--accent); text-decoration: none; }
+.recall-modal-body .recall-source a:hover { text-decoration: underline; }
 .recall-answer > :first-child { margin-top: 0; }
 .recall-answer > :last-child { margin-bottom: 0; }
 .recall-answer pre { overflow-x: auto; padding: 8px 10px; border-radius: 6px; background: #f1f3f6; font-size: 12.5px; }

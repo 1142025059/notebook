@@ -276,10 +276,23 @@ class BM25Index:
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, tuple[list[dict], BM25Index]] = {}
 _CACHE_ORDER: list[str] = []
+# 分类 / 全局范围的切块索引缓存：值与单篇不同，多存一份「每篇的题目」用于聚合向量。
+_SCOPE_CACHE: dict[str, tuple[list[dict], BM25Index, list[dict]]] = {}
+_SCOPE_CACHE_ORDER: list[str] = []
 
 
 def _content_hash(content: str) -> str:
     return hashlib.sha1((content or "").encode("utf-8")).hexdigest()
+
+
+def _unit_fields(unit: dict, include_summary_title: bool = False) -> list:
+    fields = [(tokenize(unit["title"]), 2.0), (tokenize(unit["content"]), 1.0)]
+    if unit.get("section"):
+        fields.append((tokenize(unit["section"]), 0.5))
+    if include_summary_title and unit.get("summary_title"):
+        # 分类 / 全局检索时把来源总结标题也作为一路弱加权字段，方便按篇名定位。
+        fields.append((tokenize(unit["summary_title"]), 1.0))
+    return fields
 
 
 def analyze(content: str) -> tuple[list[dict], BM25Index]:
@@ -290,12 +303,7 @@ def analyze(content: str) -> tuple[list[dict], BM25Index]:
         if cached is not None:
             return cached
     units = parse_units(content)
-    docs = []
-    for unit in units:
-        fields = [(tokenize(unit["title"]), 2.0), (tokenize(unit["content"]), 1.0)]
-        if unit.get("section"):
-            fields.append((tokenize(unit["section"]), 0.5))
-        docs.append(fields)
+    docs = [_unit_fields(unit) for unit in units]
     index = BM25Index(docs)
     with _CACHE_LOCK:
         _CACHE[key] = (units, index)
@@ -304,6 +312,47 @@ def analyze(content: str) -> tuple[list[dict], BM25Index]:
             old = _CACHE_ORDER.pop(0)
             _CACHE.pop(old, None)
     return units, index
+
+
+def _scope_key(corpus: list[dict]) -> str:
+    parts = [f"{item.get('id')}:{_content_hash(item.get('content') or '')}" for item in corpus]
+    return hashlib.sha1(("scope:" + "|".join(parts)).encode("utf-8")).hexdigest()
+
+
+def analyze_scope(corpus: list[dict], include_source: bool = True):
+    """把范围内多篇总结切成统一的题目列表并建一份跨篇 BM25 索引。
+
+    返回 (units, index, per_summary)：
+    - units：跨篇题目的连续列表，每项带 summary_id / summary_title（含来源时）；
+    - index：按全部题目建的 BM25；
+    - per_summary：[{summary, units}]，供按篇读取 / 聚合向量缓存。
+    结果按范围内各篇 id + 正文 hash 缓存在进程内。
+    """
+    key = _scope_key(corpus)
+    with _CACHE_LOCK:
+        cached = _SCOPE_CACHE.get(key)
+        if cached is not None:
+            return cached
+    units: list[dict] = []
+    per_summary: list[dict] = []
+    for summary in corpus:
+        sub_units = parse_units(summary.get("content") or "")
+        for unit in sub_units:
+            item = dict(unit)
+            if include_source:
+                item["summary_id"] = summary.get("id")
+                item["summary_title"] = summary.get("title") or ""
+            units.append(item)
+        per_summary.append({"summary": summary, "units": sub_units})
+    docs = [_unit_fields(unit, include_summary_title=include_source) for unit in units]
+    index = BM25Index(docs)
+    with _CACHE_LOCK:
+        _SCOPE_CACHE[key] = (units, index, per_summary)
+        _SCOPE_CACHE_ORDER.append(key)
+        while len(_SCOPE_CACHE_ORDER) > MAX_CACHE:
+            old = _SCOPE_CACHE_ORDER.pop(0)
+            _SCOPE_CACHE.pop(old, None)
+    return units, index, per_summary
 
 
 # ---------- bge-m3 本地向量召回 ----------
@@ -415,34 +464,89 @@ def _vectors_for(summary_id: int, content: str, units: list[dict]) -> np.ndarray
     return matrix
 
 
+def _vectors_for_scope(per_summary: list[dict]) -> np.ndarray:
+    """跨篇题目向量矩阵：每篇仍走自己的 summary_rag_index 缓存。
+
+    缺失 / 过期的篇目先合并成一批送本地编码，再分别切回各篇的矩阵落库，
+    这样分类 / 全局检索第一次只加载一次模型、之后逐篇命中缓存。
+    """
+    if not per_summary:
+        return np.zeros((0, 0), dtype=np.float32)
+    ids = [item["summary"].get("id") for item in per_summary]
+    rows: dict[int, object] = {}
+    if ids:
+        with db() as conn:
+            placeholders = ",".join("?" for _ in ids)
+            for row in conn.execute(
+                "SELECT summary_id, content_hash, model, dim, count, vecs "
+                f"FROM summary_rag_index WHERE summary_id IN ({placeholders})",
+                ids,
+            ).fetchall():
+                rows[row["summary_id"]] = row
+
+    matrices: list = [None] * len(per_summary)
+    missing: list[tuple] = []
+    missing_texts: list[str] = []
+    for idx, item in enumerate(per_summary):
+        summary = item["summary"]
+        sub_units = item["units"]
+        summary_id = summary.get("id")
+        content = summary.get("content") or ""
+        digest = _content_hash(content)
+        row = rows.get(summary_id)
+        if (row is not None and row["content_hash"] == digest
+                and row["model"] == MODEL_KEY and row["count"] == len(sub_units)):
+            matrix = np.frombuffer(row["vecs"], dtype=np.float32)
+            if matrix.size == row["count"] * row["dim"] and row["dim"] > 0:
+                matrices[idx] = matrix.reshape(row["count"], row["dim"]).copy()
+                continue
+        start = len(missing_texts)
+        texts = [_unit_embed_text(unit) for unit in sub_units]
+        missing_texts.extend(texts)
+        missing.append((idx, summary_id, digest, start, len(texts)))
+
+    if missing_texts:
+        all_matrix = embed_texts(missing_texts)
+        if all_matrix.ndim != 2 or all_matrix.shape[0] != len(missing_texts):
+            raise RagError("本地向量模型返回的向量数量与题目数不一致")
+        with db() as conn:
+            for idx, summary_id, digest, start, size in missing:
+                mat = all_matrix[start:start + size].astype(np.float32)
+                matrices[idx] = mat
+                if not size:
+                    continue
+                conn.execute(
+                    "INSERT INTO summary_rag_index (summary_id, content_hash, model, dim, "
+                    "count, vecs, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(summary_id) DO UPDATE SET "
+                    "content_hash = excluded.content_hash, model = excluded.model, "
+                    "dim = excluded.dim, count = excluded.count, "
+                    "vecs = excluded.vecs, updated_at = excluded.updated_at",
+                    (summary_id, digest, MODEL_KEY, int(mat.shape[1]), size,
+                     mat.tobytes(), now()),
+                )
+    non_empty = [m for m in matrices if m is not None and m.size]
+    if not non_empty:
+        return np.zeros((0, 0), dtype=np.float32)
+    return np.vstack(non_empty)
+
+
 # ---------- 检索入口 ----------
 
 def _ranked(scores: list[float]) -> list[int]:
     return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
 
 
-def retrieve_top(summary_id: int, content: str, query: str, mode: str,
-                 top_k: int = 1) -> list[dict]:
-    """按指定策略召回 TOP-K 题目；返回按得分排序的完整结果（含正文）。
-
-    结果按相关度从高到低排列，每项带 rank（从 1 开始）；题目不足 K 道时
-    只返回实际存在的题目。
-    """
-    mode = mode if mode in RAG_MODES else "hybrid"
-    top_k = normalize_top_k(top_k)
-    query = (query or "").strip()
-    if not query:
-        raise RagError("问题为空，无法召回")
-    units, index = analyze(content)
-    if not units:
-        raise RagError("这篇总结没有可召回的题目内容")
-
+def _retrieve_from_units(units: list[dict], index: BM25Index, query: str, mode: str,
+                         top_k: int, vector_matrix_fn,
+                         include_source: bool = False) -> list[dict]:
+    """在已经切好题的 units + BM25 上执行指定策略，返回 TOP-K 结果。"""
     bm25_scores = None
     vector_scores = None
     if mode in ("keyword", "hybrid"):
         bm25_scores = index.scores(tokenize(query))
     if mode in ("vector", "hybrid"):
-        matrix = _vectors_for(summary_id, content, units)
+        matrix = vector_matrix_fn()
         query_vec = embed_texts([query])[0]
         vector_scores = (matrix @ query_vec).astype(float).tolist()
 
@@ -464,7 +568,7 @@ def retrieve_top(summary_id: int, content: str, query: str, mode: str,
     results: list[dict] = []
     for rank, idx in enumerate(order[:top_k], 1):
         unit = units[idx]
-        results.append({
+        item = {
             "mode": mode,
             "mode_label": MODE_LABELS.get(mode, mode),
             "rank": rank,
@@ -476,8 +580,58 @@ def retrieve_top(summary_id: int, content: str, query: str, mode: str,
             "bm25": round(float(bm25_scores[idx]), 4) if bm25_scores is not None else None,
             "vector": round(float(vector_scores[idx]), 4) if vector_scores is not None else None,
             "units_total": len(units),
-        })
+        }
+        if include_source and unit.get("summary_id") is not None:
+            item["summary_id"] = unit["summary_id"]
+            item["summary_title"] = unit.get("summary_title") or ""
+        results.append(item)
     return results
+
+
+def retrieve_top(summary_id: int, content: str, query: str, mode: str,
+                 top_k: int = 1) -> list[dict]:
+    """单篇总结按指定策略召回 TOP-K 题目；返回按得分排序的完整结果（含正文）。
+
+    结果按相关度从高到低排列，每项带 rank（从 1 开始）；题目不足 K 道时
+    只返回实际存在的题目。
+    """
+    mode = mode if mode in RAG_MODES else "hybrid"
+    top_k = normalize_top_k(top_k)
+    query = (query or "").strip()
+    if not query:
+        raise RagError("问题为空，无法召回")
+    units, index = analyze(content)
+    if not units:
+        raise RagError("这篇总结没有可召回的题目内容")
+    return _retrieve_from_units(
+        units, index, query, mode, top_k,
+        lambda: _vectors_for(summary_id, content, units),
+    )
+
+
+def retrieve_scope(corpus: list[dict], query: str, mode: str, top_k: int = 1,
+                   scope_type: str = "category") -> list[dict]:
+    """分类 / 全局范围按指定策略召回 TOP-K 题目。
+
+    corpus 是 [{id, title, content, ...}]（范围内全部总结）。每道召回结果带
+    summary_id / summary_title 标明来自哪篇总结；向量仍按篇读取 / 回写缓存。
+    """
+    mode = mode if mode in RAG_MODES else "hybrid"
+    top_k = normalize_top_k(top_k)
+    query = (query or "").strip()
+    if not query:
+        raise RagError("问题为空，无法召回")
+    if not corpus:
+        raise RagError("检索范围内还没有知识总结")
+    include_source = scope_type != "summary"
+    units, index, per_summary = analyze_scope(corpus, include_source=include_source)
+    if not units:
+        raise RagError("检索范围内的知识总结没有可召回的题目内容")
+    return _retrieve_from_units(
+        units, index, query, mode, top_k,
+        lambda: _vectors_for_scope(per_summary),
+        include_source=include_source,
+    )
 
 
 def retrieve(summary_id: int, content: str, query: str, mode: str) -> dict:
@@ -487,7 +641,7 @@ def retrieve(summary_id: int, content: str, query: str, mode: str) -> dict:
 
 def citation(result: dict) -> dict:
     """引用信息（不含正文）：模式、题目、章节、分数等元数据。"""
-    return {
+    cite = {
         "mode": result.get("mode") or "",
         "mode_label": result.get("mode_label") or "",
         "rank": result.get("rank", 1),
@@ -499,6 +653,10 @@ def citation(result: dict) -> dict:
         "vector": result.get("vector"),
         "units_total": result.get("units_total", 0),
     }
+    if result.get("summary_id") is not None:
+        cite["summary_id"] = result["summary_id"]
+        cite["summary_title"] = result.get("summary_title") or ""
+    return cite
 
 
 def retrieval_status(summary_id: int, content: str, mode: str) -> str:
@@ -521,6 +679,57 @@ def retrieval_status(summary_id: int, content: str, mode: str) -> str:
         return "正在用本地 bge-m3 向量召回题目…"
     return (f"首次向量召回：正在本地编码本文 {len(units)} 道题"
             "（约 10–20 秒，之后会缓存）…")
+
+
+def _format_wait(seconds: int) -> str:
+    if seconds < 60:
+        return f"约 {max(5, seconds)} 秒"
+    minutes = max(1, round(seconds / 60))
+    return f"约 {minutes} 分钟"
+
+
+def scope_retrieval_status(corpus: list[dict], mode: str,
+                           scope_label: str = "当前范围") -> str:
+    """分类 / 全局范围的状态文案：告知涉及多少篇、多少题、是否首次编码。"""
+    if mode == "keyword":
+        return f"正在用 BM25 关键词召回{scope_label}的题目…"
+    units, _, per_summary = analyze_scope(corpus, include_source=True)
+    total_units = len(units)
+    if not per_summary:
+        return f"正在召回{scope_label}的题目…"
+    ids = [item["summary"].get("id") for item in per_summary]
+    rows: dict = {}
+    try:
+        with db() as conn:
+            placeholders = ",".join("?" for _ in ids)
+            for row in conn.execute(
+                "SELECT summary_id, content_hash, model, count FROM summary_rag_index "
+                f"WHERE summary_id IN ({placeholders})",
+                ids,
+            ).fetchall():
+                rows[row["summary_id"]] = row
+    except Exception:  # noqa: BLE001
+        rows = {}
+    missing_summaries = 0
+    missing_units = 0
+    for item in per_summary:
+        summary = item["summary"]
+        sub_units = item["units"]
+        if not sub_units:
+            continue
+        digest = _content_hash(summary.get("content") or "")
+        row = rows.get(summary.get("id"))
+        cached = (row is not None and row["content_hash"] == digest
+                  and row["model"] == MODEL_KEY and row["count"] == len(sub_units))
+        if not cached:
+            missing_summaries += 1
+            missing_units += len(sub_units)
+    if not missing_units:
+        return (f"正在用本地 bge-m3 向量召回 {len(per_summary)} 篇总结的 "
+                f"{total_units} 道题…")
+    wait = _format_wait(int(missing_units * 0.12))
+    return (f"首次向量召回：正在本地编码 {missing_summaries} 篇总结的 "
+            f"{missing_units} 道题（{wait}，之后会按篇缓存）…")
 
 
 def warm_summary(summary_id: int, content: str) -> int:

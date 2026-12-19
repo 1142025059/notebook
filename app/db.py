@@ -407,6 +407,10 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
     summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
+    -- 知识总结问答范围：''（普通会话 / 单篇总结，单篇看 summary_id）、
+    -- 'category'（某个分类下全部总结，看 scope_category_id）、'global'（全部总结）。
+    scope_type        TEXT NOT NULL DEFAULT '',
+    scope_category_id INTEGER REFERENCES modules(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     -- 知识总结 AI 问答：只有「检索 / 问答」模式（answer_enabled）首轮选定后整场
     -- 会话固定，「清空记录」清空消息时一并复位；检索策略与题目数量每轮可选，
@@ -734,6 +738,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_drop_default_config(conn)
     _migrate_qa_sessions_resume(conn)
     _migrate_qa_sessions_summary(conn)
+    _migrate_qa_sessions_scope(conn)
     _migrate_drop_greetings(conn)
     _migrate_seed_resume_ask_config(conn)
     _migrate_chat_usage(conn)
@@ -1435,6 +1440,32 @@ def _migrate_qa_sessions_summary(conn: sqlite3.Connection) -> None:
             "ALTER TABLE qa_sessions ADD COLUMN summary_id "
             "INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE"
         )
+
+
+def _migrate_qa_sessions_scope(conn: sqlite3.Connection) -> None:
+    """qa_sessions 补上知识总结分类 / 全局问答范围字段与唯一索引。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_sessions)")}
+    if not cols:
+        return
+    if "scope_type" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_sessions ADD COLUMN scope_type TEXT NOT NULL DEFAULT ''"
+        )
+    if "scope_category_id" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_sessions ADD COLUMN scope_category_id "
+            "INTEGER REFERENCES modules(id) ON DELETE CASCADE"
+        )
+    # 一个分类最多一场问答会话；全局最多一场。
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_sessions_scope_category "
+        "ON qa_sessions(scope_category_id) "
+        "WHERE scope_type = 'category' AND scope_category_id IS NOT NULL"
+    )
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_sessions_scope_global "
+        "ON qa_sessions(scope_type) WHERE scope_type = 'global'"
+    )
 
 
 def _migrate_drop_greetings(conn: sqlite3.Connection) -> None:

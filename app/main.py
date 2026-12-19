@@ -64,7 +64,9 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
                                  prepare_history, run as run_knowledge_agent)
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.summary_ask import (build_messages as build_summary_ask_messages,
-                             build_rag_messages as build_summary_ask_rag_messages)
+                             build_rag_messages as build_summary_ask_rag_messages,
+                             build_scope_messages as build_summary_ask_scope_messages,
+                             build_scope_rag_messages as build_summary_ask_scope_rag_messages)
 from .ai.reviewer import review_answer, stream_review
 from .ai.reference_answer import generate_reference, stream_reference
 from .ai.reference_debate import (MAX_USER_CHARS as MAX_REFERENCE_DEBATE_CHARS,
@@ -1773,8 +1775,26 @@ def summary_home(request: Request):
         ).fetchone()["c"]
         pending_batches = list_pending_batches(conn, limit=5)
         pending_count = count_pending_batches(conn)
+        qa_state = _summary_ask_page_state(conn, get_scope_ask_session(conn, "global"))
     return page(request, "summary_home.html", categories=categories, total=total,
-                pending_batches=pending_batches, pending_count=pending_count)
+                pending_batches=pending_batches, pending_count=pending_count,
+                qa_scope="global",
+                qa_send_url="/summaries/ask/send",
+                qa_stop_url="/summaries/ask/stop",
+                qa_clear_url="/summaries/ask/clear",
+                qa_scope_name="全部知识总结",
+                qa_scope_sub=(f"以全部 {total} 篇知识总结为上下文：检索模式只列可点开的"
+                              "题目入口，问答模式由 AI 作答。"),
+                qa_clear_title="清空全部知识总结下的问答记录",
+                qa_clear_confirm=("清空全局问答记录？清空后可重新选择模式、检索策略与数量，"
+                                  "此操作不可恢复。"),
+                qa_input_placeholder="就全部知识总结提问，如「哪些主题最近更新了？」",
+                qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
+                qa_empty_chips=["用三句话概括全部知识总结覆盖了哪些主题",
+                                "哪些主题的总结最多、最值得优先复习？",
+                                "把最近更新的几篇总结串起来讲讲"],
+                qa_has_content=total > 0,
+                **qa_state)
 
 
 @app.get("/summaries/categories/{category_id}")
@@ -1785,8 +1805,32 @@ def summary_category_page(request: Request, category_id: int, q: str = ""):
             return redirect("/summaries")
         summaries = list_summaries(conn, category_id, q)
         trash = trash_service.state(conn)
+        category_total = conn.execute(
+            "SELECT COUNT(*) AS c FROM knowledge_summaries WHERE module_id = ?",
+            (category_id,),
+        ).fetchone()["c"]
+        qa_state = _summary_ask_page_state(
+            conn, get_scope_ask_session(conn, "category", category_id))
     return page(request, "summary_list.html", current=current,
-                summaries=summaries, q=q.strip(), trash=trash)
+                summaries=summaries, q=q.strip(), trash=trash,
+                category_total=category_total,
+                qa_scope="category",
+                qa_send_url=f"/summaries/categories/{category_id}/ask/send",
+                qa_stop_url=f"/summaries/categories/{category_id}/ask/stop",
+                qa_clear_url=f"/summaries/categories/{category_id}/ask/clear",
+                qa_scope_name=current["name"],
+                qa_scope_sub=(f"以「{current['name']}」分类下的全部 {category_total} 篇总结为"
+                              "上下文：检索模式只列可点开的题目入口，问答模式由 AI 作答。"),
+                qa_clear_title="清空这个分类下的全部问答记录",
+                qa_clear_confirm=("清空这个分类下的全部问答记录？清空后可重新选择模式、"
+                                  "检索策略与数量，此操作不可恢复。"),
+                qa_input_placeholder="就这个分类下的总结提问，如「这个分类有哪些高频考点？」",
+                qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
+                qa_empty_chips=["用三句话概括这个分类的核心内容",
+                                "这个分类下有哪些高频考点？",
+                                "这个分类里的总结有哪些容易混淆的地方？"],
+                qa_has_content=category_total > 0,
+                **qa_state)
 
 
 # ---------- 知识总结浏览历史：打开总结详情就记一条，一篇一条、按时间倒序 ----------
@@ -1840,57 +1884,39 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 打开详情就记一条浏览历史：一篇只留一条，重复访问只刷新时间
         record_summary_view(conn, summary_id)
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
-        session = get_summary_ask_session(conn, summary_id)
-        messages = get_qa_chat(conn, session["id"]) if session else []
-        # 只有「检索模式 / 问答模式」首轮选定后固定；检索策略、题目数量每轮可自由选择，
-        # 会话里记最近一次选择作为刷新后的默认值。「清空记录」清空消息后模式才可重选。
-        if session and messages:
-            qa_locked = True
-            stored_mode = session["retrieval_mode"] or ""
-            if stored_mode == "full":
-                # 旧数据：全文召回只存在于问答模式
-                qa_chat_mode, qa_answer, qa_mode = "qa", True, "full"
-            else:
-                qa_answer = bool(session["answer_enabled"])
-                qa_chat_mode = "qa" if qa_answer else "retrieval"
-                if stored_mode in summary_rag.RAG_MODES:
-                    qa_mode = stored_mode
-                else:
-                    qa_mode = "full" if qa_answer else summary_rag.DEFAULT_RETRIEVAL_MODE
-            qa_top_k = summary_rag.normalize_top_k(session["top_k"])
-        else:
-            qa_locked = False
-            # 未开始时默认：检索模式 + 混合召回 + TOP1（问答模式可选全部四种策略）
-            qa_chat_mode = "retrieval"
-            qa_mode = summary_rag.DEFAULT_RETRIEVAL_MODE
-            qa_answer = False
-            qa_top_k = 1
-        usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
-                 if session else None)
+        qa_state = _summary_ask_page_state(
+            conn, get_summary_ask_session(conn, summary_id))
         trash = trash_service.state(conn)
         # 「上一个 / 下一个」按列表页顺序取同分类的相邻两篇，没有就不显示按钮
         nxt = next_summary(conn, summary_id, summary["module_id"])
         prv = prev_summary(conn, summary_id, summary["module_id"])
         summary_html, toc = render_md_with_toc(summary["content"])
-        context_window = get_context_window("summary_ask")
-        messages = _messages_with_billing(conn, messages, "summary_ask", context_window)
     # 从浏览历史进来时带 ?back=/summaries/history，「返回」和上/下一篇都回到历史列表
     explicit_back = safe_back(back, "")
     back_url = explicit_back or f"/summaries/categories/{summary['module_id']}"
     back_query = f"?{urlencode({'back': explicit_back})}" if explicit_back else ""
-    return page(request, "summary_detail.html", summary=summary, messages=messages,
+    return page(request, "summary_detail.html", summary=summary,
                 summary_html=summary_html, toc=toc,
-                usage=usage, context_window=context_window,
-                thinking_available=supports_thinking("summary_ask"), trash=trash,
+                trash=trash,
                 next_summary=nxt, prev_summary=prv,
                 back_url=back_url, back_query=back_query,
-                retrieval_modes=summary_rag.RETRIEVAL_MODES,
-                retrieval_strategies=summary_rag.RETRIEVAL_STRATEGIES,
-                qa_strategies=summary_rag.RETRIEVAL_MODES,
-                top_k_choices=summary_rag.TOP_K_CHOICES,
-                qa_chat_mode=qa_chat_mode,
-                qa_mode=qa_mode, qa_mode_label=summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
-                qa_answer=qa_answer, qa_top_k=qa_top_k, qa_locked=qa_locked)
+                qa_scope="summary",
+                qa_send_url=f"/summaries/{summary_id}/ask/send",
+                qa_stop_url=f"/summaries/{summary_id}/ask/stop",
+                qa_clear_url=f"/summaries/{summary_id}/ask/clear",
+                qa_scope_name=summary["title"],
+                qa_scope_sub=("以这篇总结为上下文：检索模式只列可点开的题目入口，问答模式由 AI "
+                              "作答；在正文中选中文字后右键，可直接引用提问。"),
+                qa_clear_title="清空这篇总结下的全部问答记录",
+                qa_clear_confirm=("清空这篇总结下的全部问答记录？清空后可重新选择模式、"
+                                  "检索策略与数量，此操作不可恢复。"),
+                qa_input_placeholder="就这篇内容提问，如「为什么这里要做存算分离？」",
+                qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
+                qa_empty_chips=["用三句话概括这篇的核心结论",
+                                "文中的关键设计权衡是什么？",
+                                "有哪些容易踩坑的地方？"],
+                qa_has_content=True,
+                **qa_state)
 
 
 @app.get("/summaries/{summary_id}/edit")
@@ -4380,6 +4406,7 @@ def qa_list_page(request: Request):
             "FROM qa_sessions s LEFT JOIN qa_questions q ON q.session_id = s.id "
             # 挂在简历 / 知识总结下的会话从各自页面进入，不混进知识问答列表
             "WHERE s.resume_id IS NULL AND s.summary_id IS NULL "
+            "AND COALESCE(s.scope_type, '') = '' "
             "GROUP BY s.id ORDER BY s.updated_at DESC"
         ).fetchall()
     return page(request, "qa_list.html", sessions=sessions)
@@ -4409,6 +4436,10 @@ def render_qa_session(request: Request, session_id: int):
         if current["summary_id"]:
             # 知识总结下的「AI 问答」会话从总结详情页进入，同理不混进来
             return redirect(f"/summaries/{current['summary_id']}")
+        if current["scope_type"] == "category":
+            return redirect(f"/summaries/categories/{current['scope_category_id']}")
+        if current["scope_type"] == "global":
+            return redirect("/summaries")
         messages = get_qa_chat(conn, session_id)
         usage = _last_chat_usage(conn, "qa_chat_messages", "session_id", session_id)
         context_window = get_context_window("qa_chat")
@@ -4529,13 +4560,33 @@ def qa_reset(session_id: int):
     return redirect(f"/qa/{session_id}")
 
 
-# ---------- 知识总结问答：以单篇总结的正文为上下文 ----------
+# ---------- 知识总结问答：单篇 / 分类 / 全局范围 ----------
+
+SCOPE_SUMMARY = "summary"
+SCOPE_CATEGORY = "category"
+SCOPE_GLOBAL = "global"
+
 
 def get_summary_ask_session(conn, summary_id: int):
     """这篇总结的「AI 问答」会话；还没问过返回 None（首次提问时才创建）。"""
     return conn.execute(
         "SELECT * FROM qa_sessions WHERE summary_id = ?", (summary_id,)
     ).fetchone()
+
+
+def get_scope_ask_session(conn, scope_type: str, category_id: int = 0):
+    """分类 / 全局范围的「AI 问答」会话；还没问过返回 None。"""
+    if scope_type == SCOPE_CATEGORY:
+        return conn.execute(
+            "SELECT * FROM qa_sessions "
+            "WHERE scope_type = 'category' AND scope_category_id = ?",
+            (category_id,),
+        ).fetchone()
+    if scope_type == SCOPE_GLOBAL:
+        return conn.execute(
+            "SELECT * FROM qa_sessions WHERE scope_type = 'global' LIMIT 1"
+        ).fetchone()
+    return None
 
 
 def _get_or_create_summary_ask_session(conn, summary) -> int:
@@ -4549,6 +4600,128 @@ def _get_or_create_summary_ask_session(conn, summary) -> int:
         (summary["id"], summary["title"], ts, ts),
     )
     return cur.lastrowid
+
+
+def _create_scope_ask_session(conn, scope_type: str, scope_id: int,
+                              scope_name: str) -> int:
+    ts = now()
+    if scope_type == SCOPE_SUMMARY:
+        cur = conn.execute(
+            "INSERT INTO qa_sessions (summary_id, name, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (scope_id, scope_name, ts, ts),
+        )
+    elif scope_type == SCOPE_CATEGORY:
+        cur = conn.execute(
+            "INSERT INTO qa_sessions (scope_type, scope_category_id, name, "
+            "created_at, updated_at) VALUES ('category', ?, ?, ?, ?)",
+            (scope_id, f"{scope_name} · AI 问答", ts, ts),
+        )
+    else:
+        cur = conn.execute(
+            "INSERT INTO qa_sessions (scope_type, name, created_at, updated_at) "
+            "VALUES ('global', ?, ?, ?)",
+            (f"{scope_name} · AI 问答", ts, ts),
+        )
+    return cur.lastrowid
+
+
+def _load_summary_scope(conn, scope_type: str, scope_id: int):
+    """加载问答范围（单篇 / 分类 / 全局）及其会话，返回 (scope, error)。"""
+    if scope_type == SCOPE_SUMMARY:
+        row = get_summary(conn, scope_id)
+        if row is None:
+            return None, "知识总结不存在"
+        summary = dict(row)
+        return {
+            "scope_type": SCOPE_SUMMARY,
+            "scope_id": scope_id,
+            "scope_name": summary["title"],
+            "scope_label": f"这篇总结《{summary['title']}》",
+            "summaries": [summary],
+            "session": get_summary_ask_session(conn, scope_id),
+        }, ""
+    if scope_type == SCOPE_CATEGORY:
+        current = get_category(conn, scope_id)
+        if current is None:
+            return None, "分类不存在"
+        rows = conn.execute(
+            "SELECT s.id, s.module_id, s.title, s.content, s.updated_at, "
+            "m.name AS category_name "
+            "FROM knowledge_summaries s JOIN modules m ON m.id = s.module_id "
+            "WHERE s.module_id = ? ORDER BY s.updated_at DESC, s.id DESC",
+            (scope_id,),
+        ).fetchall()
+        return {
+            "scope_type": SCOPE_CATEGORY,
+            "scope_id": scope_id,
+            "scope_name": current["name"],
+            "scope_label": f"分类「{current['name']}」",
+            "summaries": [dict(r) for r in rows],
+            "session": get_scope_ask_session(conn, SCOPE_CATEGORY, scope_id),
+        }, ""
+    rows = conn.execute(
+        "SELECT s.id, s.module_id, s.title, s.content, s.updated_at, "
+        "m.name AS category_name "
+        "FROM knowledge_summaries s JOIN modules m ON m.id = s.module_id "
+        "ORDER BY m.sort_order, m.id, s.updated_at DESC, s.id DESC"
+    ).fetchall()
+    return {
+        "scope_type": SCOPE_GLOBAL,
+        "scope_id": 0,
+        "scope_name": "全部知识总结",
+        "scope_label": "全部知识总结",
+        "summaries": [dict(r) for r in rows],
+        "session": get_scope_ask_session(conn, SCOPE_GLOBAL),
+    }, ""
+
+
+def _summary_ask_page_state(conn, session) -> dict:
+    """页面首屏需要的问答状态（单篇 / 分类 / 全局三个页面共用）。"""
+    messages = get_qa_chat(conn, session["id"]) if session else []
+    # 只有「检索模式 / 问答模式」首轮选定后固定；检索策略、题目数量每轮可自由选择，
+    # 会话里记最近一次选择作为刷新后的默认值。「清空记录」清空消息后模式才可重选。
+    if session and messages:
+        qa_locked = True
+        stored_mode = session["retrieval_mode"] or ""
+        if stored_mode == "full":
+            # 旧数据：全文召回只存在于问答模式
+            qa_chat_mode, qa_answer, qa_mode = "qa", True, "full"
+        else:
+            qa_answer = bool(session["answer_enabled"])
+            qa_chat_mode = "qa" if qa_answer else "retrieval"
+            if stored_mode in summary_rag.RAG_MODES:
+                qa_mode = stored_mode
+            else:
+                qa_mode = "full" if qa_answer else summary_rag.DEFAULT_RETRIEVAL_MODE
+        qa_top_k = summary_rag.normalize_top_k(session["top_k"])
+    else:
+        qa_locked = False
+        # 未开始时默认：检索模式 + 混合召回 + TOP1（问答模式可选全部四种策略）
+        qa_chat_mode = "retrieval"
+        qa_mode = summary_rag.DEFAULT_RETRIEVAL_MODE
+        qa_answer = False
+        qa_top_k = 1
+    usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
+             if session else None)
+    context_window = get_context_window("summary_ask")
+    messages = _messages_with_billing(conn, messages, "summary_ask", context_window)
+    return {
+        "messages": messages,
+        "usage": usage,
+        "context_window": context_window,
+        "thinking_available": supports_thinking("summary_ask"),
+        "retrieval_modes": summary_rag.RETRIEVAL_MODES,
+        "retrieval_strategies": summary_rag.RETRIEVAL_STRATEGIES,
+        "qa_strategies": summary_rag.RETRIEVAL_MODES,
+        "top_k_choices": summary_rag.TOP_K_CHOICES,
+        "qa_chat_mode": qa_chat_mode,
+        "qa_mode": qa_mode,
+        "qa_mode_label": summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
+        "qa_answer": qa_answer,
+        "qa_top_k": qa_top_k,
+        "qa_locked": qa_locked,
+    }
 
 
 def _summary_recall_payload(results: list[dict], top_k: int) -> dict:
@@ -4570,31 +4743,29 @@ def _summary_recall_payload(results: list[dict], top_k: int) -> dict:
     return payload
 
 
-@app.post("/summaries/{summary_id}/ask/send")
-def summary_ask_send(summary_id: int, body: QuizSendIn):
-    """用户就这篇总结提一个问题：检索模式或问答模式，SSE 流式返回。
-
-    独立能力 summary_ask（配置与提示词均独立），问答只用于读懂文章，不沉淀
-    题库草稿（提示词要求 question 恒为空）。
-    - 检索模式（chat_mode=retrieval）：只允许三种 RAG 策略（向量 / BM25 / 混合，
-      默认混合），不调用模型，只返回可点开的召回题目入口（题目 + 对应回答在
-      recall items 里），深度思考不生效；
-    - 问答模式（chat_mode=qa）：支持全部四种策略（全文 / 向量 / BM25 / 混合），
-      调用模型流式回答，可开深度思考；RAG 策略同样按 TOP-K 召回并返回入口。
-    - 两种模式都可选检索题目数量 top_k（默认 TOP1）。
-    只有「检索 / 问答」模式首轮选定后整场会话固定，「清空记录」清空消息后才可重选；
-    检索策略、题目数量与深度思考每轮都可由请求重新指定，不随首轮固定。
-    失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
-    """
+def _summary_ask_scope_send(scope_type: str, scope_id: int,
+                            body: QuizSendIn):
+    """知识总结问答发送（单篇 / 分类 / 全局共用，仅检索范围不同）。"""
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
     started_at = time.monotonic()   # 计时：从请求进来到结果完全返回（前端另有实时计时）
     with db() as conn:
-        summary = get_summary(conn, summary_id)
-        if summary is None:
-            return {"ok": False, "error": "知识总结不存在"}
+        scope, error = _load_summary_scope(conn, scope_type, scope_id)
+        if scope is None:
+            return {"ok": False, "error": error}
         if not content:
             return {"ok": False, "error": "消息内容为空"}
-        session_id = _get_or_create_summary_ask_session(conn, summary)
+        summaries = scope["summaries"]
+        if not summaries:
+            return {
+                "ok": False,
+                "error": "这个分类下还没有知识总结" if scope_type == SCOPE_CATEGORY else "还没有知识总结",
+            }
+        session_row = scope["session"]
+        if session_row is None:
+            session_id = _create_scope_ask_session(
+                conn, scope_type, scope_id, scope["scope_name"])
+        else:
+            session_id = session_row["id"]
         session_row = conn.execute(
             "SELECT retrieval_mode, answer_enabled, top_k FROM qa_sessions WHERE id = ?",
             (session_id,),
@@ -4667,10 +4838,17 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
                 (session_id,),
             )
 
+    history_with_user = history + [{"role": "user", "content": content}]
+
     def build():
-        return build_summary_ask_messages(
-            history + [{"role": "user", "content": content}],
-            summary["title"], summary["content"],
+        if scope_type == SCOPE_SUMMARY:
+            summary = summaries[0]
+            return build_summary_ask_messages(
+                history_with_user, summary["title"], summary["content"],
+                budget_tokens=get_context_window("summary_ask"),
+            )
+        return build_summary_ask_scope_messages(
+            history_with_user, scope["scope_label"], summaries,
             budget_tokens=get_context_window("summary_ask"),
         )
 
@@ -4708,8 +4886,13 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
     def retrieve():
         try:
-            results = summary_rag.retrieve_top(
-                summary_id, summary["content"], content, mode, top_k)
+            if scope_type == SCOPE_SUMMARY:
+                summary = summaries[0]
+                results = summary_rag.retrieve_top(
+                    summary["id"], summary["content"], content, mode, top_k)
+            else:
+                results = summary_rag.retrieve_scope(
+                    summaries, content, mode, top_k, scope_type=scope_type)
         except summary_rag.RagError as exc:
             raise AIError(str(exc)) from exc
         except Exception as exc:  # noqa: BLE001
@@ -4722,11 +4905,22 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
 
     def build_rag():
         results = recall_holder.get("results") or []
-        return build_summary_ask_rag_messages(
-            history + [{"role": "user", "content": content}],
-            summary["title"], results,
+        if scope_type == SCOPE_SUMMARY:
+            summary = summaries[0]
+            return build_summary_ask_rag_messages(
+                history_with_user, summary["title"], results,
+                budget_tokens=get_context_window("summary_ask"),
+            )
+        return build_summary_ask_scope_rag_messages(
+            history_with_user, scope["scope_label"], results,
             budget_tokens=get_context_window("summary_ask"),
         )
+
+    def status_text():
+        if scope_type == SCOPE_SUMMARY:
+            summary = summaries[0]
+            return summary_rag.retrieval_status(summary["id"], summary["content"], mode)
+        return summary_rag.scope_retrieval_status(summaries, mode, scope["scope_label"])
 
     def direct_recall():
         """检索模式：不调用模型，也不展开正文；只靠 recall 里的题目入口展示。
@@ -4742,27 +4936,56 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         turn_id=body.turn_id, user_msg_id=user_msg_id,
         capability="summary_ask", build=build_rag, store=store,
         thinking=thinking, retrieve=retrieve,
-        status=lambda: summary_rag.retrieval_status(summary_id, summary["content"], mode),
+        status=status_text,
         direct=None if answer else direct_recall,
         on_drop=reset_mode_if_empty,
     )
 
 
-@app.post("/summaries/{summary_id}/ask/clear")
-def summary_ask_clear(summary_id: int, request: Request):
-    """清空记录：删除这篇总结下的全部问答消息，并复位模式 / 召回策略 / 数量。
+@app.post("/summaries/{summary_id}/ask/send")
+def summary_ask_send(summary_id: int, body: QuizSendIn):
+    """用户就这篇总结提一个问题：检索模式或问答模式，SSE 流式返回。"""
+    return _summary_ask_scope_send(SCOPE_SUMMARY, summary_id, body)
 
-    清空后回到「就这篇内容提问」的初始状态，可重新选择；不可恢复。
-    前端用 fetch（Accept: application/json）无感调用时返回 JSON 不跳转；
-    普通表单提交仍按原方式重定向回详情页并打开问答弹窗。
-    """
+
+@app.post("/summaries/categories/{category_id}/ask/send")
+def summary_category_ask_send(category_id: int, body: QuizSendIn):
+    """用户就这个分类下的全部总结提问，检索范围是分类内全部总结。"""
+    return _summary_ask_scope_send(SCOPE_CATEGORY, category_id, body)
+
+
+@app.post("/summaries/ask/send")
+def summary_global_ask_send(body: QuizSendIn):
+    """用户就全部知识总结提问，检索范围是所有总结。"""
+    return _summary_ask_scope_send(SCOPE_GLOBAL, 0, body)
+
+
+def _summary_ask_clear_impl(scope_type: str, scope_id: int, request: Request):
+    """清空指定范围的问答记录并复位模式 / 召回策略 / 数量。"""
     wants_json = "application/json" in (request.headers.get("accept") or "")
     with db() as conn:
-        if get_summary(conn, summary_id) is None:
+        if scope_type == SCOPE_SUMMARY:
+            not_found = "这篇知识总结不存在"
+            exists = get_summary(conn, scope_id) is not None
+            session = get_summary_ask_session(conn, scope_id) if exists else None
+            fallback = "/summaries"
+            back = f"/summaries/{scope_id}#summary-qa"
+        elif scope_type == SCOPE_CATEGORY:
+            not_found = "这个分类不存在"
+            exists = get_category(conn, scope_id) is not None
+            session = get_scope_ask_session(conn, SCOPE_CATEGORY, scope_id) if exists else None
+            fallback = "/summaries"
+            back = f"/summaries/categories/{scope_id}#summary-qa"
+        else:
+            not_found = ""
+            exists = True
+            session = get_scope_ask_session(conn, SCOPE_GLOBAL)
+            fallback = "/summaries"
+            back = "/summaries#summary-qa"
+        if not exists:
             if wants_json:
-                return JSONResponse({"ok": False, "error": "这篇知识总结不存在"}, status_code=404)
-            return redirect("/summaries")
-        session = get_summary_ask_session(conn, summary_id)
+                return JSONResponse({"ok": False, "error": not_found}, status_code=404)
+            return redirect(fallback)
         if session:
             conn.execute(
                 "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
@@ -4774,14 +4997,45 @@ def summary_ask_clear(summary_id: int, request: Request):
             )
     if wants_json:
         return {"ok": True}
-    # 带着弹窗锚点回去：详情页脚本看到 #summary-qa 会重新打开问答弹窗
-    return redirect(f"/summaries/{summary_id}#summary-qa")
+    return redirect(back)
+
+
+@app.post("/summaries/{summary_id}/ask/clear")
+def summary_ask_clear(summary_id: int, request: Request):
+    """清空这篇总结的问答记录；支持 JSON 无感清空与普通表单重定向。"""
+    return _summary_ask_clear_impl(SCOPE_SUMMARY, summary_id, request)
+
+
+@app.post("/summaries/categories/{category_id}/ask/clear")
+def summary_category_ask_clear(category_id: int, request: Request):
+    """清空这个分类的全部问答记录。"""
+    return _summary_ask_clear_impl(SCOPE_CATEGORY, category_id, request)
+
+
+@app.post("/summaries/ask/clear")
+def summary_global_ask_clear(request: Request):
+    """清空全局问答记录。"""
+    return _summary_ask_clear_impl(SCOPE_GLOBAL, 0, request)
+
+
+def _summary_ask_stop_impl(body: QuizSendIn):
+    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
 
 
 @app.post("/summaries/{summary_id}/ask/stop")
 def summary_ask_stop(body: QuizSendIn):
     """停止本轮生成：置取消标记，生成器把已经生成的部分落库后收尾。"""
-    return {"ok": True, "stopped": chat_turn.cancel(body.turn_id)}
+    return _summary_ask_stop_impl(body)
+
+
+@app.post("/summaries/categories/{category_id}/ask/stop")
+def summary_category_ask_stop(category_id: int, body: QuizSendIn):
+    return _summary_ask_stop_impl(body)
+
+
+@app.post("/summaries/ask/stop")
+def summary_global_ask_stop(body: QuizSendIn):
+    return _summary_ask_stop_impl(body)
 
 
 # ---------- 聊天上下文调试：下一次发送会拼装的完整 messages ----------
