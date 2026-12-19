@@ -1597,6 +1597,7 @@ details.aicap { padding: 0; }
 
 /* 知识总结 AI 问答：本轮计时条（顶部，前端从发送请求开始计时到结果完全返回） */
 .chat-timer {
+  flex: none;
   align-self: flex-start;
   display: inline-flex;
   align-items: center;
@@ -1619,6 +1620,7 @@ details.aicap { padding: 0; }
 
 /* RAG 召回结果：一个大框统一包住本次召回的全部题目，点击题目用弹窗看题目 + 回答 */
 .chat-recall-box {
+  flex: none;   /* 消息多了以后 .chat-log 是 flex 列，不收缩，否则 overflow:hidden 会把它压成一条线 */
   align-self: flex-start;
   width: min(78%, 560px);
   border: 1px solid var(--border);
@@ -1682,6 +1684,7 @@ details.aicap { padding: 0; }
 
 /* 兼容升级前的历史消息：单条静态召回引用卡片 */
 .chat-recall.static {
+  flex: none;
   align-self: flex-start;
   max-width: 78%;
   padding: 8px 12px;
