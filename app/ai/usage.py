@@ -339,11 +339,11 @@ def recent(conn, limit: int = 60) -> list[dict]:
 
 
 def known_models(conn) -> list[str]:
-    """出现过的模型 + 各能力当前配置的模型，用来列单价输入框。"""
+    """出现过的模型 + 全局配置暴露的模型，用来列单价输入框。"""
     names = {r["model"] for r in conn.execute(
         "SELECT DISTINCT model FROM ai_usage WHERE model != ''").fetchall()}
     names.update({r["model"] for r in conn.execute(
-        "SELECT DISTINCT model FROM ai_capability_configs WHERE model != ''").fetchall()})
+        "SELECT DISTINCT model FROM ai_provider_models WHERE model != ''").fetchall()})
     names.update(DEFAULT_PRICES)
     return sorted(names)
 

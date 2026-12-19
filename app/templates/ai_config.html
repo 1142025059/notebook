@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1>AI 配置</h1>
-    <p class="muted">全局配置保存各提供商的接口地址 / API Key；每个能力可引用多条全局配置、各选模型按顺序降级，也可以维护多份提示词并激活其中一份。</p>
+    <p class="muted">全局配置保存各提供商的接口地址 / API Key，并维护暴露出来的模型白名单（模型名 / 用途 / 上下文窗口）；每个能力只能引用这些暴露模型、按顺序降级，模型要实现统一替换时在全局配置里改一条即可全局生效。也可以维护多份提示词并激活其中一份。</p>
   </div>
   <div class="btn-group">
     <a class="btn" href="/ai-config/providers">全局配置</a>

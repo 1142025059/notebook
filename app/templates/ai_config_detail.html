@@ -1,40 +1,23 @@
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
 
-{% macro cfg_row(c, providers, cap) -%}
-<div class="cfg-row">
+{% macro cfg_row(c, model_groups, cap) -%}
+<div class="cfg-row cfg-row--model">
   <span class="cfg-row-no"></span>
-  <label>全局配置
-    <select name="provider_id">
-      <option value="">选择全局配置</option>
-      {% for p in providers %}
-      <option value="{{ p.id }}" {% if c and p.id == c.provider_id %}selected{% endif %}>{{ p.name }}</option>
+  <label>引用模型（来自全局配置暴露的模型）
+    <select name="model_id" class="cfg-model-select">
+      <option value="">选择全局配置暴露的{{ '向量模型' if cap.embeddings else '对话模型' }}</option>
+      {% for g in model_groups %}
+      <optgroup label="{{ g.name }}">
+        {% for m in g.models %}
+        <option value="{{ m.id }}" {% if c and c.model_id == m.id %}selected{% endif %}>{{ m.model }} · 上下文 {{ m.window_label }}</option>
+        {% endfor %}
+      </optgroup>
       {% endfor %}
     </select>
   </label>
-  <label>模型
-    <div class="kinput-row">
-      <input type="text" class="cfg-model" name="model" value="{{ c.model if c else '' }}"
-             placeholder="{{ '如 qwen3.7-text-embedding' if cap.embeddings else '如 qwen3.8-flash' }}">
-      <button type="button" class="btn small cfg-pick">选择模型</button>
-      <button type="button" class="btn small cfg-test">测试</button>
-    </div>
-  </label>
-  <label>上下文窗口
-    <div class="kinput-row">
-      <select name="context_window" class="cfg-window">
-        <option value="200000" {% if not c or c.window_select == '200000' %}selected{% endif %}>200k（默认）</option>
-        <option value="500000" {% if c and c.window_select == '500000' %}selected{% endif %}>500k</option>
-        <option value="1000000" {% if c and c.window_select == '1000000' %}selected{% endif %}>1M</option>
-        <option value="custom" {% if c and c.window_select == 'custom' %}selected{% endif %}>自定义…</option>
-      </select>
-      <input type="number" class="cfg-window-custom" name="context_window_custom"
-             min="0" max="10000000" step="1024"
-             value="{{ c.window_custom if c else '' }}" placeholder="tokens"
-             {% if not (c and c.window_select == 'custom') %}hidden{% endif %}>
-    </div>
-  </label>
-  <div class="cfg-row-actions">
+  <div class="cfg-row-side">
+    <button type="button" class="btn small cfg-test">测试</button>
     <button type="button" class="icon-btn cfg-up" title="上移（提高优先级）">↑</button>
     <button type="button" class="icon-btn cfg-down" title="下移（降低优先级）">↓</button>
     <button type="button" class="icon-btn danger cfg-del" title="删除这条">✕</button>
@@ -90,10 +73,10 @@
 </section>
 {% endif %}
 
-{# API 配置：多条有序，从上往下依次优先，失败自动降级 #}
+{# 模型引用：多条有序，从上往下依次优先，失败自动降级 #}
 <details class="card aicap">
   <summary>
-    <span class="aicap-sum-name">API 配置</span>
+    <span class="aicap-sum-name">模型引用</span>
     {% if configured %}
     <span class="badge badge-mastered">{{ config_count }} 条 · 主模型 {{ primary_model }}</span>
     {% else %}
@@ -102,25 +85,27 @@
   </summary>
   <div class="aicap-body">
     <p class="muted">
-      从上到下依次优先：某条配置建连失败 / HTTP 错误 / 还没输出内容就断开时，自动切换下一条；
-      一旦已经开始输出就不再切换。同一个全局配置可以选多次，用不同模型做降级。
+      从上到下依次优先：某条引用建连失败 / HTTP 错误 / 还没输出内容就断开时，自动切换下一条；
+      一旦已经开始输出就不再切换。这里只能引用 <a href="/ai-config/providers">全局配置</a> 暴露的{{ model_kind_label }}，
+      模型名和上下文窗口由全局配置统一维护——要换模型到对应全局配置里改一条暴露模型，所有引用它的能力立即同步生效。
     </p>
-    {% if not providers %}
+    {% if not has_exposed_models %}
     <p class="flash err">
-      还没有全局配置。先到 <a href="/ai-config/providers">全局配置</a> 页面添加提供商（接口地址 + API Key），再回来选择模型。
+      还没有可用的{{ model_kind_label }}。先到 <a href="/ai-config/providers">全局配置</a> 点开对应提供商，
+      在「暴露的模型」里添加{{ model_kind_label }}（模型名 + 上下文窗口），再回来引用。
     </p>
     {% endif %}
     <form method="post" action="/ai-config/{{ cap.key }}/configs">
       <input type="hidden" name="scheme" value="{{ selected_scheme }}">
       <div class="cfg-rows" id="config-rows">
         {% for c in configs %}
-        {{ cfg_row(c, providers, cap) }}
+        {{ cfg_row(c, model_groups, cap) }}
         {% else %}
-        {{ cfg_row(none, providers, cap) }}
+        {{ cfg_row(none, model_groups, cap) }}
         {% endfor %}
       </div>
       <div class="aicap-actions">
-        <button type="button" class="btn small" id="cfg-add" {% if not providers %}disabled{% endif %}>＋ 添加一条</button>
+        <button type="button" class="btn small" id="cfg-add" {% if not has_exposed_models %}disabled{% endif %}>＋ 添加一条</button>
         <button class="btn primary small" type="submit">保存配置</button>
       </div>
     </form>
@@ -296,25 +281,11 @@
 </details>
 {% endif %}
 
-<template id="cfg-row-tpl">{{ cfg_row(none, providers, cap) }}</template>
-
-<div class="mpick" id="mpick" hidden>
-  <div class="mpick-panel">
-    <div class="mpick-head">
-      <div class="mpick-title-row">
-        <strong>选择模型</strong>
-        <button type="button" class="icon-btn" id="mpick-close" title="关闭">✕</button>
-      </div>
-      <input type="text" id="mpick-search" placeholder="输入关键字筛选，如 qwen / flash / glm" autocomplete="off">
-    </div>
-    <ul class="mpick-list" id="mpick-list"></ul>
-    <div class="mpick-foot"><span id="mpick-count" class="muted"></span></div>
-  </div>
-</div>
+<template id="cfg-row-tpl">{{ cfg_row(none, model_groups, cap) }}</template>
 
 <script>
 (function () {
-  // —— API 配置行：添加 / 删除 / 上移下移（DOM 顺序 = 提交顺序 = 优先级）——
+  // —— 模型引用行：添加 / 删除 / 上移下移（DOM 顺序 = 提交顺序 = 优先级）——
   var rows = document.getElementById('config-rows');
   var tpl = document.getElementById('cfg-row-tpl');
 
@@ -326,10 +297,13 @@
   }
   renumber();
 
-  document.getElementById('cfg-add').addEventListener('click', function () {
-    rows.appendChild(tpl.content.cloneNode(true));
-    renumber();
-  });
+  var addBtn = document.getElementById('cfg-add');
+  if (addBtn) {
+    addBtn.addEventListener('click', function () {
+      rows.appendChild(tpl.content.cloneNode(true));
+      renumber();
+    });
+  }
 
   rows.addEventListener('click', function (e) {
     var row = e.target.closest('.cfg-row');
@@ -351,41 +325,23 @@
       renumber();
       return;
     }
-    if (e.target.closest('.cfg-pick')) openPick(row);
     if (e.target.closest('.cfg-test')) testRow(row);
   });
 
-  rows.addEventListener('change', function (e) {
-    var sel = e.target.closest('.cfg-window');
-    if (!sel) return;
-    var custom = sel.closest('.kinput-row').querySelector('.cfg-window-custom');
-    if (custom) {
-      custom.hidden = sel.value !== 'custom';
-      if (!custom.hidden) custom.focus();
-    }
-  });
-
   function testRow(row) {
-    var sel = row.querySelector('select[name=provider_id]');
-    var modelInput = row.querySelector('.cfg-model');
+    var sel = row.querySelector('select[name=model_id]');
     var note = row.querySelector('.cfg-test-note');
     var btn = row.querySelector('.cfg-test');
     if (!sel || !sel.value) {
       if (sel) sel.focus();
-      alert('先在这行选择一个全局配置，再测试模型');
-      return;
-    }
-    if (!modelInput || !modelInput.value.trim()) {
-      if (modelInput) modelInput.focus();
-      alert('先填写要测试的模型名');
+      alert('先在这行选择一个全局配置暴露的模型，再测试');
       return;
     }
     note.classList.remove('ok', 'err');
     note.textContent = '测试中…';
     btn.disabled = true;
     var data = new FormData();
-    data.append('provider_id', sel.value);
-    data.append('model', modelInput.value.trim());
+    data.append('model_id', sel.value);
     data.append('capability', '{{ cap.key }}');
     fetch('/ai-config/model-test', { method: 'POST', body: data })
       .then(function (res) { return res.json(); })
@@ -400,141 +356,6 @@
       })
       .finally(function () { btn.disabled = false; });
   }
-
-  // —— 模型选择弹窗：按该行所选全局配置拉模型列表 ——
-  var modal = document.getElementById('mpick');
-  var searchInput = document.getElementById('mpick-search');
-  var listEl = document.getElementById('mpick-list');
-  var countEl = document.getElementById('mpick-count');
-  var currentRow = null;
-  var currentModels = [];
-  var currentContexts = {};
-
-  function fmtWin(n) {
-    if (n >= 1000000) return (n / 1000000) + 'M';
-    if (n >= 1000) return Math.round(n / 1000) + 'k';
-    return String(n);
-  }
-
-  // 按模型声明的最大上下文生成档位：1M 级 → 200k / 500k / 1M；
-  // 提供商没声明时按 1M 估算（可切「自定义」）。
-  function applyTiers(row, maxContext) {
-    var sel = row.querySelector('.cfg-window');
-    var custom = row.querySelector('.cfg-window-custom');
-    if (!sel || !custom) return;
-    var max = maxContext > 0 ? maxContext : 1000000;
-    var tiers;
-    if (max >= 1000000) {
-      tiers = [200000, 500000, 1000000];
-    } else if (max >= 200000) {
-      tiers = [Math.round(max * 0.2 / 10000) * 10000,
-               Math.round(max * 0.5 / 10000) * 10000, max];
-    } else {
-      tiers = [Math.round(max * 0.25 / 1000) * 1000,
-               Math.round(max * 0.5 / 1000) * 1000, max];
-    }
-    tiers = tiers.filter(function (v, i) { return v > 0 && tiers.indexOf(v) === i; });
-    var current = sel.value === 'custom' ? (parseInt(custom.value, 10) || 0)
-                                         : (parseInt(sel.value, 10) || 0);
-    sel.innerHTML = '';
-    tiers.forEach(function (v, i) {
-      var opt = document.createElement('option');
-      opt.value = String(v);
-      opt.textContent = fmtWin(v) + (i === 0 ? '（默认）' : '');
-      sel.appendChild(opt);
-    });
-    var customOpt = document.createElement('option');
-    customOpt.value = 'custom';
-    customOpt.textContent = '自定义…';
-    sel.appendChild(customOpt);
-    if (current && tiers.indexOf(current) === -1) {
-      sel.value = 'custom';
-      custom.value = current;
-      custom.hidden = false;
-    } else {
-      sel.value = String(current || tiers[0]);
-      custom.hidden = true;
-    }
-  }
-
-  function renderList(filter) {
-    var keyword = (filter || '').trim().toLowerCase();
-    var matched = currentModels.filter(function (m) {
-      return !keyword || m.toLowerCase().indexOf(keyword) !== -1;
-    });
-    listEl.innerHTML = '';
-    if (!matched.length) {
-      var empty = document.createElement('li');
-      empty.className = 'mpick-empty';
-      empty.textContent = currentModels.length
-        ? '（没有匹配「' + filter + '」的模型）'
-        : '（还没有模型列表，可以直接手动输入模型名）';
-      listEl.appendChild(empty);
-    }
-    matched.forEach(function (m) {
-      var li = document.createElement('li');
-      li.textContent = m;
-      var target = currentRow ? currentRow.querySelector('.cfg-model') : null;
-      if (target && m === target.value) li.classList.add('active');
-      li.addEventListener('click', function () {
-        if (target) {
-          target.value = m;
-          target.dispatchEvent(new Event('input', { bubbles: true }));
-          if (currentRow) applyTiers(currentRow, currentContexts[m] || 0);
-        }
-        modal.hidden = true;
-        if (target) target.focus();
-      });
-      listEl.appendChild(li);
-    });
-    countEl.textContent = '共 ' + matched.length + ' 个模型' +
-      (keyword ? '（筛选自 ' + currentModels.length + ' 个）' : '');
-  }
-
-  function openPick(row) {
-    var sel = row.querySelector('select[name=provider_id]');
-    if (!sel || !sel.value) {
-      if (sel) sel.focus();
-      alert('先在这行选择一个全局配置，再选模型');
-      return;
-    }
-    currentRow = row;
-    currentModels = [];
-    currentContexts = {};
-    searchInput.value = '';
-    listEl.innerHTML = '';
-    countEl.textContent = '正在获取模型列表…';
-    modal.hidden = false;
-    searchInput.focus();
-    fetch('/ai-config/models?provider_id=' + encodeURIComponent(sel.value))
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (!data.ok) {
-          countEl.textContent = data.note;
-          return;
-        }
-        currentModels = data.models || [];
-        currentContexts = data.contexts || {};
-        countEl.textContent = data.note;
-        renderList('');
-      })
-      .catch(function () {
-        countEl.textContent = '获取模型列表失败，可以直接手动输入模型名';
-      });
-  }
-
-  searchInput.addEventListener('input', function () {
-    renderList(searchInput.value);
-  });
-  document.getElementById('mpick-close').addEventListener('click', function () {
-    modal.hidden = true;
-  });
-  modal.addEventListener('click', function (e) {
-    if (e.target === modal) modal.hidden = true;
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') modal.hidden = true;
-  });
 })();
 
 // —— 可用工具：勾选状态、右侧说明、计数与全选/清空 ——

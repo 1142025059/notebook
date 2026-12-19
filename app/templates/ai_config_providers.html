@@ -6,7 +6,7 @@
 <div class="page-head">
   <div>
     <h1>全局配置</h1>
-    <p class="muted">每个全局配置只保存名称、接口地址和 API Key（不含模型）；各 AI 能力引用它们，自己选模型并按顺序降级。</p>
+    <p class="muted">每个全局配置保存名称、接口地址和 API Key，并维护一份「暴露模型」白名单（模型名 + 用途 + 上下文窗口）；各 AI 能力只能引用这份白名单里的模型，改一条暴露模型即可全局同步替换。</p>
   </div>
   <a class="btn" href="/ai-config">返回 AI 配置</a>
 </div>
@@ -16,8 +16,9 @@
 
 <div class="cat-grid prov-grid">
   {% for p in providers %}
+  {% set mlist = models_by_provider.get(p.id, []) %}
   <div class="cat-card prov-card" data-provider-id="{{ p.id }}">
-    <div class="cat-open">
+    <a class="cat-open" href="/ai-config/providers/{{ p.id }}">
       <div class="cat-name">{{ p.name }}</div>
       <div>
         <div class="prov-url">{{ p.base_url }}</div>
@@ -27,10 +28,23 @@
         <button type="button" class="btn small prov-test">测试连通性</button>
         <span class="prov-test-note"></span>
       </div>
-      <div class="cat-bottom">
-        <div class="cat-count">{{ refs.get(p.id, 0) }} 处能力引用</div>
+      <div class="prov-models">
+        {% if mlist %}
+          {% for name in mlist[:3] %}
+          <span class="prov-model-chip">{{ name }}</span>
+          {% endfor %}
+          {% if mlist|length > 3 %}<span class="muted">等 {{ mlist|length }} 个</span>{% endif %}
+        {% else %}
+          <span class="muted">还没有暴露模型</span>
+        {% endif %}
       </div>
-    </div>
+      <div class="cat-bottom">
+        <div class="cat-count">
+          {{ model_counts.get(p.id, 0) }} 个暴露模型 · {{ refs.get(p.id, 0) }} 处能力引用
+        </div>
+        <div class="prov-manage-link">管理暴露模型 →</div>
+      </div>
+    </a>
 
     <div class="cat-actions">
       <button type="button" class="icon-btn cat-edit" title="编辑">✎</button>
@@ -126,6 +140,8 @@
 
     var test = e.target.closest('.prov-test');
     if (test) {
+      e.preventDefault();
+      e.stopPropagation();
       var testCard = test.closest('.cat-card');
       var note = testCard.querySelector('.prov-test-note');
       test.disabled = true;

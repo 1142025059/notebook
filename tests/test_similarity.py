@@ -601,6 +601,15 @@ class VectorModelHomeTest(unittest.TestCase):
                 (db.now(), db.now()),
             ).lastrowid
 
+    def add_exposed(self, model: str, kind: str = "embedding", window: int = 200000) -> int:
+        with db.db() as conn:
+            return conn.execute(
+                "INSERT INTO ai_provider_models "
+                "(provider_id, model, kind, context_window, note, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, '', ?, ?)",
+                (self.provider_id, model, kind, window, db.now(), db.now()),
+            ).lastrowid
+
     def tearDown(self):
         self.client.__exit__(None, None, None)
         self.patch.stop()
@@ -617,39 +626,54 @@ class VectorModelHomeTest(unittest.TestCase):
         self.assertEqual(resp.headers["location"], "/similarity")
 
     def test_save_and_show_on_similarity_page(self):
+        model_id = self.add_exposed("qwen3.7-text-embedding")
         resp = self.client.post("/similarity/model", data={
-            "provider_id": str(self.provider_id),
-            "model": "qwen3.7-text-embedding",
+            "model_id": str(model_id),
         }, follow_redirects=False)
         self.assertEqual(resp.status_code, 303)
         self.assertIn("/similarity", resp.headers["location"])
         self.assertIn("qwen3.7-text-embedding", self.client.get("/similarity").text)
         with db.db() as conn:
             rows = conn.execute(
-                "SELECT provider_id, model FROM ai_capability_configs "
-                "WHERE capability = 'similarity_vector'").fetchall()
-        self.assertEqual([(r["provider_id"], r["model"]) for r in rows],
-                         [(self.provider_id, "qwen3.7-text-embedding")])
+                "SELECT c.model_id, m.provider_id, m.model "
+                "FROM ai_capability_configs c JOIN ai_provider_models m ON m.id = c.model_id "
+                "WHERE c.capability = 'similarity_vector'").fetchall()
+        self.assertEqual(
+            [(r["model_id"], r["provider_id"], r["model"]) for r in rows],
+            [(model_id, self.provider_id, "qwen3.7-text-embedding")])
 
     def test_save_replaces_previous_rows(self):
-        for model in ("old-model", "new-model"):
+        ids = [self.add_exposed(model) for model in ("old-embed", "new-embed")]
+        for model_id in ids:
             self.client.post("/similarity/model", data={
-                "provider_id": str(self.provider_id), "model": model,
+                "model_id": str(model_id),
             }, follow_redirects=False)
         with db.db() as conn:
             rows = conn.execute(
-                "SELECT model FROM ai_capability_configs WHERE capability = 'similarity_vector'"
-            ).fetchall()
-        self.assertEqual([r["model"] for r in rows], ["new-model"])
+                "SELECT m.model FROM ai_capability_configs c "
+                "JOIN ai_provider_models m ON m.id = c.model_id "
+                "WHERE c.capability = 'similarity_vector'").fetchall()
+        self.assertEqual([r["model"] for r in rows], ["new-embed"])
 
     def test_rejects_incomplete_form(self):
-        resp = self.client.post("/similarity/model", data={"provider_id": "", "model": "x"},
+        resp = self.client.post("/similarity/model", data={"model_id": ""},
                                 follow_redirects=False)
         self.assertIn("error=", resp.headers["location"])
         resp = self.client.post("/similarity/model",
-                                data={"provider_id": "9999", "model": "x"},
+                                data={"model_id": "9999"},
                                 follow_redirects=False)
         self.assertIn("error=", resp.headers["location"])
+
+    def test_rejects_non_embedding_model(self):
+        chat_id = self.add_exposed("qwen3.8-flash", kind="chat")
+        resp = self.client.post("/similarity/model", data={"model_id": str(chat_id)},
+                                follow_redirects=False)
+        self.assertIn("error=", resp.headers["location"])
+        with db.db() as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) AS c FROM ai_capability_configs "
+                "WHERE capability = 'similarity_vector'").fetchone()["c"]
+        self.assertEqual(count, 0)
 
     def test_busy_run_is_reported_as_note(self):
         """上一轮没跑完时再点按钮：不报错、不重复调模型，只提示等一下。"""

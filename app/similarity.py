@@ -503,21 +503,20 @@ def embedding_model() -> tuple:
     return "", ""
 
 
-def save_embedding_config(provider_id: int, model: str) -> None:
+def save_embedding_config(model_id: int) -> None:
     """保存向量模型：模块只维护一个向量模型，旧的几条一并清掉。
 
-    全局配置（接口地址 / API Key）仍归「AI 配置 · 全局配置」管，这里只记引用，
-    所以相似题页不需要碰 Key，也就不会把密钥散到第二个地方。
+    只引用全局配置暴露的向量模型（model_id），接口地址 / API Key / 模型名 /
+    上下文窗口都归「AI 配置 · 全局配置」管，这里只记引用。
     """
     with db() as conn:
         conn.execute(
             "DELETE FROM ai_capability_configs WHERE capability = ?", ("similarity_vector",))
         conn.execute(
             "INSERT INTO ai_capability_configs "
-            "(capability, scheme, provider_id, model, context_window, sort_order, "
-            " created_at, updated_at) "
-            "VALUES (?, 'default', ?, ?, 0, 0, ?, ?)",
-            ("similarity_vector", provider_id, model, now(), now()),
+            "(capability, scheme, model_id, sort_order, created_at, updated_at) "
+            "VALUES (?, 'default', ?, 0, ?, ?)",
+            ("similarity_vector", model_id, now(), now()),
         )
 
 
@@ -551,7 +550,7 @@ def _index_vectors_locked(conn, limit: int, question_ids: list | None = None) ->
 
     model, _ = embedding_model()
     if not model:
-        return {"error": "还没有配置向量模型，请先在本页选一条全局配置并填写模型名"}
+        return {"error": "还没有配置向量模型，请先到全局配置暴露一个向量模型，再回到本页引用"}
 
     vkey = vector_key(model)
     stored = {

@@ -1,0 +1,433 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}{{ provider.name }} · 全局配置{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/ai-config">AI 配置</a>
+  <span>/</span>
+  <a href="/ai-config/providers">全局配置</a>
+  <span>/</span>
+  <span>{{ provider.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ provider.name }}</h1>
+    <p class="muted">在这里维护这个全局配置对外暴露的模型（模型名 / 用途 / 上下文窗口）。各 AI 能力只能从这份白名单里引用；改一条暴露模型（例如把 1017 换成 1214），所有引用它的能力立即同步生效。</p>
+  </div>
+  <a class="btn" href="/ai-config/providers">返回全局配置</a>
+</div>
+
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+<details class="card aicap">
+  <summary>
+    <span class="aicap-sum-name">接口信息</span>
+    <span class="badge">{{ provider.base_url }}</span>
+  </summary>
+  <div class="aicap-body">
+    <form class="stack prov-detail-form" method="post"
+          action="/ai-config/providers/{{ provider.id }}/update">
+      <input type="hidden" name="return_to" value="detail">
+      <label>名称
+        <input type="text" name="name" value="{{ provider.name }}" maxlength="40" required>
+      </label>
+      <label>接口地址
+        <input type="text" name="base_url" value="{{ provider.base_url }}"
+               placeholder="https://api.deepseek.com/v1" required>
+      </label>
+      <label>API Key
+        <div class="kinput-row">
+          <input type="password" class="prov-key-input" name="api_key"
+                 value="{{ provider.api_key }}" autocomplete="off" required>
+          <button type="button" class="btn small prov-key-toggle">显示</button>
+          <button type="button" class="btn small prov-test">测试连通性</button>
+        </div>
+      </label>
+      <div class="prov-test-note"></div>
+      <div class="aicap-actions">
+        <button class="btn primary small" type="submit">保存接口信息</button>
+      </div>
+    </form>
+  </div>
+</details>
+
+<section class="card">
+  <div class="section-head-row">
+    <div>
+      <h2 class="section-title">暴露的模型</h2>
+      <p class="muted">
+        这份清单是该全局配置唯一能被 AI 能力引用的模型集合。替换模型只需编辑对应条目并保存（点「选择模型」可从接口拉取模型列表并带出上下文档位），所有引用它的能力自动跟着换，不用逐个能力改。
+      </p>
+    </div>
+    <span class="badge badge-mastered">{{ models|length }} 个模型</span>
+  </div>
+
+  {% if models %}
+  <div class="pmodel-list">
+    {% for m in models %}
+    <div class="pmodel-card">
+      <div class="pmodel-main">
+        <div class="pmodel-head">
+          <span class="pmodel-name">{{ m.model }}</span>
+          <span class="badge aicap-kind">{{ m.kind_label }}</span>
+          <span class="badge">上下文 {{ m.window_label }}</span>
+          {% if m.note %}<span class="pmodel-note">{{ m.note }}</span>{% endif %}
+        </div>
+        <div class="pmodel-refs">
+          {% if m.ref_count %}
+          被 {{ m.ref_count }} 处能力配置引用：{{ m.ref_names|join('、') }}
+          {% else %}
+          <span class="muted">未被任何能力引用</span>
+          {% endif %}
+        </div>
+        <div class="pmodel-test-row">
+          <button type="button" class="btn small pmodel-test" data-model-id="{{ m.id }}">测试模型</button>
+          <span class="pmodel-test-note"></span>
+        </div>
+      </div>
+      <div class="pmodel-actions">
+        <button type="button" class="btn small pmodel-edit">编辑 / 替换</button>
+        <form method="post" action="/ai-config/providers/{{ provider.id }}/models/{{ m.id }}/delete"
+              onsubmit="return confirm('确定删除暴露模型「{{ m.model }}」？被能力引用时无法删除。')">
+          <button class="btn small danger" type="submit" {% if m.ref_count %}disabled title="先到对应能力页取消引用"{% endif %}>删除</button>
+        </form>
+      </div>
+
+      <form class="pmodel-edit-form stack" method="post"
+            action="/ai-config/providers/{{ provider.id }}/models/{{ m.id }}/update" hidden>
+        <label>模型名
+          <div class="kinput-row">
+            <input type="text" class="pmodel-model-input" name="model" value="{{ m.model }}"
+                   maxlength="120" autocomplete="off" required>
+            <button type="button" class="btn small pmodel-pick" data-provider-id="{{ provider.id }}">选择模型</button>
+          </div>
+        </label>
+        <label>用途
+          <select name="kind">
+            {% for k, label in kind_labels.items() %}
+            <option value="{{ k }}" {% if m.kind == k %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>上下文窗口
+          <div class="kinput-row">
+            <select name="context_window" class="pmodel-window">
+              {% for value, label in context_tiers %}
+              <option value="{{ value }}" {% if m.window_select == value|string %}selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+              <option value="custom" {% if m.window_select == 'custom' %}selected{% endif %}>自定义…</option>
+            </select>
+            <input type="number" class="pmodel-window-custom" name="context_window_custom"
+                   min="1" max="10000000" step="1024" value="{{ m.window_custom }}" placeholder="tokens"
+                   {% if m.window_select != 'custom' %}hidden{% endif %}>
+          </div>
+        </label>
+        <label>备注（可选）
+          <input type="text" name="note" value="{{ m.note }}" maxlength="120"
+                 placeholder="如 支持视觉 / 便宜快">
+        </label>
+        {% if m.ref_count %}
+        <p class="src-note">
+          保存后立即影响引用它的 {{ m.ref_count }} 处能力配置（{{ m.ref_names|join('、') }}），无需逐个能力修改。
+        </p>
+        {% endif %}
+        <div class="aicap-actions">
+          <button class="btn primary small" type="submit">保存并同步引用</button>
+          <button class="btn small pmodel-cancel" type="button">取消</button>
+        </div>
+      </form>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="flash">还没有暴露任何模型。先在下面添加一个，各 AI 能力才能引用到这个全局配置的模型。</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2 class="section-title">＋ 新增暴露模型</h2>
+  <p class="muted">添加后就能在对应能力（或相似题向量模型）的配置里选到；用途决定它出现在哪类能力的下拉里。</p>
+  <form class="pmodel-new-form stack" method="post"
+        action="/ai-config/providers/{{ provider.id }}/models">
+    <label>模型名
+      <div class="kinput-row">
+        <input type="text" class="pmodel-model-input" name="model"
+               placeholder="如 deepseek-v4.1-flash-1214" maxlength="120" autocomplete="off" required>
+        <button type="button" class="btn small pmodel-pick" data-provider-id="{{ provider.id }}">选择模型</button>
+      </div>
+    </label>
+    <label>用途
+      <select name="kind">
+        {% for k, label in kind_labels.items() %}
+        <option value="{{ k }}">{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>上下文窗口
+      <div class="kinput-row">
+        <select name="context_window" class="pmodel-window">
+          {% for value, label in context_tiers %}
+          <option value="{{ value }}" {% if loop.first %}selected{% endif %}>{{ label }}{% if loop.first %}（默认）{% endif %}</option>
+          {% endfor %}
+          <option value="custom">自定义…</option>
+        </select>
+        <input type="number" class="pmodel-window-custom" name="context_window_custom"
+               min="1" max="10000000" step="1024" placeholder="tokens" hidden>
+      </div>
+    </label>
+    <label>备注（可选）
+      <input type="text" name="note" maxlength="120" placeholder="如 支持视觉 / 便宜快">
+    </label>
+    <div class="aicap-actions">
+      <button class="btn primary small" type="submit">添加暴露模型</button>
+    </div>
+  </form>
+</section>
+
+<div class="mpick" id="mpick" hidden>
+  <div class="mpick-panel">
+    <div class="mpick-head">
+      <div class="mpick-title-row">
+        <strong>选择模型</strong>
+        <button type="button" class="icon-btn" id="mpick-close" title="关闭">✕</button>
+      </div>
+      <input type="text" id="mpick-search" placeholder="输入关键字筛选，如 qwen / flash / glm" autocomplete="off">
+    </div>
+    <ul class="mpick-list" id="mpick-list"></ul>
+    <div class="mpick-foot"><span id="mpick-count" class="muted"></span></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // —— 接口信息：显示 Key / 测试连通性 ——
+  var infoForm = document.querySelector('.prov-detail-form');
+  if (infoForm) {
+    infoForm.addEventListener('click', function (e) {
+      var toggle = e.target.closest('.prov-key-toggle');
+      if (toggle) {
+        var keyInput = toggle.closest('.kinput-row').querySelector('.prov-key-input');
+        var show = keyInput.type === 'password';
+        keyInput.type = show ? 'text' : 'password';
+        toggle.textContent = show ? '隐藏' : '显示';
+        return;
+      }
+      var test = e.target.closest('.prov-test');
+      if (test) {
+        var note = document.querySelector('.prov-test-note');
+        test.disabled = true;
+        note.classList.remove('ok', 'err');
+        note.textContent = '测试中…';
+        fetch('/ai-config/providers/{{ provider.id }}/test', { method: 'POST' })
+          .then(function (res) { return res.json(); })
+          .then(function (r) {
+            note.textContent = (r.ok ? '可用 · ' : '不可用 · ') +
+              (r.ms ? r.ms + 'ms · ' : '') + r.note;
+            note.classList.add(r.ok ? 'ok' : 'err');
+          })
+          .catch(function () {
+            note.textContent = '测试请求失败，请重试';
+            note.classList.add('err');
+          })
+          .finally(function () { test.disabled = false; });
+      }
+    });
+  }
+
+  // —— 暴露模型列表：编辑 / 测试 / 取消 ——
+  document.addEventListener('click', function (e) {
+    var edit = e.target.closest('.pmodel-edit');
+    if (edit) {
+      var card = edit.closest('.pmodel-card');
+      card.classList.add('editing');
+      var form = card.querySelector('.pmodel-edit-form');
+      form.hidden = false;
+      var input = form.querySelector('.pmodel-model-input');
+      input.focus();
+      input.select();
+      return;
+    }
+    var cancel = e.target.closest('.pmodel-cancel');
+    if (cancel) {
+      var editCard = cancel.closest('.pmodel-card');
+      editCard.classList.remove('editing');
+      editCard.querySelector('.pmodel-edit-form').hidden = true;
+      return;
+    }
+    var test = e.target.closest('.pmodel-test');
+    if (test) {
+      var note = test.closest('.pmodel-main').querySelector('.pmodel-test-note');
+      note.classList.remove('ok', 'err');
+      note.textContent = '测试中…';
+      test.disabled = true;
+      var data = new FormData();
+      data.append('model_id', test.dataset.modelId);
+      fetch('/ai-config/model-test', { method: 'POST', body: data })
+        .then(function (res) { return res.json(); })
+        .then(function (r) {
+          note.textContent = (r.ok ? '可用 · ' : '不可用 · ') +
+            (r.ms ? r.ms + 'ms · ' : '') + r.note;
+          note.classList.add(r.ok ? 'ok' : 'err');
+        })
+        .catch(function () {
+          note.textContent = '测试请求失败，请重试';
+          note.classList.add('err');
+        })
+        .finally(function () { test.disabled = false; });
+    }
+  });
+
+  // —— 自定义上下文窗口输入框显隐 ——
+  document.addEventListener('change', function (e) {
+    var sel = e.target.closest('.pmodel-window');
+    if (!sel) return;
+    var custom = sel.closest('.kinput-row').querySelector('.pmodel-window-custom');
+    if (custom) {
+      custom.hidden = sel.value !== 'custom';
+      if (!custom.hidden) custom.focus();
+    }
+  });
+
+  // —— 模型选择弹窗：按该全局配置拉 /models 列表，选完带出上下文档位 ——
+  var modal = document.getElementById('mpick');
+  var searchInput = document.getElementById('mpick-search');
+  var listEl = document.getElementById('mpick-list');
+  var countEl = document.getElementById('mpick-count');
+  var currentForm = null;
+  var currentModels = [];
+  var currentContexts = {};
+
+  function fmtWin(n) {
+    if (n >= 1000000) return (n / 1000000) + 'M';
+    if (n >= 1000) return Math.round(n / 1000) + 'k';
+    return String(n);
+  }
+
+  // 按模型声明的最大上下文生成档位：1M 级 → 200k / 500k / 1M；
+  // 提供商没声明时按 1M 估算（可切「自定义」）。
+  function applyTiers(form, maxContext) {
+    var sel = form.querySelector('.pmodel-window');
+    var custom = form.querySelector('.pmodel-window-custom');
+    if (!sel || !custom) return;
+    var max = maxContext > 0 ? maxContext : 1000000;
+    var tiers;
+    if (max >= 1000000) {
+      tiers = [200000, 500000, 1000000];
+    } else if (max >= 200000) {
+      tiers = [Math.round(max * 0.2 / 10000) * 10000,
+               Math.round(max * 0.5 / 10000) * 10000, max];
+    } else {
+      tiers = [Math.round(max * 0.25 / 1000) * 1000,
+               Math.round(max * 0.5 / 1000) * 1000, max];
+    }
+    tiers = tiers.filter(function (v, i) { return v > 0 && tiers.indexOf(v) === i; });
+    var current = sel.value === 'custom' ? (parseInt(custom.value, 10) || 0)
+                                         : (parseInt(sel.value, 10) || 0);
+    sel.innerHTML = '';
+    tiers.forEach(function (v, i) {
+      var opt = document.createElement('option');
+      opt.value = String(v);
+      opt.textContent = fmtWin(v) + (i === 0 ? '（默认）' : '');
+      sel.appendChild(opt);
+    });
+    var customOpt = document.createElement('option');
+    customOpt.value = 'custom';
+    customOpt.textContent = '自定义…';
+    sel.appendChild(customOpt);
+    if (current && tiers.indexOf(current) === -1) {
+      sel.value = 'custom';
+      custom.value = current;
+      custom.hidden = false;
+    } else {
+      sel.value = String(current || tiers[0]);
+      custom.hidden = true;
+    }
+  }
+
+  function renderList(filter) {
+    var keyword = (filter || '').trim().toLowerCase();
+    var matched = currentModels.filter(function (m) {
+      return !keyword || m.toLowerCase().indexOf(keyword) !== -1;
+    });
+    listEl.innerHTML = '';
+    if (!matched.length) {
+      var empty = document.createElement('li');
+      empty.className = 'mpick-empty';
+      empty.textContent = currentModels.length
+        ? '（没有匹配「' + filter + '」的模型）'
+        : '（还没有模型列表，可以直接手动输入模型名）';
+      listEl.appendChild(empty);
+    }
+    matched.forEach(function (m) {
+      var li = document.createElement('li');
+      li.textContent = m;
+      var target = currentForm ? currentForm.querySelector('.pmodel-model-input') : null;
+      if (target && m === target.value) li.classList.add('active');
+      li.addEventListener('click', function () {
+        if (currentForm) {
+          if (target) {
+            target.value = m;
+            target.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          var kindSel = currentForm.querySelector('select[name=kind]');
+          if (kindSel) {
+            var isEmbed = m.toLowerCase().indexOf('embed') !== -1;
+            kindSel.value = isEmbed ? 'embedding' : 'chat';
+          }
+          applyTiers(currentForm, currentContexts[m] || 0);
+        }
+        modal.hidden = true;
+        if (target) target.focus();
+      });
+      listEl.appendChild(li);
+    });
+    countEl.textContent = '共 ' + matched.length + ' 个模型' +
+      (keyword ? '（筛选自 ' + currentModels.length + ' 个）' : '');
+  }
+
+  document.addEventListener('click', function (e) {
+    var btn = e.target.closest('.pmodel-pick');
+    if (!btn) return;
+    currentForm = btn.closest('form');
+    currentModels = [];
+    currentContexts = {};
+    searchInput.value = '';
+    listEl.innerHTML = '';
+    countEl.textContent = '正在获取模型列表…';
+    modal.hidden = false;
+    searchInput.focus();
+    fetch('/ai-config/models?provider_id=' + encodeURIComponent(btn.dataset.providerId))
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (!data.ok) {
+          countEl.textContent = data.note;
+          return;
+        }
+        currentModels = data.models || [];
+        currentContexts = data.contexts || {};
+        countEl.textContent = data.note;
+        renderList('');
+      })
+      .catch(function () {
+        countEl.textContent = '获取模型列表失败，可以直接手动输入模型名';
+      });
+  });
+
+  searchInput.addEventListener('input', function () {
+    renderList(searchInput.value);
+  });
+  document.getElementById('mpick-close').addEventListener('click', function () {
+    modal.hidden = true;
+  });
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal) modal.hidden = true;
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') modal.hidden = true;
+  });
+})();
+</script>
+{% endblock %}

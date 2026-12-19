@@ -84,30 +84,35 @@
 <section class="card">
   <h2 class="section-title">语义召回使用的向量模型</h2>
   <p class="muted">
-    语义这一路要调 <code>/embeddings</code> 给题干生成向量。向量模型只在这里用得上，
-    所以由相似题自己维护：全局配置（接口地址 / API Key）在「AI 配置」里建，这里选一条 + 填模型名。
+    语义这一路要调 <code>/embeddings</code> 给题干生成向量。向量模型只能从全局配置暴露的「向量模型」里引用：
+    先到 <a href="/ai-config/providers">AI 配置 · 全局配置</a> 点开对应提供商，在「暴露的模型」里添加用途为「向量模型」的条目；
+    在这里选中即可——模型名 / 上下文窗口 / 地址 / Key 都由全局配置统一维护，换模型也在那边改一条就全局生效。
   </p>
 
+  {% if model_groups %}
   <form class="sim-model-form" method="post" action="/similarity/model">
-    <label>全局配置
-      <select name="provider_id">
-        <option value="">选择全局配置</option>
-        {% for p in providers %}
-        <option value="{{ p.id }}" {% if model_config.provider_id == p.id %}selected{% endif %}>{{ p.name }}</option>
+    <label>引用全局暴露的向量模型
+      <select name="model_id" id="sim-model-select">
+        <option value="">选择全局配置暴露的向量模型</option>
+        {% for g in model_groups %}
+        <optgroup label="{{ g.name }}">
+          {% for m in g.models %}
+          <option value="{{ m.id }}" {% if model_config.model_id == m.id %}selected{% endif %}>{{ m.model }} · 上下文 {{ m.window_label }}</option>
+          {% endfor %}
+        </optgroup>
         {% endfor %}
       </select>
     </label>
-    <label>模型
-      <div class="kinput-row">
-        <input type="text" name="model" id="sim-model-input" value="{{ model_config.model or '' }}"
-               list="sim-model-options" placeholder="如 qwen3.7-text-embedding" autocomplete="off">
-        <button type="button" class="btn small" id="sim-model-test">测试</button>
-      </div>
-    </label>
+    <button type="button" class="btn small" id="sim-model-test">测试</button>
     <button class="btn primary small" type="submit">保存配置</button>
     <div class="sim-model-note" id="sim-model-note"></div>
   </form>
-  <datalist id="sim-model-options"></datalist>
+  {% else %}
+  <p class="flash err">
+    还没有暴露任何向量模型。去 <a href="/ai-config/providers">全局配置</a> 点开对应提供商，
+    添加一个用途为「向量模型」的暴露模型后再回来引用。
+  </p>
+  {% endif %}
 
   <p class="src-note">
     {% if model %}
@@ -163,43 +168,17 @@ document.querySelectorAll('form[data-busy]').forEach(function (form) {
 (function () {
   var form = document.querySelector('.sim-model-form');
   if (!form) return;
-  var sel = form.querySelector('select[name=provider_id]');
-  var input = document.getElementById('sim-model-input');
+  var sel = document.getElementById('sim-model-select');
   var testBtn = document.getElementById('sim-model-test');
   var note = document.getElementById('sim-model-note');
-  var options = document.getElementById('sim-model-options');
-
-  // 模型名不用背：选中全局配置后拉一次 /models 当输入建议，仍然可以手输
-  var loadedFor = '';
-  function loadModels() {
-    if (!sel.value || loadedFor === sel.value) return;
-    loadedFor = sel.value;
-    fetch('/ai-config/models?provider_id=' + encodeURIComponent(sel.value))
-      .then(function (res) { return res.json(); })
-      .then(function (data) {
-        if (!data.ok) { loadedFor = ''; return; }
-        options.innerHTML = '';
-        (data.models || []).forEach(function (m) {
-          var opt = document.createElement('option');
-          opt.value = m;
-          options.appendChild(opt);
-        });
-      })
-      .catch(function () { loadedFor = ''; });
-  }
-  sel.addEventListener('change', loadModels);
-  input.addEventListener('focus', loadModels);
 
   testBtn.addEventListener('click', function () {
     if (!sel.value) { sel.focus(); return; }
-    var model = input.value.trim();
-    if (!model) { input.focus(); return; }
     note.classList.remove('ok', 'err');
     note.textContent = '测试中…';
     testBtn.disabled = true;
     var data = new FormData();
-    data.append('provider_id', sel.value);
-    data.append('model', model);
+    data.append('model_id', sel.value);
     data.append('capability', 'similarity_vector');
     fetch('/ai-config/model-test', { method: 'POST', body: data })
       .then(function (res) { return res.json(); })

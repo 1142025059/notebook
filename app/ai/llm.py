@@ -1,8 +1,10 @@
 """通用 LLM 调用封装 + AI 能力配置读取。
 
-每个 AI 能力在 capabilities.py 登记档案，在 ai_configs 表里保存一份自己的
-调用配置（接口地址 / API Key / 模型）。能力之间互不继承，没有全局默认，
-也没有 .env 兜底：配置不完整的能力直接不可用，调用时报错提示到 AI 配置页补全。
+每个 AI 能力在 capabilities.py 登记档案，在 ai_capability_configs 表里只保存
+对全局配置暴露模型的引用（model_id）；接口地址 / API Key 在 ai_providers，
+模型名 / 用途 / 上下文窗口在 ai_provider_models（全局配置的暴露模型白名单）。
+能力之间互不继承，没有 .env 兜底：没有引用任何暴露模型的能力直接不可用，
+调用时报错提示到「AI 配置」页补全。
 """
 
 import hashlib
@@ -17,7 +19,7 @@ from pathlib import Path
 
 from ..db import db, now
 from .capabilities import (get_capability, get_default_scheme, get_prompt_role,
-                           get_prompt_roles, get_scheme, get_schemes)
+                           get_prompt_roles, get_scheme, get_schemes, uses_embeddings)
 from . import usage as usage_log
 from .context import DEFAULT_CONTEXT_BUDGET
 
@@ -165,6 +167,57 @@ def get_provider(provider_id: int) -> dict | None:
     return dict(row) if row is not None else None
 
 
+MODEL_KIND_CHAT = "chat"
+MODEL_KIND_EMBEDDING = "embedding"
+MODEL_KIND_LABELS = {MODEL_KIND_CHAT: "对话模型", MODEL_KIND_EMBEDDING: "向量模型"}
+
+
+def capability_model_kind(capability: str) -> str:
+    """该能力需要哪类模型：向量能力用 embedding，其余都是对话模型。"""
+    return MODEL_KIND_EMBEDDING if uses_embeddings(capability) else MODEL_KIND_CHAT
+
+
+def get_exposed_models(provider_id: int | None = None, kind: str = "") -> list[dict]:
+    """全局配置暴露的模型白名单（含所属全局配置的地址 / Key），按提供商、id 排序。
+
+    能力配置只能引用这里的条目；provider_id / kind 传入时按条件筛选。
+    """
+    sql = (
+        "SELECT m.id, m.provider_id, m.model, m.kind, m.context_window, m.note, "
+        "       m.created_at, m.updated_at, "
+        "       p.name AS provider_name, p.base_url, p.api_key "
+        "FROM ai_provider_models m JOIN ai_providers p ON p.id = m.provider_id "
+    )
+    where = []
+    params: list = []
+    if provider_id is not None:
+        where.append("m.provider_id = ?")
+        params.append(provider_id)
+    if kind:
+        where.append("m.kind = ?")
+        params.append(kind)
+    if where:
+        sql += "WHERE " + " AND ".join(where) + " "
+    sql += "ORDER BY m.provider_id, m.id"
+    with db() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_exposed_model(model_id: int) -> dict | None:
+    """单条暴露模型（含所属全局配置的地址 / Key）。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT m.id, m.provider_id, m.model, m.kind, m.context_window, m.note, "
+            "       m.created_at, m.updated_at, "
+            "       p.name AS provider_name, p.base_url, p.api_key "
+            "FROM ai_provider_models m JOIN ai_providers p ON p.id = m.provider_id "
+            "WHERE m.id = ?",
+            (model_id,),
+        ).fetchone()
+    return dict(row) if row is not None else None
+
+
 def get_active_scheme(capability: str) -> str:
     """该能力当前使用的方案；没有设置或设置无效时回落到默认方案。"""
     with db() as conn:
@@ -201,13 +254,20 @@ def _scheme_label(capability: str, scheme: str) -> str:
 
 
 def get_capability_configs(capability: str, scheme: str | None = None) -> list[dict]:
-    """某能力某方案的 API 配置，按优先顺序（sort_order, id）返回，含所引用的全局配置。"""
+    """某能力某方案的模型引用，按优先顺序（sort_order, id）返回。
+
+    能力配置只存 model_id，模型名 / 上下文窗口 / 提供商都从全局暴露模型读取，
+    所以全局改一条暴露模型，这里返回的内容立即跟着变。
+    """
     scheme = _resolve_scheme(capability, scheme)
     with db() as conn:
         rows = conn.execute(
-            "SELECT c.id, c.capability, c.scheme, c.provider_id, c.model, c.context_window, "
-            "       c.sort_order, p.name AS provider_name, p.base_url, p.api_key "
-            "FROM ai_capability_configs c JOIN ai_providers p ON p.id = c.provider_id "
+            "SELECT c.id, c.capability, c.scheme, c.model_id, c.sort_order, "
+            "       m.provider_id, m.model, m.context_window, m.kind AS model_kind, "
+            "       p.name AS provider_name, p.base_url, p.api_key "
+            "FROM ai_capability_configs c "
+            "JOIN ai_provider_models m ON m.id = c.model_id "
+            "JOIN ai_providers p ON p.id = m.provider_id "
             "WHERE c.capability = ? AND c.scheme = ? ORDER BY c.sort_order, c.id",
             (capability, scheme),
         ).fetchall()
@@ -235,7 +295,7 @@ def resolve_configs(capability: str, scheme: str | None = None) -> list[tuple[st
     if not configs:
         raise AIError(
             f"AI 能力「{name}」{_scheme_label(capability, scheme)}尚未配置完整"
-            "（至少需要一条「全局配置 + 模型」），请到「AI 配置」页配置"
+            "（至少需要一条全局配置暴露模型的引用），请到「AI 配置」页配置"
         )
     return [(c["base_url"].rstrip("/"), c["api_key"], c["model"]) for c in configs]
 
