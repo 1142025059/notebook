@@ -394,10 +394,12 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
     summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
-    -- 知识总结 AI 问答：首轮选定的召回策略与是否回答，选定后整场会话锁定；
-    -- 「清空记录」清空消息时一并复位。retrieval_mode 为空表示未选（按全文）。
+    -- 知识总结 AI 问答：首轮选定的召回策略、是否回答与检索题目数量，选定后整场
+    -- 会话锁定；「清空记录」清空消息时一并复位。retrieval_mode 为空表示未选（按全文）；
+    -- answer_enabled=0 是检索模式（不调模型），=1 是问答模式；top_k 默认 TOP1。
     retrieval_mode TEXT NOT NULL DEFAULT '',
     answer_enabled INTEGER NOT NULL DEFAULT 1,
+    top_k INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -415,7 +417,7 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     completion_tokens INTEGER NOT NULL DEFAULT 0,
     -- 本轮计费快照（JSON）：模型、缓存命中/未命中 token、单价、各项金额、窗口占比
     billing           TEXT NOT NULL DEFAULT '',
-    -- RAG 召回题目引用（JSON）：模式、题目、章节、分数；全文模式为空
+    -- RAG 召回题目引用（JSON）：模式、TOP-K 题目列表（含正文）与分数；全文模式为空
     recall            TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
@@ -760,6 +762,10 @@ def _migrate_rag(conn: sqlite3.Connection) -> None:
         if "answer_enabled" not in cols:
             conn.execute(
                 "ALTER TABLE qa_sessions ADD COLUMN answer_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        if "top_k" not in cols:
+            conn.execute(
+                "ALTER TABLE qa_sessions ADD COLUMN top_k INTEGER NOT NULL DEFAULT 1"
             )
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_chat_messages)")}
     if cols and "recall" not in cols:

@@ -1154,23 +1154,10 @@ window.nbChatPanel = function (opts) {
     return div;
   }
 
-  // RAG 召回题目引用卡片（与 summary_detail.html 历史消息里的结构一致）
-  function recallCard(recall) {
-    if (!recall || !recall.title) return null;
-    var div = document.createElement('div');
-    div.className = 'chat-recall';
-    var head = document.createElement('div');
-    head.className = 'recall-head';
-    var badge = document.createElement('span');
-    badge.className = 'recall-badge';
-    badge.textContent = '召回题目';
-    var title = document.createElement('span');
-    title.className = 'recall-title';
-    title.textContent = recall.title;
-    head.appendChild(badge);
-    head.appendChild(title);
-    var meta = document.createElement('div');
-    meta.className = 'recall-meta';
+  // 召回题目入口列表（与 summary_detail.html 历史消息里的结构一致）：
+  // 每道题默认折叠成一行入口，点开后是「题目 + 对应的回答」（文章里该题目的原文）。
+  // recall.items 是 TOP-K 列表；旧消息只有单条引用字段，按一条无正文的入口兼容。
+  function recallMeta(recall) {
     var parts = [];
     if (recall.mode_label) parts.push(recall.mode_label);
     if (recall.section) parts.push(recall.section);
@@ -1180,10 +1167,75 @@ window.nbChatPanel = function (opts) {
     if (recall.vector !== null && recall.vector !== undefined) {
       parts.push('向量 ' + Number(recall.vector).toFixed(3));
     }
-    meta.textContent = parts.join(' · ');
-    div.appendChild(head);
-    div.appendChild(meta);
-    return div;
+    return parts.join(' · ');
+  }
+
+  function recallMarkdown(src) {
+    if (window.marked && window.marked.parse) {
+      try { return window.marked.parse(src || ''); } catch (_) {}
+    }
+    var tmp = document.createElement('div');
+    tmp.textContent = src || '';
+    return tmp.innerHTML;
+  }
+
+  function recallCard(recall) {
+    if (!recall) return null;
+    var items = Array.isArray(recall.items) ? recall.items.slice() : [];
+    if (!items.length && recall.title) items = [recall];
+    items = items.filter(function (item) { return item && item.title; });
+    if (!items.length) return null;
+    var wrap = document.createElement('div');
+    wrap.className = 'chat-recall-list';
+    var total = items.length;
+    items.forEach(function (item, idx) {
+      var hasBody = !!(item.content && String(item.content).trim());
+      var card = document.createElement(hasBody ? 'details' : 'div');
+      card.className = 'chat-recall' + (hasBody ? '' : ' static');
+      var head = document.createElement(hasBody ? 'summary' : 'div');
+      head.className = hasBody ? 'recall-summary' : 'recall-static';
+      var row = document.createElement('div');
+      row.className = 'recall-head';
+      var badge = document.createElement('span');
+      badge.className = 'recall-badge';
+      badge.textContent = total > 1 ? ('召回题目 ' + (idx + 1) + '/' + total) : '召回题目';
+      var title = document.createElement('span');
+      title.className = 'recall-title';
+      title.textContent = item.title;
+      row.appendChild(badge);
+      row.appendChild(title);
+      if (hasBody) {
+        var caret = document.createElement('span');
+        caret.className = 'recall-caret';
+        caret.setAttribute('aria-hidden', 'true');
+        caret.textContent = '▸';
+        row.appendChild(caret);
+      }
+      head.appendChild(row);
+      var metaText = recallMeta(item);
+      if (metaText) {
+        var meta = document.createElement('div');
+        meta.className = 'recall-meta';
+        meta.textContent = metaText;
+        head.appendChild(meta);
+      }
+      card.appendChild(head);
+      if (hasBody) {
+        var body = document.createElement('div');
+        body.className = 'recall-body';
+        var q = document.createElement('div');
+        q.className = 'recall-q';
+        q.textContent = item.title;
+        var ans = document.createElement('div');
+        ans.className = 'recall-answer md';
+        ans.innerHTML = recallMarkdown(item.content);
+        body.appendChild(q);
+        body.appendChild(ans);
+        card.appendChild(body);
+      }
+      wrap.appendChild(card);
+    });
+    return wrap;
   }
 
   form.addEventListener('submit', function (e) {
@@ -1304,13 +1356,17 @@ window.nbChatPanel = function (opts) {
           finished = true;
           if (typing) { typing.remove(); typing = null; }
           finishThink();
-          if (!recallEl && data.recall && data.recall.title) {
+          if (!recallEl && data.recall && (data.recall.title || data.recall.items)) {
             recallEl = recallCard(data.recall);
             if (recallEl) log.appendChild(recallEl);
           }
-          if (!stream) stream = nbStreamBubble(log);   // 没走增量时直接出全文
-          stream.finish(data.reply);
-          if (window.nbBillAttach && data.billing) window.nbBillAttach(stream.el, data.billing);
+          // 检索模式不展开正文：reply 为空时不建空气泡，只留上面的题目入口
+          if (stream) stream.finish(data.reply);
+          else if (data.reply) {
+            stream = nbStreamBubble(log);
+            stream.finish(data.reply);
+          }
+          if (stream && window.nbBillAttach && data.billing) window.nbBillAttach(stream.el, data.billing);
           if (data.question_saved && opts.savedHint) hint(opts.savedHint);
           if (data.usage) {
             if (opts.ctxUsage && opts.ctxUsage.nbSetUsage) opts.ctxUsage.nbSetUsage(data.usage);

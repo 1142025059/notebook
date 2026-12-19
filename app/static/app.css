@@ -1448,8 +1448,38 @@ details.aicap { padding: 0; }
 .think-pill.on::before { background: currentColor; }
 .think-pill:disabled { opacity: .45; cursor: not-allowed; }
 .think-pill:disabled:hover { color: var(--muted); border-color: var(--border); }
+.think-pill[hidden] { display: none; }
 
-/* 知识总结 AI 问答：召回策略下拉 + 是否回答开关（与深度思考并排的胶囊按钮） */
+/* 知识总结 AI 问答：模式分段切换（检索模式 / 问答模式） */
+.qa-mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+}
+.qa-mode-btn {
+  padding: 2px 11px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.qa-mode-btn:hover { color: var(--text); }
+.qa-mode-btn.on {
+  background: var(--surface);
+  color: var(--primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .1);
+}
+.qa-mode-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+/* 知识总结 AI 问答：检索策略 / 题目数量下拉（与深度思考并排的胶囊按钮） */
 .rag-picker { position: relative; display: inline-flex; }
 .rag-pill {
   display: inline-flex;
@@ -1503,10 +1533,16 @@ details.aicap { padding: 0; }
 .rag-option:hover { background: var(--bg); }
 .rag-option.on { color: var(--primary); background: var(--primary-soft); font-weight: 500; }
 
-/* RAG 召回题目引用：回答 / 思考块上方的引用卡片 */
-.chat-recall {
+/* RAG 召回题目入口：默认折叠成一行，点开后是「题目 + 对应的回答」 */
+.chat-recall-list {
   align-self: flex-start;
   max-width: 78%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.chat-recall {
+  max-width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
@@ -1515,6 +1551,14 @@ details.aicap { padding: 0; }
   font-size: 13px;
   line-height: 1.55;
 }
+.chat-recall.static { align-self: flex-start; max-width: 78%; }
+.chat-recall > summary.recall-summary {
+  list-style: none;
+  cursor: pointer;
+  outline: none;
+}
+.chat-recall > summary.recall-summary::-webkit-details-marker { display: none; }
+.chat-recall > summary.recall-summary:hover .recall-title { color: var(--primary); }
 .recall-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .recall-badge {
   flex: none;
@@ -1526,7 +1570,32 @@ details.aicap { padding: 0; }
   font-weight: 500;
 }
 .recall-title { color: var(--text); font-weight: 500; }
+.recall-caret {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform .15s ease;
+}
+.chat-recall[open] .recall-caret { transform: rotate(90deg); }
 .recall-meta { margin-top: 2px; color: var(--muted); font-size: 12px; word-break: break-word; }
+.chat-recall[open] { border-color: #c9d8fb; border-left-color: var(--primary); }
+.recall-body {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.recall-q { margin-bottom: 4px; color: var(--text); font-weight: 600; font-size: 14px; }
+.recall-answer > :first-child { margin-top: 0; }
+.recall-answer > :last-child { margin-bottom: 0; }
+.recall-answer pre { overflow-x: auto; padding: 8px 10px; border-radius: 6px; background: #f1f3f6; font-size: 12.5px; }
+.recall-answer code { font-family: "Cascadia Code", Consolas, Menlo, monospace; }
+.recall-answer pre code { padding: 0; background: none; }
+.recall-answer table { border-collapse: collapse; }
+.recall-answer th,
+.recall-answer td { border: 1px solid var(--border); padding: 4px 8px; }
 .chat-input-row textarea {
   flex: 1;
   min-width: 0;
@@ -2286,6 +2355,7 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   background: transparent;
 }
 .qa-foot { margin: 0; padding: 0 14px 10px; font-size: 12px; }
+.qa-modal .chat-tools { flex-wrap: wrap; row-gap: 6px; }
 
 /* 右键引用选中内容：显示在输入框上方的引用条，发送时随提问一起下发 */
 .qa-context {

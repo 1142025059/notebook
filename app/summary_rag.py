@@ -5,7 +5,7 @@
 - BM25 纯本地计算（jieba 分词，标题加权），不依赖外部服务。
 - 向量召回用本地 bge-m3（transformers + torch，CPU 可跑），按篇缓存到
   summary_rag_index 表，正文 hash 或模型变化时重算，不调用任何 API。
-- 混合召回用 RRF 融合 BM25 与向量两路排名；目前只取 TOP1 作为召回题目引用。
+- 混合召回用 RRF 融合 BM25 与向量两路排名；支持按 TOP-K 返回多道召回题目。
 """
 
 import hashlib
@@ -38,6 +38,21 @@ RETRIEVAL_MODES = [
 ]
 MODE_LABELS = dict(RETRIEVAL_MODES)
 RAG_MODES = {"vector", "keyword", "hybrid"}
+# 检索模式只允许这三种（不调模型）；问答模式支持全部四种（含全文召回）
+RETRIEVAL_STRATEGIES = [item for item in RETRIEVAL_MODES if item[0] in RAG_MODES]
+DEFAULT_RETRIEVAL_MODE = "hybrid"
+# 前端可选的「检索题目数量」，默认 TOP1；接口侧统一夹在 1..MAX_TOP_K
+TOP_K_CHOICES = (1, 3, 5)
+MAX_TOP_K = 10
+
+
+def normalize_top_k(raw) -> int:
+    """把请求里的 top_k 夹到 1..MAX_TOP_K；非法值一律回到默认 TOP1。"""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 1
+    return max(1, min(MAX_TOP_K, value))
 
 MODEL_KEY = "bge-m3#cls-v4"
 MODEL_DIR_DEFAULT = ROOT / "data" / "models" / "bge-m3"
@@ -406,9 +421,15 @@ def _ranked(scores: list[float]) -> list[int]:
     return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
 
 
-def retrieve(summary_id: int, content: str, query: str, mode: str) -> dict:
-    """按指定策略召回 TOP1 题目；返回含正文的完整结果（供拼上下文/直接回复）。"""
+def retrieve_top(summary_id: int, content: str, query: str, mode: str,
+                 top_k: int = 1) -> list[dict]:
+    """按指定策略召回 TOP-K 题目；返回按得分排序的完整结果（含正文）。
+
+    结果按相关度从高到低排列，每项带 rank（从 1 开始）；题目不足 K 道时
+    只返回实际存在的题目。
+    """
     mode = mode if mode in RAG_MODES else "hybrid"
+    top_k = normalize_top_k(top_k)
     query = (query or "").strip()
     if not query:
         raise RagError("问题为空，无法召回")
@@ -427,41 +448,49 @@ def retrieve(summary_id: int, content: str, query: str, mode: str) -> dict:
 
     if mode == "keyword":
         order = _ranked(bm25_scores)
-        top = order[0]
-        score = bm25_scores[top]
+        score_of = lambda idx: bm25_scores[idx]  # noqa: E731
     elif mode == "vector":
         order = _ranked(vector_scores)
-        top = order[0]
-        score = vector_scores[top]
+        score_of = lambda idx: vector_scores[idx]  # noqa: E731
     else:
         rank_bm25 = {idx: rank + 1 for rank, idx in enumerate(_ranked(bm25_scores))}
         rank_vec = {idx: rank + 1 for rank, idx in enumerate(_ranked(vector_scores))}
         fused = [1.0 / (RRF_K + rank_bm25[i]) + 1.0 / (RRF_K + rank_vec[i])
                  for i in range(len(units))]
-        top = sorted(range(len(units)),
-                     key=lambda i: (-fused[i], -vector_scores[i], -bm25_scores[i], i))[0]
-        score = fused[top]
+        order = sorted(range(len(units)),
+                       key=lambda i: (-fused[i], -vector_scores[i], -bm25_scores[i], i))
+        score_of = lambda idx: fused[idx]  # noqa: E731
 
-    unit = units[top]
-    return {
-        "mode": mode,
-        "mode_label": MODE_LABELS.get(mode, mode),
-        "index": unit["index"],
-        "title": unit["title"],
-        "section": unit.get("section") or "",
-        "content": unit.get("content") or "",
-        "score": round(float(score), 6),
-        "bm25": round(float(bm25_scores[top]), 4) if bm25_scores is not None else None,
-        "vector": round(float(vector_scores[top]), 4) if vector_scores is not None else None,
-        "units_total": len(units),
-    }
+    results: list[dict] = []
+    for rank, idx in enumerate(order[:top_k], 1):
+        unit = units[idx]
+        results.append({
+            "mode": mode,
+            "mode_label": MODE_LABELS.get(mode, mode),
+            "rank": rank,
+            "index": unit["index"],
+            "title": unit["title"],
+            "section": unit.get("section") or "",
+            "content": unit.get("content") or "",
+            "score": round(float(score_of(idx)), 6),
+            "bm25": round(float(bm25_scores[idx]), 4) if bm25_scores is not None else None,
+            "vector": round(float(vector_scores[idx]), 4) if vector_scores is not None else None,
+            "units_total": len(units),
+        })
+    return results
+
+
+def retrieve(summary_id: int, content: str, query: str, mode: str) -> dict:
+    """按指定策略召回 TOP1 题目；返回含正文的完整结果（旧调用方与测试用）。"""
+    return retrieve_top(summary_id, content, query, mode, 1)[0]
 
 
 def citation(result: dict) -> dict:
-    """给前端 / 落库用的引用信息（不含正文，避免历史消息重复存大段原文）。"""
+    """引用信息（不含正文）：模式、题目、章节、分数等元数据。"""
     return {
         "mode": result.get("mode") or "",
         "mode_label": result.get("mode_label") or "",
+        "rank": result.get("rank", 1),
         "index": result.get("index", 0),
         "title": result.get("title") or "",
         "section": result.get("section") or "",

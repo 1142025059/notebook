@@ -475,14 +475,19 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(recall["section"], "传输层")
         self.assertEqual(recall["mode"], "keyword")
         self.assertEqual(recall["mode_label"], "BM25 关键词")
+        self.assertEqual(recall["top_k"], 1)
+        self.assertEqual(len(recall["items"]), 1)
         done = events[-1][1]
-        self.assertIn("SYN-ACK", done["reply"])
+        # 检索模式不展开正文：回复为空，题目和对应的回答都在 items 里（点开入口才看）
+        self.assertEqual(done["reply"], "")
         self.assertEqual(done["recall"]["title"], "TCP 三次握手是什么？")
+        self.assertIn("SYN-ACK", done["recall"]["items"][0]["content"])
         self.assertIsNone(done["usage"])
 
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "keyword")
         self.assertEqual(session["answer_enabled"], 0)
+        self.assertEqual(session["top_k"], 1)
         with db.db() as conn:
             rows = conn.execute(
                 "SELECT role, content, recall, prompt_tokens, completion_tokens "
@@ -490,21 +495,31 @@ class SummaryAskRagTest(unittest.TestCase):
                 (session["id"],),
             ).fetchall()
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
-        self.assertEqual(json.loads(rows[1]["recall"])["title"], "TCP 三次握手是什么？")
+        self.assertEqual(rows[1]["content"], "")
+        stored = json.loads(rows[1]["recall"])
+        self.assertEqual(stored["title"], "TCP 三次握手是什么？")
+        self.assertIn("SYN-ACK", stored["items"][0]["content"])
         self.assertEqual(rows[1]["prompt_tokens"], 0)
 
-        # 刷新页面：引用卡片、锁定状态与禁用按钮都在
+        # 刷新页面：题目入口（默认折叠）+ 锁定状态与禁用按钮都在
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('class="chat-recall"', page)
+        self.assertIn('class="chat-recall-list"', page)
+        self.assertIn('<details class="chat-recall">', page)
         self.assertIn("TCP 三次握手是什么？", page)
+        self.assertIn("SYN-ACK", page)
         self.assertIn("BM25 关键词", page)
         self.assertIn('var ragLocked = true;', page)
+        self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "keyword";', page)
-        self.assertIn('var ragAnswer = false;', page)
+        self.assertIn('var topK = 1;', page)
         mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
         self.assertIn("disabled", mode_attr)
-        answer_attr = page.split('id="qa-answer-btn"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", answer_attr)
+        topk_attr = page.split('id="qa-topk-btn"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", topk_attr)
+        chat_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", chat_attr)
+        # 检索模式不展开正文：没有回答气泡
+        self.assertNotIn('class="chat-msg assistant md-bubble"', page)
 
     def test_mode_locked_after_first_turn(self):
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
@@ -521,7 +536,8 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
         self.assertEqual(events[1][1]["mode"], "keyword")
         self.assertEqual(events[1][1]["title"], "UDP 和 TCP 的区别？")
-        self.assertIn("UDP 无连接", events[-1][1]["reply"])
+        self.assertIn("UDP 无连接", events[1][1]["items"][0]["content"])
+        self.assertEqual(events[-1][1]["reply"], "")
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "keyword")
         self.assertEqual(session["answer_enabled"], 0)
@@ -628,6 +644,7 @@ class SummaryAskRagTest(unittest.TestCase):
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "")
         self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["top_k"], 1)
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
@@ -651,11 +668,11 @@ class SummaryAskRagTest(unittest.TestCase):
             "bm25": 3.3, "vector": None, "units_total": 3,
         }
 
-        def fake_retrieve(*args, **kwargs):
+        def fake_retrieve_top(*args, **kwargs):
             chat_turn.cancel("t-stop-rag")
-            return result
+            return [result]
 
-        with patch("app.main.summary_rag.retrieve", fake_retrieve), \
+        with patch("app.main.summary_rag.retrieve_top", fake_retrieve_top), \
                 patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-stop-rag",
@@ -669,27 +686,144 @@ class SummaryAskRagTest(unittest.TestCase):
                 "SELECT role, content, recall FROM qa_chat_messages ORDER BY id"
             ).fetchall()
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
-        self.assertIn("TCP 三次握手", rows[1]["content"])
-        self.assertEqual(json.loads(rows[1]["recall"])["title"], "TCP 三次握手是什么？")
+        self.assertEqual(rows[1]["content"], "")
+        stored = json.loads(rows[1]["recall"])
+        self.assertEqual(stored["title"], "TCP 三次握手是什么？")
+        self.assertIn("TCP 三次握手", stored["items"][0]["content"])
 
     def test_first_turn_failure_resets_mode(self):
-        with patch("app.summary_rag.retrieve",
+        with patch("app.summary_rag.retrieve_top",
                    side_effect=summary_rag.RagError("本地 bge-m3 模型未就绪")):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-err",
-                "mode": "hybrid", "answer": False,
+                "mode": "hybrid", "top_k": 3,
             })
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["status", "error"])
         self.assertIn("bge-m3", events[1][1]["error"])
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "")
+        self.assertEqual(session["top_k"], 1)
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
                 (session["id"],),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
+
+    def test_retrieval_mode_defaults_to_hybrid_top1(self):
+        """检索模式不选策略时默认混合召回、TOP1；只列题目入口，不调模型。"""
+        def fake_embed(texts):
+            return np.asarray([[0.0, 1.0, 0.0] for _ in texts], dtype=np.float32)
+
+        with patch("app.summary_rag.embed_texts", fake_embed), \
+                patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")), \
+                patch("app.main.resolve_configs",
+                      side_effect=AssertionError("检索模式不应解析模型配置")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-default",
+                "chat_mode": "retrieval",
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        recall = events[1][1]
+        self.assertEqual(recall["mode"], "hybrid")
+        self.assertEqual(recall["mode_label"], "混合召回")
+        self.assertEqual(recall["top_k"], 1)
+        self.assertEqual(len(recall["items"]), 1)
+        self.assertEqual(events[-1][1]["reply"], "")
+        session = self.session()
+        self.assertEqual(session["retrieval_mode"], "hybrid")
+        self.assertEqual(session["answer_enabled"], 0)
+        self.assertEqual(session["top_k"], 1)
+
+    def test_top_k_returns_multiple_entries_and_opens_question_answer(self):
+        """TOP-K 按相关度返回多道题；每道题是默认折叠的入口，点开有题目 + 对应回答。"""
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-top3",
+                "chat_mode": "retrieval", "mode": "keyword", "top_k": 3,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        recall = events[1][1]
+        self.assertEqual(recall["top_k"], 3)
+        self.assertEqual([it["rank"] for it in recall["items"]], [1, 2, 3])
+        self.assertEqual(len(recall["items"]), 3)
+        self.assertEqual(recall["items"][0]["title"], "TCP 三次握手是什么？")
+        self.assertIn("SYN-ACK", recall["items"][0]["content"])
+        self.assertIn("UDP 无连接", recall["items"][1]["content"])
+        self.assertIn("HTTP 明文传输", recall["items"][2]["content"])
+        # BM25 分数从高到低
+        scores = [it["bm25"] for it in recall["items"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertEqual(events[-1][1]["reply"], "")
+        self.assertEqual(self.session()["top_k"], 3)
+
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertEqual(page.count('<details class="chat-recall">'), 3)
+        self.assertIn("召回题目 1/3", page)
+        self.assertIn("召回题目 3/3", page)
+        self.assertIn('class="recall-q"', page)
+        # 入口默认折叠，没有回答气泡
+        self.assertNotIn('<details class="chat-recall" open', page)
+        self.assertNotIn('class="chat-msg assistant md-bubble"', page)
+
+    def test_qa_mode_top_k_puts_all_recalled_questions_in_context(self):
+        captured = {}
+
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            captured["messages"] = messages
+            captured["thinking"] = thinking
+            yield ("say", "综合回答")
+            return {"say": "综合回答", "question": "", "done": False, "drifted": False,
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    "reasoning": ""}
+
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-qa-top3",
+                "chat_mode": "qa", "mode": "keyword", "top_k": 3, "thinking": True,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["status", "recall", "delta", "done"])
+        recall = events[1][1]
+        self.assertEqual(len(recall["items"]), 3)
+        system = captured["messages"][0]["content"]
+        self.assertIn("检索模式说明", system)
+        self.assertIn("TCP 三次握手是什么？", system)
+        self.assertIn("UDP 和 TCP 的区别？", system)
+        self.assertIn("HTTP 和 HTTPS 的区别？", system)
+        self.assertTrue(captured["thinking"])
+        # 问答模式：模型回答正常展开，题目入口仍然保留
+        self.assertEqual(events[-1][1]["reply"], "综合回答")
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["top_k"], 3)
+
+    def test_page_defaults_and_controls_markup(self):
+        """未开始时默认：检索模式 + 混合召回 + TOP1；问答模式才显示深度思考。"""
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('var chatMode = "retrieval";', page)
+        self.assertIn('var ragMode = "hybrid";', page)
+        self.assertIn('var topK = 1;', page)
+        self.assertIn('var ragLocked = false;', page)
+        self.assertIn('id="qa-chat-retrieval"', page)
+        self.assertIn('id="qa-chat-qa"', page)
+        self.assertIn('id="qa-topk-btn"', page)
+        self.assertIn("TOP1", page)
+        # 深度思考按钮默认隐藏（检索模式不调用模型）
+        think_attr = page.split('id="qa-think"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", think_attr)
+        # 策略菜单包含全部四种（JS 在检索模式下隐藏「全文召回」）
+        self.assertIn('data-mode="full"', page)
+        self.assertIn('data-mode="vector"', page)
+        self.assertIn('data-mode="keyword"', page)
+        self.assertIn('data-mode="hybrid"', page)
+        # 旧的「回答 开/关」开关已移除
+        self.assertNotIn('id="qa-answer-btn"', page)
 
 
 if __name__ == "__main__":
