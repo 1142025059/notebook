@@ -90,7 +90,7 @@
   var links = Array.prototype.slice.call(toc.querySelectorAll('.summary-toc-link'));
   var headings = links.map(function (a) {
     return document.getElementById(a.getAttribute('data-toc-id'));
-  });
+  }).filter(Boolean);
   if (!headings.length) return;
   var mobile = window.matchMedia('(max-width: 1160px)');
 
@@ -142,7 +142,7 @@
     if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
       current = headings[headings.length - 1];
     }
-    if (current) setActive(current.getAttribute('data-toc-id'));
+    if (current) setActive(current.id);
   }
   var ticking = false;
   window.addEventListener('scroll', function () {
