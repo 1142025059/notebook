@@ -20,7 +20,7 @@
         </select>
       </form>
     </div>
-    <p class="muted">{{ stats.total }} 道题 · 待解决 {{ stats.normal }} · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
+    <p class="muted">{{ stats.total }} 道题 · {{ categories|length }} 个分类 · 待解决 {{ stats.normal }} · 已掌握 {{ stats.mastered }} · 错题 {{ stats.wrong }}</p>
   </div>
   <div class="head-actions">
     {% include "_approval_inbox.html" %}
@@ -139,9 +139,14 @@
         return res.text();
       })
       .then(function (html) {
-        var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.cat-grid');
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        var fresh = doc.querySelector('.cat-grid');
         if (!fresh) return;  // 服务端跳去了其他页面（如删除失败），屏幕状态与服务端一致，原地不动
         grid.replaceChildren.apply(grid, Array.prototype.slice.call(fresh.children));
+        // 统计行里的分类数量跟着变：新建 / 删除分类后不用刷新整页也对得上
+        var oldStats = document.querySelector('.page-head p.muted');
+        var newStats = doc.querySelector('.page-head p.muted');
+        if (oldStats && newStats) oldStats.textContent = newStats.textContent;
       })
       .catch(function () { location.reload(); });  // 网络失败拿不到新页面时，退回整页刷新兜底
   });
