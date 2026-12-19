@@ -518,12 +518,13 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "keyword";', page)
         self.assertIn('var topK = 1;', page)
-        mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", mode_attr)
+        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", mode_attr)   # 对话模式首轮后固定
+        # 检索策略与题目数量不固定：按钮保持可用
+        strategy_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("disabled", strategy_attr)
         topk_attr = page.split('id="qa-topk-btn"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", topk_attr)
-        chat_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", chat_attr)
+        self.assertNotIn("disabled", topk_attr)
         # 检索模式不展开正文：没有回答气泡
         self.assertNotIn('class="chat-msg assistant md-bubble"', page)
 
@@ -553,6 +554,84 @@ class SummaryAskRagTest(unittest.TestCase):
                 (session["id"],),
             ).fetchone()["c"]
         self.assertEqual(count, 4)
+
+    def test_strategy_and_topk_can_change_per_turn_but_mode_stays_locked(self):
+        """只有对话模式首轮固定；检索策略 / 题目数量每轮可换，改 chat_mode 无效。"""
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-a",
+                "chat_mode": "retrieval", "mode": "keyword", "top_k": 1,
+            })
+        self.assertEqual([k for k, _ in parse_sse(res.text)], ["status", "recall", "done"])
+
+        # 第二轮：试图切问答模式（被忽略）+ 换 hybrid + TOP3 → 仍检索模式，新策略/数量生效
+        def fake_embed(texts):
+            return np.asarray([[0.0, 1.0, 0.0] for _ in texts], dtype=np.float32)
+
+        with patch("app.summary_rag.embed_texts", fake_embed), \
+                patch("app.main.stream_turn",
+                      side_effect=AssertionError("模式已固定为检索，不应调用模型")):
+            res = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-b",
+                "chat_mode": "qa", "mode": "hybrid", "top_k": 3,
+            })
+        events = parse_sse(res.text)
+        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
+        recall = events[1][1]
+        self.assertEqual(recall["mode"], "hybrid")
+        self.assertEqual(recall["top_k"], 3)
+        self.assertEqual(len(recall["items"]), 3)
+        self.assertEqual(events[-1][1]["reply"], "")
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 0)          # 模式不变
+        self.assertEqual(session["retrieval_mode"], "hybrid")   # 策略更新为最近一次
+        self.assertEqual(session["top_k"], 3)
+
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('var ragLocked = true;', page)
+        self.assertIn('var ragMode = "hybrid";', page)
+        self.assertIn('var topK = 3;', page)
+        chat_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
+        self.assertIn("disabled", chat_attr)
+        for bid in ('id="qa-mode-btn"', 'id="qa-topk-btn"'):
+            attr = page.split(bid, 1)[1].split(">", 1)[0]
+            self.assertNotIn("disabled", attr)
+
+    def test_qa_mode_can_switch_strategy_topk_and_thinking_each_turn(self):
+        """问答模式固定后，仍可每轮在全文召回 / RAG 策略间切换，并改 TOP 数量与深度思考。"""
+        calls = []
+
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            calls.append({"messages": messages, "thinking": thinking})
+            yield ("say", "回答")
+            return {"say": "回答", "question": "", "done": False, "drifted": False,
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5}, "reasoning": ""}
+
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            r1 = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "q1",
+                "chat_mode": "qa", "mode": "keyword", "top_k": 1, "thinking": False,
+            })
+            r2 = self.post({
+                "content": "总结整篇文章", "turn_id": "q2",
+                "chat_mode": "retrieval",   # 试图改模式：应被忽略
+                "mode": "full", "top_k": 2, "thinking": True,
+            })
+        self.assertEqual([k for k, _ in parse_sse(r1.text)],
+                         ["status", "recall", "delta", "done"])
+        self.assertEqual([k for k, _ in parse_sse(r2.text)], ["delta", "done"])
+        # 第二轮换到全文召回：无 recall 事件，上下文带整篇总结，深度思考生效
+        sys2 = calls[1]["messages"][0]["content"]
+        self.assertNotIn("检索模式说明", sys2)
+        self.assertIn("HTTP 明文传输", sys2)
+        self.assertTrue(calls[1]["thinking"])
+        self.assertFalse(calls[0]["thinking"])
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 1)        # 仍是问答模式
+        self.assertEqual(session["retrieval_mode"], "full")
+        self.assertEqual(session["top_k"], 2)
 
     def test_rag_answer_mode_only_puts_recalled_question_in_context(self):
         captured = {}

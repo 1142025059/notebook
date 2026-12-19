@@ -408,9 +408,11 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
     summary_id INTEGER REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
-    -- 知识总结 AI 问答：首轮选定的召回策略、是否回答与检索题目数量，选定后整场
-    -- 会话锁定；「清空记录」清空消息时一并复位。retrieval_mode 为空表示未选（按全文）；
-    -- answer_enabled=0 是检索模式（不调模型），=1 是问答模式；top_k 默认 TOP1。
+    -- 知识总结 AI 问答：只有「检索 / 问答」模式（answer_enabled）首轮选定后整场
+    -- 会话固定，「清空记录」清空消息时一并复位；检索策略与题目数量每轮可选，
+    -- 这里记最近一次选择作为刷新后的默认值（top_k 默认 TOP1）。
+    -- retrieval_mode 为空表示未选（按全文/默认）；answer_enabled=0 是检索模式，
+    -- =1 是问答模式。
     retrieval_mode TEXT NOT NULL DEFAULT '',
     answer_enabled INTEGER NOT NULL DEFAULT 1,
     top_k INTEGER NOT NULL DEFAULT 1,

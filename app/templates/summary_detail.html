@@ -209,17 +209,17 @@
             <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'retrieval' %} on{% endif %}"
                     id="qa-chat-retrieval" data-chat-mode="retrieval"
                     aria-pressed="{{ 'true' if qa_chat_mode == 'retrieval' else 'false' }}"
-                    {% if qa_locked %}disabled title="本轮对话已开始，清空记录后才能切换模式"{% else %}title="检索模式：不调用模型，只返回可点开的召回题目入口"{% endif %}>检索模式</button>
+                    {% if qa_locked %}disabled title="对话模式已固定为「{{ '问答模式' if qa_chat_mode == 'qa' else '检索模式' }}」，清空记录后才能切换"{% else %}title="检索模式：不调用模型，只返回可点开的召回题目入口"{% endif %}>检索模式</button>
             <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'qa' %} on{% endif %}"
                     id="qa-chat-qa" data-chat-mode="qa"
                     aria-pressed="{{ 'true' if qa_chat_mode == 'qa' else 'false' }}"
-                    {% if qa_locked %}disabled title="本轮对话已开始，清空记录后才能切换模式"{% else %}title="问答模式：把检索内容交给模型回答，可开深度思考"{% endif %}>问答模式</button>
+                    {% if qa_locked %}disabled title="对话模式已固定为「{{ '问答模式' if qa_chat_mode == 'qa' else '检索模式' }}」，清空记录后才能切换"{% else %}title="问答模式：把检索内容交给模型回答，可开深度思考"{% endif %}>问答模式</button>
           </div>
           {# 检索策略：检索模式三种（向量 / BM25 / 混合），问答模式全部四种（多一个全文召回） #}
           <div class="rag-picker" id="qa-rag-picker">
             <button type="button" class="rag-pill" id="qa-mode-btn"
                     aria-haspopup="listbox" aria-expanded="false"
-                    {% if qa_locked %}disabled title="本轮对话已开始，清空记录后才能切换检索策略"{% else %}title="选择检索策略：仅第一轮可选，开始对话后锁定"{% endif %}>
+                    title="选择检索策略：每轮提问都可自由切换">
               <span class="rag-pill-label">策略</span>
               <span class="rag-pill-value" id="qa-mode-label">{{ qa_mode_label }}</span>
               <span class="rag-caret" aria-hidden="true">▾</span>
@@ -236,7 +236,7 @@
           <div class="rag-picker" id="qa-topk-picker">
             <button type="button" class="rag-pill" id="qa-topk-btn"
                     aria-haspopup="listbox" aria-expanded="false"
-                    {% if qa_locked %}disabled title="本轮对话已开始，清空记录后才能调整检索题目数量"{% else %}title="选择检索题目数量：仅第一轮可选，开始对话后锁定"{% endif %}>
+                    title="选择检索题目数量：每轮提问都可自由调整">
               <span class="rag-pill-label">数量</span>
               <span class="rag-pill-value" id="qa-topk-label">TOP{{ qa_top_k }}</span>
               <span class="rag-caret" aria-hidden="true">▾</span>
@@ -263,7 +263,7 @@
            data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
            data-completion="{{ usage.completion_tokens if usage else 0 }}"
            data-has="{{ 1 if usage else 0 }}"></div>
-      <p class="muted chat-footnote qa-foot">检索模式不调用模型，只列出可点开的召回的题目入口（点开是题目与对应回答）；问答模式支持全部检索策略并流式输出回答，可开深度思考。全文召回每轮带上整篇总结，向量 / BM25 / 混合召回按所选 TOP 数量带入。模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
+      <p class="muted chat-footnote qa-foot">对话模式（检索 / 问答）首轮选定后固定，清空记录后可重选；检索策略、题目数量与深度思考每轮都可自由调整。检索模式不调用模型，只列出可点开的召回题目入口（点开弹窗看题目与对应回答）；问答模式支持全部检索策略并流式输出回答。全文召回每轮带上整篇总结，向量 / BM25 / 混合召回按所选 TOP 数量带入。模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
     </div>
   </section>
 </div>
@@ -303,7 +303,7 @@
   var contextCountEl = document.getElementById('qa-context-count');
   var contextClear = document.getElementById('qa-context-clear');
 
-  // ---- 检索模式 / 问答模式、检索策略、题目数量：首轮选定后锁定，清空记录后才可重选 ----
+  // ---- 对话模式（检索 / 问答）首轮选定后固定；策略、数量、深度思考每轮都可自由调整 ----
   // 检索模式只允许三种 RAG 策略（向量 / BM25 / 混合，默认混合），不调用模型；
   // 问答模式支持全部四种策略（含全文召回）并显示「深度思考」按钮。
   var STRATEGIES = {
@@ -314,7 +314,7 @@
   var chatMode = "{{ qa_chat_mode }}";   // retrieval / qa
   var ragMode = "{{ qa_mode }}";          // full / vector / keyword / hybrid
   var topK = {{ qa_top_k }};
-  var ragLocked = {{ 'true' if qa_locked else 'false' }};
+  var ragLocked = {{ 'true' if qa_locked else 'false' }};   // 仅表示「对话模式」已固定
   var modeBtns = document.querySelectorAll('.qa-mode-btn');
   var modeBtn = document.getElementById('qa-mode-btn');
   var modeMenu = document.getElementById('qa-mode-menu');
@@ -346,7 +346,7 @@
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
       b.disabled = ragLocked;
       if (ragLocked) {
-        b.title = '本轮对话已开始，清空记录后才能切换模式';
+        b.title = '对话模式已固定为「' + (chatMode === 'qa' ? '问答模式' : '检索模式') + '」，清空记录后才能切换';
       } else {
         b.title = on
           ? (chatMode === 'qa'
@@ -377,17 +377,15 @@
       });
     }
     if (modeBtn) {
-      modeBtn.disabled = ragLocked;
-      modeBtn.title = ragLocked
-        ? '本轮对话已开始，清空记录后才能切换检索策略'
-        : '选择检索策略：仅第一轮可选，开始对话后锁定';
+      // 检索策略不固定：每轮提问都可自由切换
+      modeBtn.disabled = false;
+      modeBtn.title = '选择检索策略：每轮提问都可自由切换';
       modeBtn.setAttribute('aria-expanded', (modeMenu && !modeMenu.hidden) ? 'true' : 'false');
     }
     if (topkBtn) {
-      topkBtn.disabled = ragLocked;
-      topkBtn.title = ragLocked
-        ? '本轮对话已开始，清空记录后才能调整检索题目数量'
-        : '选择检索题目数量：仅第一轮可选，开始对话后锁定';
+      // 题目数量不固定：每轮提问都可自由调整
+      topkBtn.disabled = false;
+      topkBtn.title = '选择检索题目数量：每轮提问都可自由调整';
       topkBtn.setAttribute('aria-expanded', (topkMenu && !topkMenu.hidden) ? 'true' : 'false');
     }
     if (thinkBtn) {
@@ -407,21 +405,23 @@
   }
 
   function setStrategy(mode) {
-    if (ragLocked || !hasStrategy(chatMode, mode)) return;
+    // 策略按轮生效，不受模式锁定影响（只在当前模式允许的策略范围内）
+    if (!hasStrategy(chatMode, mode)) return;
     ragMode = mode;
     syncRagUi();
   }
 
   function setTopK(k) {
-    if (ragLocked || TOP_K_CHOICES.indexOf(k) === -1) return;
+    // 数量按轮生效，不受模式锁定影响
+    if (TOP_K_CHOICES.indexOf(k) === -1) return;
     topK = k;
     syncRagUi();
   }
 
+  // 首轮结束后只固定「对话模式」（检索 / 问答），策略、数量、深度思考仍可随时调整
   function lockRag() {
     if (ragLocked) return;
     ragLocked = true;
-    closeModeMenu();
     syncRagUi();
   }
 
@@ -436,7 +436,6 @@
     if (!btn || !menu) return;
     btn.addEventListener('click', function (e) {
       e.stopPropagation();
-      if (ragLocked) return;
       var willOpen = menu.hidden;
       closeModeMenu();
       menu.hidden = !willOpen;
@@ -444,7 +443,7 @@
     });
     menu.addEventListener('click', function (e) {
       var opt = e.target.closest ? e.target.closest('.rag-option') : null;
-      if (!opt || opt.hidden || ragLocked) return;
+      if (!opt || opt.hidden) return;
       choose(opt);
       closeModeMenu();
     });

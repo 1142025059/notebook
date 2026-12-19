@@ -1842,14 +1842,21 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         session = get_summary_ask_session(conn, summary_id)
         messages = get_qa_chat(conn, session["id"]) if session else []
-        # 首轮选定模式 / 检索策略 / 题目数量后锁定；「清空记录」清空消息后解锁
+        # 只有「检索模式 / 问答模式」首轮选定后固定；检索策略、题目数量每轮可自由选择，
+        # 会话里记最近一次选择作为刷新后的默认值。「清空记录」清空消息后模式才可重选。
         if session and messages:
             qa_locked = True
-            stored_mode = session["retrieval_mode"] or "full"
-            qa_mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
-                       else "full")
-            qa_answer = True if qa_mode == "full" else bool(session["answer_enabled"])
-            qa_chat_mode = "qa" if qa_answer else "retrieval"
+            stored_mode = session["retrieval_mode"] or ""
+            if stored_mode == "full":
+                # 旧数据：全文召回只存在于问答模式
+                qa_chat_mode, qa_answer, qa_mode = "qa", True, "full"
+            else:
+                qa_answer = bool(session["answer_enabled"])
+                qa_chat_mode = "qa" if qa_answer else "retrieval"
+                if stored_mode in summary_rag.RAG_MODES:
+                    qa_mode = stored_mode
+                else:
+                    qa_mode = "full" if qa_answer else summary_rag.DEFAULT_RETRIEVAL_MODE
             qa_top_k = summary_rag.normalize_top_k(session["top_k"])
         else:
             qa_locked = False
@@ -3675,7 +3682,7 @@ class QuizSendIn(BaseModel):
     mode: str = "full"
     answer: bool = True
     chat_mode: str = ""
-    top_k: int = 1
+    top_k: int = 0   # 0 / 缺省 = 未指定（首轮按 TOP1，已开始时沿用会话上次的数量）
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -4575,7 +4582,8 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     - 问答模式（chat_mode=qa）：支持全部四种策略（全文 / 向量 / BM25 / 混合），
       调用模型流式回答，可开深度思考；RAG 策略同样按 TOP-K 召回并返回入口。
     - 两种模式都可选检索题目数量 top_k（默认 TOP1）。
-    首轮选定的模式 / 策略 / 数量整场会话锁定，「清空记录」清空消息后才可重选。
+    只有「检索 / 问答」模式首轮选定后整场会话固定，「清空记录」清空消息后才可重选；
+    检索策略、题目数量与深度思考每轮都可由请求重新指定，不随首轮固定。
     失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
@@ -4594,29 +4602,39 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
         history_rows = get_qa_chat(conn, session_id)
         history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
         locked = bool(history_rows)
+        stored_mode = (session_row["retrieval_mode"] if session_row else "") or ""
         if locked:
-            # 已锁定：忽略客户端传来的模式 / 策略 / 数量，按首轮保存的配置继续
-            stored_mode = (session_row["retrieval_mode"] if session_row else "") or "full"
-            mode = (stored_mode if stored_mode == "full" or stored_mode in summary_rag.RAG_MODES
-                    else "full")
-            answer = True if mode == "full" else bool(session_row["answer_enabled"])
-            top_k = summary_rag.normalize_top_k(session_row["top_k"] if session_row else 1)
-            chat_mode = "qa" if answer else "retrieval"
+            # 只有「检索模式 / 问答模式」固定（按会话保存的 answer_enabled）；
+            # 策略、题目数量、深度思考每轮由客户端重新指定，不沿用首轮锁定值。
+            chat_mode = "qa" if bool(session_row["answer_enabled"]) else "retrieval"
         else:
-            requested_mode = (body.mode or "").strip()
             # 显式 chat_mode 优先；旧请求只有 answer 时据此推断（关回答 = 检索模式）
             chat_mode = (body.chat_mode if body.chat_mode in ("retrieval", "qa")
                          else ("qa" if body.answer else "retrieval"))
-            if chat_mode == "retrieval":
-                # 检索模式只有三种 RAG 策略，全文召回 / 非法值一律回到默认混合召回
-                mode = (requested_mode if requested_mode in summary_rag.RAG_MODES
-                        else summary_rag.DEFAULT_RETRIEVAL_MODE)
-                answer = False
+        requested_mode = (body.mode or "").strip()
+        if chat_mode == "retrieval":
+            # 检索模式只有三种 RAG 策略；全文召回 / 非法值回到会话上次的合法策略，否则默认混合召回
+            if requested_mode in summary_rag.RAG_MODES:
+                mode = requested_mode
+            elif stored_mode in summary_rag.RAG_MODES:
+                mode = stored_mode
             else:
-                mode = (requested_mode if requested_mode == "full"
-                        or requested_mode in summary_rag.RAG_MODES else "full")
-                answer = True
+                mode = summary_rag.DEFAULT_RETRIEVAL_MODE
+            answer = False
+        else:
+            if requested_mode == "full" or requested_mode in summary_rag.RAG_MODES:
+                mode = requested_mode
+            elif stored_mode == "full" or stored_mode in summary_rag.RAG_MODES:
+                mode = stored_mode
+            else:
+                mode = "full"
+            answer = True
+        if body.top_k:
             top_k = summary_rag.normalize_top_k(body.top_k)
+        elif locked and session_row is not None:
+            top_k = summary_rag.normalize_top_k(session_row["top_k"])
+        else:
+            top_k = 1
         # 深度思考由问答框旁的按钮按轮决定；检索模式不调用模型，思考失效
         thinking = bool(body.thinking) and supports_thinking("summary_ask") and answer
         if not locked:
@@ -4624,6 +4642,12 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
                 "UPDATE qa_sessions SET retrieval_mode = ?, answer_enabled = ?, top_k = ? "
                 "WHERE id = ?",
                 (mode, 1 if answer else 0, top_k, session_id),
+            )
+        else:
+            # 模式不动；记下这轮选的策略与数量，刷新页面时作为默认显示
+            conn.execute(
+                "UPDATE qa_sessions SET retrieval_mode = ?, top_k = ? WHERE id = ?",
+                (mode, top_k, session_id),
             )
         cur = conn.execute(
             "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
