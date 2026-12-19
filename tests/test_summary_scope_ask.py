@@ -161,6 +161,7 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertEqual(ids, {self.net_a, self.net_b})
         self.assertEqual({item["summary_title"] for item in recall["items"]},
                          {"网络笔记 A", "网络笔记 B"})
+        self.assertEqual({item["category_name"] for item in recall["items"]}, {"网络"})
         self.assertEqual(recall["units_total"], 3)
         # 单元测试内容：数据库笔记里的 Redis 题不应出现
         self.assertNotIn("布隆过滤器", res.text)
@@ -181,8 +182,9 @@ class SummaryScopeAskTest(unittest.TestCase):
 
         page = self.client.get(f"/summaries/categories/{self.net_id}").text
         self.assertIn('class="chat-recall-box"', page)
-        self.assertIn("《网络笔记 A》", page)
-        self.assertIn("《网络笔记 B》", page)
+        self.assertIn("知识库：网络", page)
+        self.assertIn("文章：《网络笔记 A》", page)
+        self.assertIn("文章：《网络笔记 B》", page)
         self.assertIn(f'href="/summaries/{self.net_a}"', page)
         self.assertIn('var ragLocked = true;', page)
         self.assertIn('var chatMode = "retrieval";', page)
@@ -238,16 +240,35 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertEqual(recall["title"], "Redis 缓存穿透怎么解决？")
         self.assertEqual(recall["items"][0]["summary_id"], self.db_a)
         self.assertEqual(recall["items"][0]["summary_title"], "数据库笔记")
+        self.assertEqual(recall["items"][0]["category_name"], "数据库")
         self.assertEqual(recall["units_total"], 6)
 
         sess = self.session("global")
         self.assertIsNotNone(sess)
         self.assertEqual(sess["name"], "全部知识总结 · AI 问答")
         page = self.client.get("/summaries").text
-        self.assertIn("《数据库笔记》", page)
+        self.assertIn("知识库：数据库", page)
+        self.assertIn("文章：《数据库笔记》", page)
         self.assertIn(f'href="/summaries/{self.db_a}"', page)
         # 全局会话不会混进知识问答列表
         self.assertNotIn(f"/qa/{sess['id']}", self.client.get("/qa").text)
+
+    def test_summary_scope_recall_also_marks_source(self):
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post(
+                f"/summaries/{self.net_a}/ask/send",
+                {"content": "TCP 三次握手", "turn_id": "t-single-src",
+                 "chat_mode": "retrieval", "mode": "keyword", "top_k": 1},
+            )
+        recall = parse_sse(res.text)[1][1]
+        item = recall["items"][0]
+        self.assertEqual(item["summary_id"], self.net_a)
+        self.assertEqual(item["summary_title"], "网络笔记 A")
+        self.assertEqual(item["category_name"], "网络")
+        page = self.client.get(f"/summaries/{self.net_a}").text
+        self.assertIn("知识库：网络", page)
+        self.assertIn("文章：《网络笔记 A》", page)
+        self.assertIn(f'href="/summaries/{self.net_a}"', page)
 
     def test_category_and_global_sessions_are_independent(self):
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):

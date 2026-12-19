@@ -1165,7 +1165,6 @@ window.nbChatPanel = function (opts) {
   // recall.items 是 TOP-K 列表；旧消息只有单条引用字段，按一条无正文的入口兼容。
   function recallMeta(recall) {
     var parts = [];
-    if (recall.summary_title) parts.push('《' + recall.summary_title + '》');
     if (recall.mode_label) parts.push(recall.mode_label);
     if (recall.section) parts.push(recall.section);
     if (recall.bm25 !== null && recall.bm25 !== undefined) {
@@ -1174,6 +1173,14 @@ window.nbChatPanel = function (opts) {
     if (recall.vector !== null && recall.vector !== undefined) {
       parts.push('向量 ' + Number(recall.vector).toFixed(3));
     }
+    return parts.join(' · ');
+  }
+
+  function recallSourceText(recall) {
+    var parts = [];
+    if (recall.category_name) parts.push('知识库：' + recall.category_name);
+    if (recall.summary_title) parts.push('文章：《' + recall.summary_title + '》');
+    else if (recall.category_name) parts.push('文章：未知');
     return parts.join(' · ');
   }
 
@@ -1228,6 +1235,13 @@ window.nbChatPanel = function (opts) {
 
       var main = document.createElement('span');
       main.className = 'recall-item-body';
+      var sourceText = recallSourceText(item);
+      if (sourceText) {
+        var source = document.createElement('span');
+        source.className = 'recall-source';
+        source.textContent = sourceText;
+        main.appendChild(source);
+      }
       var title = document.createElement('span');
       title.className = 'recall-title';
       title.textContent = item.title;
@@ -1257,14 +1271,22 @@ window.nbChatPanel = function (opts) {
       q.className = 'recall-q';
       q.textContent = item.title;
       tpl.content.appendChild(q);
-      if (item.summary_id) {
+      if (item.category_name || item.summary_title || item.summary_id) {
         var src = document.createElement('div');
         src.className = 'recall-source muted';
-        src.appendChild(document.createTextNode('来源：'));
-        var srcLink = document.createElement('a');
-        srcLink.href = '/summaries/' + item.summary_id;
-        srcLink.textContent = item.summary_title || '查看原文';
-        src.appendChild(srcLink);
+        var prefix = [];
+        if (item.category_name) prefix.push('知识库：' + item.category_name);
+        if (item.summary_id) {
+          prefix.push('文章：');
+          src.appendChild(document.createTextNode(prefix.join(' · ') + ' '));
+          var srcLink = document.createElement('a');
+          srcLink.href = '/summaries/' + item.summary_id;
+          srcLink.textContent = item.summary_title || '查看原文';
+          src.appendChild(srcLink);
+        } else {
+          prefix.push(item.summary_title ? '文章：《' + item.summary_title + '》' : '文章：未知');
+          src.textContent = prefix.join(' · ');
+        }
         tpl.content.appendChild(src);
       }
       if (item.content && String(item.content).trim()) {

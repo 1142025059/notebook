@@ -52,15 +52,18 @@
             <button type="button" class="recall-item" aria-haspopup="dialog" title="点击查看题目与对应回答">
               <span class="recall-rank">{{ loop.index }}</span>
               <span class="recall-item-body">
+                {% if item.get('summary_title') or item.get('category_name') %}
+                <span class="recall-source">{% if item.get('category_name') %}知识库：{{ item.get('category_name') }} · {% endif %}文章：{% if item.get('summary_title') %}《{{ item.get('summary_title') }}》{% else %}未知{% endif %}</span>
+                {% endif %}
                 <span class="recall-title">{{ item.get('title', '') }}</span>
-                <span class="recall-meta">{% if item.get('summary_title') %}《{{ item.get('summary_title') }}》 · {% endif %}{{ item.get('mode_label', '') }}{% if item.get('section') %} · {{ item.get('section') }}{% endif %}{% if item.get('bm25') is not none %} · BM25 {{ '%.2f'|format(item.get('bm25')) }}{% endif %}{% if item.get('vector') is not none %} · 向量 {{ '%.3f'|format(item.get('vector')) }}{% endif %}</span>
+                <span class="recall-meta">{{ item.get('mode_label', '') }}{% if item.get('section') %} · {{ item.get('section') }}{% endif %}{% if item.get('bm25') is not none %} · BM25 {{ '%.2f'|format(item.get('bm25')) }}{% endif %}{% if item.get('vector') is not none %} · 向量 {{ '%.3f'|format(item.get('vector')) }}{% endif %}</span>
               </span>
               <span class="recall-enter" aria-hidden="true">查看 ›</span>
             </button>
             <template class="recall-tpl">
               <div class="recall-q">{{ item.get('title', '') }}</div>
-              {% if item.get('summary_id') %}
-              <div class="recall-source muted">来源：<a href="/summaries/{{ item.get('summary_id') }}">{{ item.get('summary_title') or '查看原文' }}</a></div>
+              {% if item.get('summary_title') or item.get('category_name') or item.get('summary_id') %}
+              <div class="recall-source muted">{% if item.get('category_name') %}知识库：{{ item.get('category_name') }} · {% endif %}文章：{% if item.get('summary_id') %}<a href="/summaries/{{ item.get('summary_id') }}">{{ item.get('summary_title') or '查看原文' }}</a>{% elif item.get('summary_title') %}《{{ item.get('summary_title') }}》{% else %}查看原文{% endif %}</div>
               {% endif %}
               {% if item.get('content') %}
               <div class="recall-answer md">{{ item.get('content')|md }}</div>

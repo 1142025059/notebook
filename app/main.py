@@ -4890,6 +4890,11 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
                 summary = summaries[0]
                 results = summary_rag.retrieve_top(
                     summary["id"], summary["content"], content, mode, top_k)
+                # 单篇问答也补上来源三元组（知识库 / 文章 / 题目），与分类、全局展示一致
+                for item in results:
+                    item["summary_id"] = summary["id"]
+                    item["summary_title"] = summary["title"]
+                    item["category_name"] = summary.get("category_name") or ""
             else:
                 results = summary_rag.retrieve_scope(
                     summaries, content, mode, top_k, scope_type=scope_type)

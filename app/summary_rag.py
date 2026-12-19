@@ -342,6 +342,7 @@ def analyze_scope(corpus: list[dict], include_source: bool = True):
             if include_source:
                 item["summary_id"] = summary.get("id")
                 item["summary_title"] = summary.get("title") or ""
+                item["category_name"] = summary.get("category_name") or ""
             units.append(item)
         per_summary.append({"summary": summary, "units": sub_units})
     docs = [_unit_fields(unit, include_summary_title=include_source) for unit in units]
@@ -584,6 +585,7 @@ def _retrieve_from_units(units: list[dict], index: BM25Index, query: str, mode: 
         if include_source and unit.get("summary_id") is not None:
             item["summary_id"] = unit["summary_id"]
             item["summary_title"] = unit.get("summary_title") or ""
+            item["category_name"] = unit.get("category_name") or ""
         results.append(item)
     return results
 
@@ -656,6 +658,7 @@ def citation(result: dict) -> dict:
     if result.get("summary_id") is not None:
         cite["summary_id"] = result["summary_id"]
         cite["summary_title"] = result.get("summary_title") or ""
+        cite["category_name"] = result.get("category_name") or ""
     return cite
 
 
