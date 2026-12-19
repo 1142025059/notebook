@@ -284,9 +284,7 @@ CREATE TABLE IF NOT EXISTS ai_configs (
     updated_at     TEXT NOT NULL
 );
 
--- 全局配置（提供商）：只存名称 / 接口地址 / API Key，不含模型。
--- 各 AI 能力通过 ai_capability_configs 引用它并各自选模型；
--- 同一提供商可以被同一能力多次引用（不同模型即降级顺序）。
+-- 全局配置（提供商）：存名称 / 接口地址 / API Key。
 CREATE TABLE IF NOT EXISTS ai_providers (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL DEFAULT '',
@@ -296,19 +294,35 @@ CREATE TABLE IF NOT EXISTS ai_providers (
     updated_at TEXT NOT NULL
 );
 
--- 每个 AI 能力的 API 配置（多条，sort_order 从小到大依次优先，失败自动降级）。
--- scheme 用于同一能力下的多套方案（如 AI 评审的两步逐点评分 / 先生成答案再打分），
--- 方案之间配置完全独立；普通能力只有 default。
-CREATE TABLE IF NOT EXISTS ai_capability_configs (
+-- 全局配置暴露的模型（白名单）：模型名、用途、上下文窗口都在这里维护。
+-- 各 AI 能力只能通过 ai_capability_configs.model_id 引用这里的条目，不能自己
+-- 填模型名 / 窗口；改一条暴露模型（如把 1017 换成 1214），所有引用它的能力
+-- 立即跟着生效。kind: chat(对话) / embedding(向量)。
+CREATE TABLE IF NOT EXISTS ai_provider_models (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    capability     TEXT NOT NULL,
-    scheme         TEXT NOT NULL DEFAULT 'default',
     provider_id    INTEGER NOT NULL REFERENCES ai_providers(id) ON DELETE CASCADE,
     model          TEXT NOT NULL DEFAULT '',
+    kind           TEXT NOT NULL DEFAULT 'chat',
     context_window INTEGER NOT NULL DEFAULT 0,
-    sort_order     INTEGER NOT NULL DEFAULT 0,
+    note           TEXT NOT NULL DEFAULT '',
     created_at     TEXT NOT NULL,
     updated_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ai_provider_models_provider
+    ON ai_provider_models(provider_id, id);
+
+-- 每个 AI 能力的模型引用（多条，sort_order 从小到大依次优先，失败自动降级）。
+-- scheme 用于同一能力下的多套方案（如 AI 评审的两步逐点评分 / 先生成答案再打分），
+-- 方案之间配置完全独立；普通能力只有 default。
+-- 只存 model_id：模型名 / 上下文窗口 / 提供商都从 ai_provider_models 读取。
+CREATE TABLE IF NOT EXISTS ai_capability_configs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    capability TEXT NOT NULL,
+    scheme     TEXT NOT NULL DEFAULT 'default',
+    model_id   INTEGER NOT NULL REFERENCES ai_provider_models(id) ON DELETE CASCADE,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_cap
     ON ai_capability_configs(capability, sort_order, id);
@@ -419,6 +433,8 @@ CREATE TABLE IF NOT EXISTS qa_chat_messages (
     billing           TEXT NOT NULL DEFAULT '',
     -- RAG 召回题目引用（JSON）：模式、TOP-K 题目列表（含正文）与分数；全文模式为空
     recall            TEXT NOT NULL DEFAULT '',
+    -- 本轮从发送到结果完全返回的耗时（毫秒，由前端计时上报/服务端兜底记录），历史消息展示用
+    elapsed_ms        INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_qa_chat_session ON qa_chat_messages(session_id);
@@ -745,6 +761,107 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_seed_reference_answer_configs(conn)
     _migrate_billing(conn)
     _migrate_rag(conn)
+    _migrate_ai_provider_models(conn)
+
+
+def _capability_configs_use_model_ref(conn: sqlite3.Connection) -> bool:
+    """ai_capability_configs 是否已是「只引用暴露模型」的新结构。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_capability_configs)")}
+    return "model_id" in cols
+
+
+def _migrate_ai_provider_models(conn: sqlite3.Connection) -> None:
+    """全局配置维护暴露模型白名单，能力配置只保存 model_id 引用。
+
+    老结构把 provider_id / model / context_window 冗余在每个能力行里，换模型要逐个
+    能力改，也允许填任意模型名。迁移时按 (provider_id, model) 去重成一条暴露模型
+    （上下文取各引用里的最大值，用途根据引用它的能力判断），再把能力配置重建为
+    只存 model_id 的表。已经是新结构时直接返回（幂等）。
+    """
+    if _capability_configs_use_model_ref(conn):
+        return
+    from .ai.capabilities import uses_embeddings
+    from .ai.context import DEFAULT_CONTEXT_BUDGET
+
+    provider_ids = {r["id"] for r in conn.execute("SELECT id FROM ai_providers")}
+    rows = conn.execute(
+        "SELECT id, capability, scheme, provider_id, model, context_window, sort_order, "
+        "created_at, updated_at FROM ai_capability_configs ORDER BY sort_order, id"
+    ).fetchall()
+
+    exposed: dict[tuple[int, str], dict] = {}
+    for row in rows:
+        model = (row["model"] or "").strip()
+        provider_id = row["provider_id"]
+        if not model or provider_id not in provider_ids:
+            continue
+        key = (provider_id, model)
+        window = max(0, int(row["context_window"] or 0))
+        is_embedding = uses_embeddings(row["capability"])
+        item = exposed.get(key)
+        if item is None:
+            exposed[key] = {
+                "context_window": window,
+                "has_chat": not is_embedding,
+                "has_embedding": is_embedding,
+                "created_at": row["created_at"] or now(),
+                "updated_at": row["updated_at"] or now(),
+            }
+        else:
+            item["context_window"] = max(item["context_window"], window)
+            item["has_chat"] = item["has_chat"] or not is_embedding
+            item["has_embedding"] = item["has_embedding"] or is_embedding
+            if row["created_at"] and (not item["created_at"] or row["created_at"] < item["created_at"]):
+                item["created_at"] = row["created_at"]
+            if row["updated_at"] and row["updated_at"] > item["updated_at"]:
+                item["updated_at"] = row["updated_at"]
+
+    id_map: dict[tuple[int, str], int] = {}
+    for (provider_id, model), item in exposed.items():
+        kind = "embedding" if item["has_embedding"] and not item["has_chat"] else "chat"
+        context = item["context_window"] or DEFAULT_CONTEXT_BUDGET
+        new_id = conn.execute(
+            "INSERT INTO ai_provider_models "
+            "(provider_id, model, kind, context_window, note, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, '', ?, ?)",
+            (provider_id, model, kind, context,
+             item["created_at"], item["updated_at"]),
+        ).lastrowid
+        id_map[(provider_id, model)] = new_id
+
+    conn.execute("""
+        CREATE TABLE ai_capability_configs_new (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            capability TEXT NOT NULL,
+            scheme     TEXT NOT NULL DEFAULT 'default',
+            model_id   INTEGER NOT NULL REFERENCES ai_provider_models(id) ON DELETE CASCADE,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    for row in rows:
+        model = (row["model"] or "").strip()
+        model_id = id_map.get((row["provider_id"], model))
+        if model_id is None:
+            continue
+        conn.execute(
+            "INSERT INTO ai_capability_configs_new "
+            "(id, capability, scheme, model_id, sort_order, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (row["id"], row["capability"], row["scheme"], model_id,
+             row["sort_order"], row["created_at"], row["updated_at"]),
+        )
+    conn.execute("DROP TABLE ai_capability_configs")
+    conn.execute("ALTER TABLE ai_capability_configs_new RENAME TO ai_capability_configs")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_cap "
+        "ON ai_capability_configs(capability, sort_order, id)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_ai_capability_configs_scheme "
+        "ON ai_capability_configs(capability, scheme, sort_order, id)"
+    )
 
 
 def _migrate_rag(conn: sqlite3.Connection) -> None:
@@ -771,6 +888,10 @@ def _migrate_rag(conn: sqlite3.Connection) -> None:
     if cols and "recall" not in cols:
         conn.execute(
             "ALTER TABLE qa_chat_messages ADD COLUMN recall TEXT NOT NULL DEFAULT ''"
+        )
+    if cols and "elapsed_ms" not in cols:
+        conn.execute(
+            "ALTER TABLE qa_chat_messages ADD COLUMN elapsed_ms INTEGER NOT NULL DEFAULT 0"
         )
 
 
@@ -829,6 +950,8 @@ def _migrate_seed_reference_answer_configs(conn: sqlite3.Connection) -> None:
         # 参考答案辩论 从 评审辩论 抄
         "reference_answer_debate": "review_debate",
     }
+    if _capability_configs_use_model_ref(conn):
+        return   # 已迁移到 model_id 引用结构，旧字段不再存在
     ts = now()
     for capability, source_capability in pairs.items():
         if conn.execute(
@@ -983,6 +1106,8 @@ def _migrate_seed_review_debate_config(conn: sqlite3.Connection) -> None:
     只在 review_debate 还没有任何配置行时复制一次；此后两个能力的配置完全独立，
     在「AI 配置」页改哪个都不影响另一个。
     """
+    if _capability_configs_use_model_ref(conn):
+        return   # 已迁移到 model_id 引用结构，旧字段不再存在
     if conn.execute(
         "SELECT 1 FROM ai_capability_configs WHERE capability = 'review_debate'"
     ).fetchone():
@@ -1076,6 +1201,8 @@ def _migrate_ai_multi_config(conn: sqlite3.Connection) -> None:
     """
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 1:
         return
+    if _capability_configs_use_model_ref(conn):
+        return   # 已迁移到 model_id 引用结构，旧字段不再存在
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(ai_configs)")}
     if cols:
         rows = conn.execute(
@@ -1365,6 +1492,8 @@ def _migrate_seed_summary_ask_config(conn: sqlite3.Connection) -> None:
     总结详情页的问答框不该逼用户先去配置页配一遍模型：只在 summary_ask 还
     没有任何配置行、qa_chat 已配置时复制一次，此后两个能力的配置完全独立。
     """
+    if _capability_configs_use_model_ref(conn):
+        return   # 已迁移到 model_id 引用结构，旧字段不再存在
     if conn.execute(
         "SELECT 1 FROM ai_capability_configs WHERE capability = 'summary_ask'"
     ).fetchone():

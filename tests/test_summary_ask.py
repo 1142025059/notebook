@@ -501,10 +501,16 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn("SYN-ACK", stored["items"][0]["content"])
         self.assertEqual(rows[1]["prompt_tokens"], 0)
 
-        # 刷新页面：题目入口（默认折叠）+ 锁定状态与禁用按钮都在
+        # 刷新页面：本次召回结果大框 + 题目入口按钮 + 弹窗用模板 + 锁定状态与禁用按钮都在
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('class="chat-recall-list"', page)
-        self.assertIn('<details class="chat-recall">', page)
+        self.assertIn('class="chat-recall-box"', page)
+        self.assertIn("本次召回结果", page)
+        self.assertIn("共 1 道题目", page)
+        self.assertEqual(page.count('class="recall-item"'), 1)
+        self.assertIn('class="recall-tpl"', page)
+        self.assertIn('<div class="recall-q">TCP 三次握手是什么？</div>', page)
+        self.assertNotIn('<details class="chat-recall"', page)   # 不再原地展开
+        self.assertIn('id="recall-modal"', page)
         self.assertIn("TCP 三次握手是什么？", page)
         self.assertIn("SYN-ACK", page)
         self.assertIn("BM25 关键词", page)
@@ -590,7 +596,7 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(done["billing"]["total"], 0.0001608)
 
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('class="chat-recall"', page)
+        self.assertIn('class="chat-recall-box"', page)
         self.assertIn('class="bill-slot"', page)
 
     def test_vector_mode_uses_local_embedding(self):
@@ -761,13 +767,35 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(self.session()["top_k"], 3)
 
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertEqual(page.count('<details class="chat-recall">'), 3)
-        self.assertIn("召回题目 1/3", page)
-        self.assertIn("召回题目 3/3", page)
-        self.assertIn('class="recall-q"', page)
-        # 入口默认折叠，没有回答气泡
-        self.assertNotIn('<details class="chat-recall" open', page)
+        # 一个大框统一包住本次召回的全部题目
+        self.assertEqual(page.count('class="chat-recall-box"'), 1)
+        self.assertEqual(page.count('class="recall-item"'), 3)
+        self.assertEqual(page.count('class="recall-tpl"'), 3)
+        self.assertIn("本次召回结果", page)
+        self.assertIn("BM25 关键词 · 共 3 道题目", page)
+        # 题目不再原地展开，点击入口由页面弹窗展示题目 + 对应回答
+        self.assertNotIn('<details class="chat-recall"', page)
         self.assertNotIn('class="chat-msg assistant md-bubble"', page)
+        # 弹窗骨架存在；每道题的题目 + 回答在 template 里
+        self.assertIn('id="recall-modal"', page)
+        self.assertIn('<template class="recall-tpl">', page)
+        self.assertIn('<div class="recall-q">TCP 三次握手是什么？</div>', page)
+        self.assertIn("SYN-ACK", page)
+        self.assertIn('<div class="recall-q">UDP 和 TCP 的区别？</div>', page)
+
+        # 耗时落库（毫秒），刷新后在大框顶部展示
+        with db.db() as conn:
+            row = conn.execute(
+                "SELECT id, elapsed_ms FROM qa_chat_messages WHERE role = 'assistant' "
+                "ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        self.assertGreaterEqual(row["elapsed_ms"], 0)
+        with db.db() as conn:
+            conn.execute("UPDATE qa_chat_messages SET elapsed_ms = 1234 WHERE id = ?",
+                         (row["id"],))
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn("召回耗时", page)
+        self.assertIn("1.23s", page)
 
     def test_qa_mode_top_k_puts_all_recalled_questions_in_context(self):
         captured = {}

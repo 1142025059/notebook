@@ -116,26 +116,40 @@
         {% if m.recall and m.recall.get('title') %}
         {% set recall_items = m.recall.get('items') or [] %}
         {% if recall_items %}
-        {# 召回题目入口：默认折叠，点开是「题目 + 对应的回答」（文章里该题目的原文） #}
-        <div class="chat-recall-list">
-          {% for item in recall_items %}
-          <details class="chat-recall">
-            <summary class="recall-summary">
-              <div class="recall-head">
-                <span class="recall-badge">{% if recall_items|length > 1 %}召回题目 {{ loop.index }}/{{ recall_items|length }}{% else %}召回题目{% endif %}</span>
+        {% if m.elapsed_ms %}
+        {# 本轮耗时：和实时计时条同一位置（回复最上面），刷新后依然能看到 #}
+        <div class="chat-timer done" role="timer">
+          <span class="timer-ico" aria-hidden="true">⏱</span>
+          <span class="timer-label">召回耗时</span>
+          <span class="timer-value">{{ '%.2f'|format(m.elapsed_ms / 1000.0) }}s</span>
+        </div>
+        {% endif %}
+        {# 本次召回结果：一个大框把所有召回题目包在一起；题目不展开，点开弹窗看「题目 + 回答」 #}
+        <div class="chat-recall-box">
+          <div class="recall-box-head">
+            <span class="recall-box-title">本次召回结果</span>
+            <span class="recall-box-meta">{{ m.recall.get('mode_label', '') }} · 共 {{ recall_items|length }} 道题目</span>
+          </div>
+          <div class="recall-box-list">
+            {% for item in recall_items %}
+            <button type="button" class="recall-item" aria-haspopup="dialog" title="点击查看题目与对应回答">
+              <span class="recall-rank">{{ loop.index }}</span>
+              <span class="recall-item-body">
                 <span class="recall-title">{{ item.get('title', '') }}</span>
-                {% if item.get('content') %}<span class="recall-caret" aria-hidden="true">▸</span>{% endif %}
-              </div>
-              <div class="recall-meta">{{ item.get('mode_label', '') }}{% if item.get('section') %} · {{ item.get('section') }}{% endif %}{% if item.get('bm25') is not none %} · BM25 {{ '%.2f'|format(item.get('bm25')) }}{% endif %}{% if item.get('vector') is not none %} · 向量 {{ '%.3f'|format(item.get('vector')) }}{% endif %}</div>
-            </summary>
-            {% if item.get('content') %}
-            <div class="recall-body">
+                <span class="recall-meta">{{ item.get('mode_label', '') }}{% if item.get('section') %} · {{ item.get('section') }}{% endif %}{% if item.get('bm25') is not none %} · BM25 {{ '%.2f'|format(item.get('bm25')) }}{% endif %}{% if item.get('vector') is not none %} · 向量 {{ '%.3f'|format(item.get('vector')) }}{% endif %}</span>
+              </span>
+              <span class="recall-enter" aria-hidden="true">查看 ›</span>
+            </button>
+            <template class="recall-tpl">
               <div class="recall-q">{{ item.get('title', '') }}</div>
+              {% if item.get('content') %}
               <div class="recall-answer md">{{ item.get('content')|md }}</div>
-            </div>
-            {% endif %}
-          </details>
-          {% endfor %}
+              {% else %}
+              <p class="muted">这条历史消息没有保存题目的原文回答。</p>
+              {% endif %}
+            </template>
+            {% endfor %}
+          </div>
         </div>
         {% else %}
         {# 兼容升级前的历史消息：只有单条引用信息，没有原文正文 #}
@@ -251,6 +265,24 @@
            data-has="{{ 1 if usage else 0 }}"></div>
       <p class="muted chat-footnote qa-foot">检索模式不调用模型，只列出可点开的召回的题目入口（点开是题目与对应回答）；问答模式支持全部检索策略并流式输出回答，可开深度思考。全文召回每轮带上整篇总结，向量 / BM25 / 混合召回按所选 TOP 数量带入。模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
     </div>
+  </section>
+</div>
+
+{# 召回题目弹窗：点开召回入口后展示「题目 + 对应的回答」，盖在 AI 问答弹窗之上 #}
+<div class="recall-modal" id="recall-modal" hidden>
+  <div class="recall-modal-backdrop" data-recall-close></div>
+  <section class="recall-modal-panel" role="dialog" aria-modal="true"
+           aria-labelledby="recall-modal-title" tabindex="-1">
+    <header class="recall-modal-head">
+      <div class="recall-modal-heading">
+        <span class="recall-badge" id="recall-modal-badge">召回题目</span>
+        <h3 class="recall-modal-title" id="recall-modal-title">题目与回答</h3>
+      </div>
+      <button type="button" class="recall-modal-close" id="recall-modal-close"
+              aria-label="关闭题目详情" title="关闭（Esc）">×</button>
+    </header>
+    <div class="recall-modal-meta muted" id="recall-modal-meta"></div>
+    <div class="recall-modal-body" id="recall-modal-body"></div>
   </section>
 </div>
 
@@ -645,6 +677,7 @@
       },
       ctxUsage: document.getElementById('ctx-usage'),
       empty: document.getElementById('qa-empty'),
+      timer: true,   // 发送请求即开始计时，结果完全拿到（done）后停表并显示召回耗时
       compose: composeMessage,
       onSent: function () {
         sentContext = contextText;
@@ -665,6 +698,69 @@
       }
     });
   });
+})();
+
+// 召回题目弹窗：点击「本次召回结果」里的题目入口，用弹窗展示题目与对应回答（不再原地展开）
+(function () {
+  var modal = document.getElementById('recall-modal');
+  if (!modal) return;
+  var panel = modal.querySelector('.recall-modal-panel');
+  var body = document.getElementById('recall-modal-body');
+  var badge = document.getElementById('recall-modal-badge');
+  var titleEl = document.getElementById('recall-modal-title');
+  var metaEl = document.getElementById('recall-modal-meta');
+  var closeBtn = document.getElementById('recall-modal-close');
+  var lastFocus = null;
+
+  function closeRecallModal() {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    body.innerHTML = '';
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  function openRecallModal(btn) {
+    var tpl = btn.nextElementSibling;
+    if (!tpl || tpl.tagName !== 'TEMPLATE') return;
+    var box = btn.closest ? btn.closest('.chat-recall-box') : null;
+    var items = box ? Array.prototype.slice.call(box.querySelectorAll('.recall-item')) : [btn];
+    var idx = items.indexOf(btn) + 1;
+    var total = items.length;
+    badge.textContent = total > 1 ? ('召回题目 ' + idx + '/' + total) : '召回题目';
+    var qEl = btn.querySelector('.recall-title');
+    titleEl.textContent = qEl ? qEl.textContent : '题目与回答';
+    var metaSrc = btn.querySelector('.recall-meta');
+    var metaText = metaSrc ? metaSrc.textContent.trim() : '';
+    metaEl.textContent = metaText;
+    metaEl.hidden = !metaText;
+    body.innerHTML = '';
+    body.appendChild(tpl.content.cloneNode(true));
+    lastFocus = btn;
+    modal.hidden = false;
+    if (panel) panel.scrollTop = 0;
+    body.scrollTop = 0;
+    if (closeBtn) closeBtn.focus();
+  }
+
+  document.addEventListener('click', function (e) {
+    var closer = e.target.closest ? e.target.closest('[data-recall-close]') : null;
+    if (closer) { closeRecallModal(); return; }
+    var btn = e.target.closest ? e.target.closest('.recall-item') : null;
+    if (btn && !btn.disabled) {
+      e.preventDefault();
+      openRecallModal(btn);
+    }
+  });
+  if (closeBtn) closeBtn.addEventListener('click', closeRecallModal);
+  // 捕获阶段处理 Esc：只关题目弹窗，不连带关掉下面的 AI 问答弹窗
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeRecallModal();
+    }
+  }, true);
 })();
 
 // 知识总结目录：滚动时高亮当前章节；窄屏折叠成正文上方的「目录」面板

@@ -1059,6 +1059,66 @@ details.aicap { padding: 0; }
 .prov-test-note { font-size: 12px; color: var(--muted); word-break: break-all; }
 .prov-test-note.ok { color: var(--good); }
 .prov-test-note.err { color: var(--bad); }
+.prov-models { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.prov-model-chip {
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ai-soft);
+  color: var(--ai);
+  font: 11.5px/1.5 "Cascadia Code", Consolas, Menlo, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.prov-manage-link { font-size: 12.5px; font-weight: 600; color: var(--primary); }
+
+/* 全局配置详情：暴露模型白名单 */
+.section-head-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.section-head-row .section-title { margin: 0 0 4px; }
+.section-head-row p { margin: 0; }
+.prov-detail-form { max-width: 640px; }
+.pmodel-list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.pmodel-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.pmodel-card.editing .pmodel-main,
+.pmodel-card.editing .pmodel-actions { display: none; }
+.pmodel-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.pmodel-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pmodel-name { font: 600 13.5px/1.5 "Cascadia Code", Consolas, Menlo, monospace; word-break: break-all; }
+.pmodel-note { font-size: 12px; color: var(--muted); }
+.pmodel-refs { font-size: 12.5px; color: var(--text); word-break: break-word; }
+.pmodel-test-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pmodel-test-note { font-size: 12px; color: var(--muted); word-break: break-all; }
+.pmodel-test-note.ok { color: var(--good); }
+.pmodel-test-note.err { color: var(--bad); }
+.pmodel-actions { display: flex; align-items: flex-start; gap: 6px; }
+.pmodel-edit-form {
+  grid-column: 1 / -1;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.pmodel-edit-form label, .pmodel-new-form label { font-size: 12px; }
+.pmodel-new-form { max-width: 640px; gap: 10px; }
+
+/* 能力配置：模型引用行（只选全局暴露模型，不再填模型名 / 窗口） */
+.cfg-row--model { grid-template-columns: 22px minmax(0, 1fr) auto; }
+.cfg-row-side { display: flex; align-items: center; gap: 4px; padding-bottom: 3px; }
+.cfg-row--model .cfg-test-note { grid-column: 2 / -1; }
 
 @media (max-width: 720px) {
   .cfg-row { grid-template-columns: 1fr; align-items: stretch; }
@@ -1533,16 +1593,95 @@ details.aicap { padding: 0; }
 .rag-option:hover { background: var(--bg); }
 .rag-option.on { color: var(--primary); background: var(--primary-soft); font-weight: 500; }
 
-/* RAG 召回题目入口：默认折叠成一行，点开后是「题目 + 对应的回答」 */
-.chat-recall-list {
+/* 知识总结 AI 问答：本轮计时条（顶部，前端从发送请求开始计时到结果完全返回） */
+.chat-timer {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.chat-timer.running { color: var(--primary); border-color: #c9d8fb; background: var(--primary-soft); }
+.chat-timer.running .timer-ico { animation: timer-pulse 1s ease-in-out infinite; }
+.chat-timer.done { color: var(--text); }
+.chat-timer .timer-value { font-weight: 600; }
+.chat-timer.done .timer-value { color: var(--primary); }
+@keyframes timer-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+
+/* RAG 召回结果：一个大框统一包住本次召回的全部题目，点击题目用弹窗看题目 + 回答 */
+.chat-recall-box {
+  align-self: flex-start;
+  width: min(78%, 560px);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: hidden;
+}
+.recall-box-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 7px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.recall-box-title { color: var(--text); font-weight: 600; font-size: 12.5px; }
+.recall-box-meta { color: var(--muted); }
+.recall-box-list { display: flex; flex-direction: column; }
+.recall-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  text-align: left;
+  cursor: pointer;
+  transition: background .12s ease;
+}
+.recall-item:last-of-type { border-bottom: 0; }
+.recall-item:hover { background: var(--primary-soft); }
+.recall-item:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.recall-rank {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.recall-item-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.recall-title { color: var(--text); font-weight: 500; }
+.recall-item:hover .recall-title { color: var(--primary); }
+.recall-meta { color: var(--muted); font-size: 12px; word-break: break-word; }
+.recall-enter { flex: none; color: var(--primary); font-size: 12px; white-space: nowrap; }
+
+/* 兼容升级前的历史消息：单条静态召回引用卡片 */
+.chat-recall.static {
   align-self: flex-start;
   max-width: 78%;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.chat-recall {
-  max-width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-left: 3px solid var(--primary);
@@ -1551,14 +1690,6 @@ details.aicap { padding: 0; }
   font-size: 13px;
   line-height: 1.55;
 }
-.chat-recall.static { align-self: flex-start; max-width: 78%; }
-.chat-recall > summary.recall-summary {
-  list-style: none;
-  cursor: pointer;
-  outline: none;
-}
-.chat-recall > summary.recall-summary::-webkit-details-marker { display: none; }
-.chat-recall > summary.recall-summary:hover .recall-title { color: var(--primary); }
 .recall-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .recall-badge {
   flex: none;
@@ -1569,25 +1700,64 @@ details.aicap { padding: 0; }
   font-size: 11px;
   font-weight: 500;
 }
-.recall-title { color: var(--text); font-weight: 500; }
-.recall-caret {
-  margin-left: auto;
+
+/* 召回题目弹窗：盖在 AI 问答弹窗之上，展示题目 + 对应的回答 */
+.recall-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.recall-modal[hidden] { display: none; }
+.recall-modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, .5); }
+.recall-modal-panel {
+  position: relative;
+  width: min(760px, 100%);
+  max-height: min(80vh, 760px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 18px 60px rgba(15, 23, 42, .28);
+  overflow: hidden;
+}
+.recall-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 8px;
+}
+.recall-modal-heading { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.recall-modal-heading .recall-badge { align-self: flex-start; }
+.recall-modal-title { margin: 0; font-size: 16px; line-height: 1.45; color: var(--text); word-break: break-word; }
+.recall-modal-close {
   flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--muted);
-  font-size: 10px;
-  transition: transform .15s ease;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
 }
-.chat-recall[open] .recall-caret { transform: rotate(90deg); }
-.recall-meta { margin-top: 2px; color: var(--muted); font-size: 12px; word-break: break-word; }
-.chat-recall[open] { border-color: #c9d8fb; border-left-color: var(--primary); }
-.recall-body {
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--border);
-  font-size: 13.5px;
-  line-height: 1.7;
+.recall-modal-close:hover { background: var(--bg); color: var(--text); }
+.recall-modal-meta { padding: 0 16px 8px; font-size: 12px; }
+.recall-modal-meta[hidden] { display: none; }
+.recall-modal-body {
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.75;
 }
-.recall-q { margin-bottom: 4px; color: var(--text); font-weight: 600; font-size: 14px; }
+.recall-modal-body .recall-q { margin-bottom: 8px; color: var(--text); font-weight: 600; font-size: 15px; }
 .recall-answer > :first-child { margin-top: 0; }
 .recall-answer > :last-child { margin-bottom: 0; }
 .recall-answer pre { overflow-x: auto; padding: 8px 10px; border-radius: 6px; background: #f1f3f6; font-size: 12.5px; }

@@ -1185,57 +1185,86 @@ window.nbChatPanel = function (opts) {
     if (!items.length && recall.title) items = [recall];
     items = items.filter(function (item) { return item && item.title; });
     if (!items.length) return null;
-    var wrap = document.createElement('div');
-    wrap.className = 'chat-recall-list';
+    return buildRecallBox(items, recall);
+  }
+
+  // 一次召回的结果统一包在一个大框里：顶部是「本次召回结果 · 策略 · 数量」，
+  // 里面每道题是一行入口按钮（不再原地展开），点开由页面弹窗展示题目 + 回答。
+  function buildRecallBox(items, recall) {
+    var box = document.createElement('div');
+    box.className = 'chat-recall-box';
     var total = items.length;
+    var head = document.createElement('div');
+    head.className = 'recall-box-head';
+    var boxTitle = document.createElement('span');
+    boxTitle.className = 'recall-box-title';
+    boxTitle.textContent = '本次召回结果';
+    var boxMeta = document.createElement('span');
+    boxMeta.className = 'recall-box-meta';
+    boxMeta.textContent = (recall.mode_label || '') + ' · 共 ' + total + ' 道题目';
+    head.appendChild(boxTitle);
+    head.appendChild(boxMeta);
+    box.appendChild(head);
+
+    var list = document.createElement('div');
+    list.className = 'recall-box-list';
     items.forEach(function (item, idx) {
-      var hasBody = !!(item.content && String(item.content).trim());
-      var card = document.createElement(hasBody ? 'details' : 'div');
-      card.className = 'chat-recall' + (hasBody ? '' : ' static');
-      var head = document.createElement(hasBody ? 'summary' : 'div');
-      head.className = hasBody ? 'recall-summary' : 'recall-static';
-      var row = document.createElement('div');
-      row.className = 'recall-head';
-      var badge = document.createElement('span');
-      badge.className = 'recall-badge';
-      badge.textContent = total > 1 ? ('召回题目 ' + (idx + 1) + '/' + total) : '召回题目';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'recall-item';
+      btn.setAttribute('aria-haspopup', 'dialog');
+      btn.title = '点击查看题目与对应回答';
+
+      var rank = document.createElement('span');
+      rank.className = 'recall-rank';
+      rank.textContent = String(idx + 1);
+
+      var main = document.createElement('span');
+      main.className = 'recall-item-body';
       var title = document.createElement('span');
       title.className = 'recall-title';
       title.textContent = item.title;
-      row.appendChild(badge);
-      row.appendChild(title);
-      if (hasBody) {
-        var caret = document.createElement('span');
-        caret.className = 'recall-caret';
-        caret.setAttribute('aria-hidden', 'true');
-        caret.textContent = '▸';
-        row.appendChild(caret);
-      }
-      head.appendChild(row);
+      main.appendChild(title);
       var metaText = recallMeta(item);
       if (metaText) {
-        var meta = document.createElement('div');
+        var meta = document.createElement('span');
         meta.className = 'recall-meta';
         meta.textContent = metaText;
-        head.appendChild(meta);
+        main.appendChild(meta);
       }
-      card.appendChild(head);
-      if (hasBody) {
-        var body = document.createElement('div');
-        body.className = 'recall-body';
-        var q = document.createElement('div');
-        q.className = 'recall-q';
-        q.textContent = item.title;
+
+      var enter = document.createElement('span');
+      enter.className = 'recall-enter';
+      enter.setAttribute('aria-hidden', 'true');
+      enter.textContent = '查看 ›';
+
+      btn.appendChild(rank);
+      btn.appendChild(main);
+      btn.appendChild(enter);
+      list.appendChild(btn);
+
+      // 弹窗内容模板：题目 + 对应的回答（文章里该题目的原文），由页面点击时克隆进弹窗
+      var tpl = document.createElement('template');
+      tpl.className = 'recall-tpl';
+      var q = document.createElement('div');
+      q.className = 'recall-q';
+      q.textContent = item.title;
+      tpl.content.appendChild(q);
+      if (item.content && String(item.content).trim()) {
         var ans = document.createElement('div');
         ans.className = 'recall-answer md';
         ans.innerHTML = recallMarkdown(item.content);
-        body.appendChild(q);
-        body.appendChild(ans);
-        card.appendChild(body);
+        tpl.content.appendChild(ans);
+      } else {
+        var empty = document.createElement('p');
+        empty.className = 'muted';
+        empty.textContent = '这条历史消息没有保存题目的原文回答。';
+        tpl.content.appendChild(empty);
       }
-      wrap.appendChild(card);
+      list.appendChild(tpl);
     });
-    return wrap;
+    box.appendChild(list);
+    return box;
   }
 
   form.addEventListener('submit', function (e) {
@@ -1255,7 +1284,50 @@ window.nbChatPanel = function (opts) {
     var userDiv = bubble('user', content);   // 乐观上屏，失败时移除
     if (opts.onSent) opts.onSent(content);
     var stream = null;                       // 流式回答气泡（收到首段增量时创建）
-    var recallEl = null;                     // RAG 召回题目引用卡片
+    var recallEl = null;                     // 本次召回结果（大框 + 题目入口）
+    // 计时器（opts.timer）：发送请求即开始统计，结果完全拿到（done）后停表，
+    // 期间每 50ms 刷新一次已用时间，让用户直观感知这次召回耗时。
+    var timerEl = null, timerIv = null, timerStart = 0, timerStopped = false;
+    function timerNow() {
+      return (window.performance && window.performance.now)
+        ? window.performance.now() : Date.now();
+    }
+    function timerFmt(ms) { return (Math.max(0, ms) / 1000).toFixed(2) + 's'; }
+    function startTurnTimer() {
+      if (!opts.timer) return;
+      timerStart = timerNow();
+      timerEl = document.createElement('div');
+      timerEl.className = 'chat-timer running';
+      timerEl.setAttribute('role', 'timer');
+      timerEl.innerHTML = '<span class="timer-ico" aria-hidden="true">⏱</span>'
+        + '<span class="timer-label">召回计时</span>'
+        + '<span class="timer-value">0.00s</span>';
+      log.appendChild(timerEl);
+      timerIv = setInterval(function () {
+        if (!timerEl || timerStopped) return;
+        var v = timerEl.querySelector('.timer-value');
+        if (v) v.textContent = timerFmt(timerNow() - timerStart);
+      }, 50);
+    }
+    function stopTurnTimer() {
+      if (!timerEl || timerStopped) return null;
+      timerStopped = true;
+      if (timerIv) { clearInterval(timerIv); timerIv = null; }
+      var elapsed = timerNow() - timerStart;
+      timerEl.classList.remove('running');
+      timerEl.classList.add('done');
+      var label = timerEl.querySelector('.timer-label');
+      if (label) label.textContent = '召回耗时';
+      var v = timerEl.querySelector('.timer-value');
+      if (v) v.textContent = timerFmt(elapsed);
+      return elapsed;
+    }
+    function dropTurnTimer() {
+      if (timerIv) { clearInterval(timerIv); timerIv = null; }
+      if (timerEl) { timerEl.remove(); timerEl = null; }
+    }
+    // 计时条放在这轮回复的最上面（先于「正在思考…」/ 召回结果 / 回答）
+    startTurnTimer();
     var typing = hint('正在思考…');
     // 思考块：开了思考模式才会有 reasoning 事件；生成中展开，正文开始后收起
     var think = null, thinkBody = null, thinkMeta = null;
@@ -1354,6 +1426,7 @@ window.nbChatPanel = function (opts) {
           stream.push(data.t);
         } else if (ev === 'done') {
           finished = true;
+          stopTurnTimer();   // 结果完全拿到：停表，最终耗时定格在顶部计时条上
           if (typing) { typing.remove(); typing = null; }
           finishThink();
           if (!recallEl && data.recall && (data.recall.title || data.recall.items)) {
@@ -1397,6 +1470,7 @@ window.nbChatPanel = function (opts) {
       if (typing) { typing.remove(); typing = null; }
       if (stopped) {
         // 停止：服务端已经把生成到的部分落库，界面保留问题与半截回答
+        stopTurnTimer();
         finishThink();
         if (stream) stream.finish();
         hint('已停止生成');
@@ -1404,6 +1478,7 @@ window.nbChatPanel = function (opts) {
         return;
       }
       // 失败：服务端已回滚本轮消息，移除乐观上屏的气泡，内容还回输入框
+      dropTurnTimer();
       if (userDiv) userDiv.remove();
       if (recallEl) recallEl.remove();
       if (stream) stream.el.remove();

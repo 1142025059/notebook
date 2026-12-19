@@ -38,11 +38,16 @@ from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
 from .ai.llm import (
     AIError,
+    MODEL_KIND_EMBEDDING,
+    MODEL_KIND_LABELS,
+    capability_model_kind,
     check_provider,
     fingerprint,
     get_active_scheme,
     get_capability_configs,
     get_context_window,
+    get_exposed_model,
+    get_exposed_models,
     get_provider,
     get_providers,
     is_configured,
@@ -474,16 +479,36 @@ def ai_config_page(request: Request):
     return page(request, "ai_config.html", cards=cards)
 
 
-def _render_ai_providers(request: Request, note: str = "", error: str = ""):
-    with db() as conn:
-        refs = {
-            row["provider_id"]: row["c"]
-            for row in conn.execute(
-                "SELECT provider_id, COUNT(*) AS c FROM ai_capability_configs GROUP BY provider_id"
-            )
-        }
-    return page(request, "ai_config_providers.html", providers=get_providers(), refs=refs,
-                note=note, error=error)
+def _fmt_tokens(n: int) -> str:
+    """把 token 数写成页面上的紧凑档位：200000 → 200k、1000000 → 1M。"""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:g}M"
+    if n >= 1000:
+        return f"{round(n / 1000):d}k"
+    return str(n)
+
+
+def _decorate_exposed_models(models: list[dict]) -> list[dict]:
+    """给暴露模型补上页面展示用字段（上下文档位、用途标签、所选下拉档位）。"""
+    for m in models:
+        window = int(m.get("context_window") or 0)
+        m["window_label"] = _fmt_tokens(window) if window else "默认"
+        m["kind_label"] = MODEL_KIND_LABELS.get(m.get("kind") or "", m.get("kind") or "")
+    return models
+
+
+def _exposed_model_groups(models: list[dict]) -> list[dict]:
+    """把暴露模型按所属全局配置分组，页面用 optgroup / 分组列表展示。"""
+    groups: list[dict] = []
+    for m in models:
+        if not groups or groups[-1]["id"] != m["provider_id"]:
+            groups.append({
+                "id": m["provider_id"],
+                "name": m["provider_name"],
+                "models": [],
+            })
+        groups[-1]["models"].append(m)
+    return groups
 
 
 @app.get("/usage")
@@ -560,10 +585,82 @@ def usage_purge(days: int = Form(90)):
                             status_code=303)
 
 
+def _render_ai_providers(request: Request, note: str = "", error: str = ""):
+    with db() as conn:
+        model_counts = {
+            row["provider_id"]: row["c"]
+            for row in conn.execute(
+                "SELECT provider_id, COUNT(*) AS c FROM ai_provider_models GROUP BY provider_id"
+            )
+        }
+        refs = {
+            row["provider_id"]: row["c"]
+            for row in conn.execute(
+                "SELECT m.provider_id, COUNT(*) AS c "
+                "FROM ai_capability_configs c "
+                "JOIN ai_provider_models m ON m.id = c.model_id "
+                "GROUP BY m.provider_id"
+            )
+        }
+        models_by_provider: dict[int, list[str]] = {}
+        for row in conn.execute(
+            "SELECT provider_id, model FROM ai_provider_models ORDER BY id"
+        ):
+            models_by_provider.setdefault(row["provider_id"], []).append(row["model"])
+    return page(request, "ai_config_providers.html", providers=get_providers(),
+                refs=refs, model_counts=model_counts,
+                models_by_provider=models_by_provider, note=note, error=error)
+
+
+def _render_provider_detail(request: Request, provider_id: int,
+                            note: str = "", error: str = ""):
+    """全局配置详情：维护该提供商暴露出去的模型白名单，并查看被哪些能力引用。"""
+    provider = get_provider(provider_id)
+    if provider is None:
+        return _render_ai_providers(request, error="全局配置不存在")
+    models = _decorate_exposed_models(get_exposed_models(provider_id=provider_id))
+    with db() as conn:
+        ref_rows = conn.execute(
+            "SELECT c.model_id, c.capability FROM ai_capability_configs c "
+            "JOIN ai_provider_models m ON m.id = c.model_id "
+            "WHERE m.provider_id = ? ORDER BY c.id",
+            (provider_id,),
+        ).fetchall()
+    ref_by_model: dict[int, list[str]] = {}
+    for row in ref_rows:
+        ref_by_model.setdefault(row["model_id"], []).append(row["capability"])
+    for m in models:
+        caps = ref_by_model.get(m["id"], [])
+        names: list[str] = []
+        for key in caps:
+            cap = get_capability(key)
+            name = cap["name"] if cap else key
+            if name not in names:
+                names.append(name)
+        m["ref_count"] = len(caps)
+        m["ref_names"] = names
+        window = int(m.get("context_window") or 0)
+        if window in CONTEXT_WINDOW_TIERS:
+            m["window_select"] = str(window)
+            m["window_custom"] = ""
+        else:
+            m["window_select"] = "custom"
+            m["window_custom"] = window
+    return page(request, "ai_config_provider_detail.html", provider=provider,
+                models=models, note=note, error=error,
+                context_tiers=[(tier, _fmt_tokens(tier)) for tier in CONTEXT_WINDOW_TIERS],
+                kind_labels=MODEL_KIND_LABELS)
+
+
 @app.get("/ai-config/providers")
 def ai_providers_page(request: Request):
-    """全局配置：接口地址 + API Key 的提供商列表（不含模型），供各能力引用。"""
+    """全局配置：接口地址 + API Key 的提供商列表，每个点进去维护暴露模型。"""
     return _render_ai_providers(request)
+
+
+@app.get("/ai-config/providers/{provider_id}")
+def ai_provider_detail_page(request: Request, provider_id: int):
+    return _render_provider_detail(request, provider_id)
 
 
 def _provider_form_values(form):
@@ -612,15 +709,21 @@ async def ai_provider_update(provider_id: int, request: Request):
         return _render_ai_providers(request, error="全局配置不存在")
     form = await request.form()
     name, base, key = _provider_form_values(form)
+    return_to = (form.get("return_to") or "").strip()
     error = _validate_provider(name, base, key)
     if error:
+        if return_to == "detail":
+            return _render_provider_detail(request, provider_id, error=error)
         return _render_ai_providers(request, error=error)
     with db() as conn:
         conn.execute(
             "UPDATE ai_providers SET name = ?, base_url = ?, api_key = ?, updated_at = ? WHERE id = ?",
             (name, base, key, now(), provider_id),
         )
-    return _render_ai_providers(request, note=f"已更新全局配置「{name}」")
+    note = f"已更新全局配置「{name}」"
+    if return_to == "detail":
+        return _render_provider_detail(request, provider_id, note=note)
+    return _render_ai_providers(request, note=note)
 
 
 @app.post("/ai-config/providers/{provider_id}/delete")
@@ -630,14 +733,16 @@ def ai_provider_delete(provider_id: int, request: Request):
         return _render_ai_providers(request, error="全局配置不存在")
     with db() as conn:
         ref = conn.execute(
-            "SELECT COUNT(*) AS c FROM ai_capability_configs WHERE provider_id = ?",
+            "SELECT COUNT(*) AS c FROM ai_capability_configs c "
+            "JOIN ai_provider_models m ON m.id = c.model_id "
+            "WHERE m.provider_id = ?",
             (provider_id,),
         ).fetchone()["c"]
         if ref:
             return _render_ai_providers(
                 request,
-                error=f"「{provider['name']}」还被 {ref} 条能力 API 配置引用，"
-                      "先到对应能力页删掉引用再删",
+                error=f"「{provider['name']}」的暴露模型还被 {ref} 处能力配置引用，"
+                      "先到对应能力页取消引用再删",
             )
         conn.execute("DELETE FROM ai_providers WHERE id = ?", (provider_id,))
     return _render_ai_providers(request, note=f"已删除全局配置「{provider['name']}」")
@@ -654,17 +759,189 @@ def ai_provider_test(provider_id: int):
     return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
 
 
+# ---------- 全局配置暴露的模型（白名单） ----------
+
+def _window_form_value(form) -> tuple[int, str]:
+    """解析上下文窗口表单（档位或自定义），返回 (tokens, error)。"""
+    raw = (form.get("context_window") or "").strip()
+    if raw == "custom":
+        raw = (form.get("context_window_custom") or "").strip()
+        if not raw:
+            return 0, "选择了自定义上下文窗口，请填写 token 数"
+    if not raw:
+        return 200_000, ""
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0, "上下文窗口要填整数（tokens）"
+    if value <= 0 or value > 10_000_000:
+        return 0, "上下文窗口需在 1 ~ 10,000,000（tokens）之间"
+    return value, ""
+
+
+def _exposed_model_form_values(form) -> tuple[str, str, str]:
+    return (
+        (form.get("model") or "").strip()[:120],
+        (form.get("kind") or "chat").strip(),
+        (form.get("note") or "").strip()[:120],
+    )
+
+
+def _validate_exposed_model(model: str, kind: str, window_error: str) -> str:
+    if not model:
+        return "模型名不能为空"
+    if kind not in MODEL_KIND_LABELS:
+        return "模型用途不合法"
+    return window_error
+
+
+def _model_reference_capabilities(conn, model_id: int) -> list[str]:
+    return [row["capability"] for row in conn.execute(
+        "SELECT DISTINCT capability FROM ai_capability_configs WHERE model_id = ?",
+        (model_id,),
+    ).fetchall()]
+
+
+@app.post("/ai-config/providers/{provider_id}/models")
+async def ai_provider_model_create(provider_id: int, request: Request):
+    """给全局配置新增一条暴露模型；各能力之后只能从这份白名单里引用。"""
+    provider = get_provider(provider_id)
+    if provider is None:
+        return _render_ai_providers(request, error="全局配置不存在")
+    form = await request.form()
+    model, kind, note = _exposed_model_form_values(form)
+    window, window_error = _window_form_value(form)
+    error = _validate_exposed_model(model, kind, window_error)
+    if error:
+        return _render_provider_detail(request, provider_id, error=error)
+    ts = now()
+    with db() as conn:
+        if conn.execute(
+            "SELECT 1 FROM ai_provider_models WHERE provider_id = ? AND model = ?",
+            (provider_id, model),
+        ).fetchone():
+            return _render_provider_detail(
+                request, provider_id, error=f"该全局配置已暴露模型「{model}」")
+        conn.execute(
+            "INSERT INTO ai_provider_models "
+            "(provider_id, model, kind, context_window, note, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (provider_id, model, kind, window, note, ts, ts),
+        )
+    label = MODEL_KIND_LABELS.get(kind, kind)
+    return _render_provider_detail(
+        request, provider_id,
+        note=f"已暴露{label}「{model}」（上下文 {_fmt_tokens(window)}）")
+
+
+@app.post("/ai-config/providers/{provider_id}/models/{model_id}/update")
+async def ai_provider_model_update(provider_id: int, model_id: int, request: Request):
+    """修改一条暴露模型。
+
+    能力配置只存 model_id，所以这里改模型名（如 1017 → 1214）或上下文窗口，
+    所有引用它的能力立即同步生效，不需要逐个能力去改。
+    """
+    provider = get_provider(provider_id)
+    if provider is None:
+        return _render_ai_providers(request, error="全局配置不存在")
+    existing = get_exposed_model(model_id)
+    if existing is None or existing["provider_id"] != provider_id:
+        return _render_provider_detail(request, provider_id, error="暴露模型不存在")
+    form = await request.form()
+    model, kind, note = _exposed_model_form_values(form)
+    window, window_error = _window_form_value(form)
+    error = _validate_exposed_model(model, kind, window_error)
+    if error:
+        return _render_provider_detail(request, provider_id, error=error)
+    with db() as conn:
+        if conn.execute(
+            "SELECT 1 FROM ai_provider_models WHERE provider_id = ? AND model = ? AND id != ?",
+            (provider_id, model, model_id),
+        ).fetchone():
+            return _render_provider_detail(
+                request, provider_id, error=f"该全局配置已暴露模型「{model}」")
+        refs = _model_reference_capabilities(conn, model_id)
+        if kind != existing["kind"] and refs:
+            mismatched = []
+            for key in refs:
+                cap = get_capability(key)
+                name = cap["name"] if cap else key
+                if capability_model_kind(key) != kind:
+                    mismatched.append(name)
+            if mismatched:
+                return _render_provider_detail(
+                    request, provider_id,
+                    error=f"「{existing['model']}」还被 {'、'.join(mismatched)} 引用，"
+                          "不能修改模型用途；先到对应能力页取消引用")
+        conn.execute(
+            "UPDATE ai_provider_models "
+            "SET model = ?, kind = ?, context_window = ?, note = ?, updated_at = ? "
+            "WHERE id = ?",
+            (model, kind, window, note, now(), model_id),
+        )
+    if existing["model"] != model:
+        note_text = f"已将「{existing['model']}」替换为「{model}」"
+        if refs:
+            note_text += f"，{len(refs)} 处能力引用立即生效"
+    else:
+        note_text = f"已更新暴露模型「{model}」"
+        if refs:
+            note_text += f"，{len(refs)} 处能力引用立即生效"
+    return _render_provider_detail(request, provider_id, note=note_text)
+
+
+@app.post("/ai-config/providers/{provider_id}/models/{model_id}/delete")
+def ai_provider_model_delete(provider_id: int, model_id: int, request: Request):
+    if get_provider(provider_id) is None:
+        return _render_ai_providers(request, error="全局配置不存在")
+    existing = get_exposed_model(model_id)
+    if existing is None or existing["provider_id"] != provider_id:
+        return _render_provider_detail(request, provider_id, error="暴露模型不存在")
+    with db() as conn:
+        refs = _model_reference_capabilities(conn, model_id)
+        if refs:
+            return _render_provider_detail(
+                request, provider_id,
+                error=f"「{existing['model']}」还被 {len(refs)} 个能力引用，"
+                      "先到对应能力页取消引用再删",
+            )
+        conn.execute("DELETE FROM ai_provider_models WHERE id = ?", (model_id,))
+    return _render_provider_detail(
+        request, provider_id, note=f"已删除暴露模型「{existing['model']}」")
+
+
 @app.post("/ai-config/model-test")
 async def ai_model_test(request: Request):
-    """单条 API 配置的模型连通性测试。
+    """模型连通性测试。
 
-    对话能力发一次最小对话；向量能力（similarity_vector）走 /embeddings，
-    用对话接口测向量模型只会拿到服务端的 schema 报错，看不出配置好坏。
+    优先按暴露模型 model_id 取地址 / Key / 模型名，按模型用途（对话 / 向量）选接口；
+    兼容旧的 provider_id + model 表单参数。向量模型走 /embeddings，对话模型走
+    /chat/completions。
     """
     form = await request.form()
+    raw_mid = (form.get("model_id") or "").strip()
+    capability = (form.get("capability") or "").strip()
+    if raw_mid:
+        try:
+            model_id = int(raw_mid)
+        except ValueError:
+            return {"ok": False, "note": "模型引用参数不合法", "ms": 0}
+        exposed = get_exposed_model(model_id)
+        if exposed is None:
+            return {"ok": False, "note": "暴露模型不存在", "ms": 0}
+        base = (exposed["base_url"] or "").strip().rstrip("/")
+        key = (exposed["api_key"] or "").strip()
+        model = (exposed["model"] or "").strip()
+        embedding = (capability_model_kind(capability) == MODEL_KIND_EMBEDDING
+                     if capability else exposed["kind"] == MODEL_KIND_EMBEDDING)
+        started = time.perf_counter()
+        if embedding:
+            ok, note = test_embedding_model(base, key, model)
+        else:
+            ok, note = test_chat_model(base, key, model)
+        return {"ok": ok, "note": note, "ms": int((time.perf_counter() - started) * 1000)}
     raw_id = (form.get("provider_id") or "").strip()
     model = (form.get("model") or "").strip()
-    capability = (form.get("capability") or "").strip()
     if not raw_id:
         return {"ok": False, "note": "先选择全局配置", "ms": 0}
     try:
@@ -717,17 +994,9 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
         selected_scheme = get_default_scheme(capability)
         scheme_info = get_scheme(capability, selected_scheme)
     configs = get_capability_configs(capability, selected_scheme)
-    for config in configs:
-        window = config.get("context_window") or 0
-        if window in CONTEXT_WINDOW_TIERS:
-            config["window_select"] = str(window)
-            config["window_custom"] = ""
-        elif window > 0:
-            config["window_select"] = "custom"
-            config["window_custom"] = window
-        else:
-            config["window_select"] = "200000"   # 未设置：默认 200k
-            config["window_custom"] = ""
+    model_kind = capability_model_kind(capability)
+    exposed_models = _decorate_exposed_models(get_exposed_models(kind=model_kind))
+    model_groups = _exposed_model_groups(exposed_models)
     with db() as conn:
         prompts = conn.execute(
             "SELECT id, capability, scheme, role, name, content, is_active, updated_at "
@@ -772,7 +1041,9 @@ def _render_ai_config_detail(request: Request, capability: str, scheme: str = ""
     ]
     return page(
         request, "ai_config_detail.html",
-        cap=cap, providers=get_providers(), configs=configs,
+        cap=cap, configs=configs, model_groups=model_groups,
+        model_kind_label=MODEL_KIND_LABELS.get(model_kind, model_kind),
+        has_exposed_models=bool(exposed_models),
         schemes=schemes, selected_scheme=selected_scheme,
         scheme_info=scheme_info, active_scheme=active_scheme,
         is_active_scheme=(selected_scheme == active_scheme),
@@ -872,7 +1143,7 @@ CONTEXT_WINDOW_TIERS = (200_000, 500_000, 1_000_000)  # 上下文预算快选档
 
 @app.post("/ai-config/{capability}/configs")
 async def ai_capability_configs_save(capability: str, request: Request):
-    """保存该能力某方案的全部 API 配置：按表单顺序写优先级（排在前面的先尝试）。"""
+    """保存该能力某方案的模型引用：只能引用全局配置暴露的模型，按表单顺序写优先级。"""
     cap = get_capability(capability)
     if cap is None:
         return redirect("/ai-config")
@@ -880,71 +1151,58 @@ async def ai_capability_configs_save(capability: str, request: Request):
     scheme = (form.get("scheme") or "").strip() or get_active_scheme(capability)
     if get_scheme(capability, scheme) is None:
         return _render_ai_config_detail(request, capability, error="评审方案不存在")
-    provider_ids = form.getlist("provider_id")
-    models = form.getlist("model")
-    windows = form.getlist("context_window")
-    customs = form.getlist("context_window_custom")
-    if not (len(provider_ids) == len(models) == len(windows) == len(customs)):
-        return _render_ai_config_detail(
-            request, capability, scheme, error="表单数据不完整，请重试")
-    rows = []
-    for idx in range(len(provider_ids)):
-        pid_raw = (provider_ids[idx] or "").strip()
-        model = (models[idx] or "").strip()
-        window_raw = (windows[idx] or "").strip()
-        if window_raw == "custom":
-            window_raw = (customs[idx] or "").strip()
-            if not window_raw:
-                return _render_ai_config_detail(
-                    request, capability, scheme,
-                    error=f"第 {idx + 1} 条配置选择了自定义窗口，请填写 token 数")
-        if not (pid_raw or model or window_raw):
-            continue   # 整行为空：忽略
-        if not pid_raw or not model:
-            return _render_ai_config_detail(
-                request, capability, scheme,
-                error=f"第 {idx + 1} 条配置需要同时选择全局配置和填写模型")
+    model_ids = form.getlist("model_id")
+    expected_kind = capability_model_kind(capability)
+    expected_label = MODEL_KIND_LABELS.get(expected_kind, expected_kind)
+    rows: list[int] = []
+    seen: set[int] = set()
+    for idx, raw in enumerate(model_ids):
+        raw = (raw or "").strip()
+        if not raw:
+            continue   # 空行：忽略
         try:
-            provider_id = int(pid_raw)
-        except ValueError:
-            return _render_ai_config_detail(
-                request, capability, scheme, error="全局配置参数不合法，请重试")
-        if get_provider(provider_id) is None:
-            return _render_ai_config_detail(
-                request, capability, scheme, error="所选的全局配置不存在，请重试")
-        try:
-            context_window = int(window_raw) if window_raw else 0
+            model_id = int(raw)
         except ValueError:
             return _render_ai_config_detail(
                 request, capability, scheme,
-                error=f"第 {idx + 1} 条配置的上下文窗口要填整数（tokens），不填按 0 处理")
-        if context_window < 0 or context_window > 10_000_000:
+                error=f"第 {idx + 1} 条配置的模型引用不合法，请重新选择")
+        exposed = get_exposed_model(model_id)
+        if exposed is None:
             return _render_ai_config_detail(
                 request, capability, scheme,
-                error=f"第 {idx + 1} 条配置的上下文窗口超出范围（0 ~ 10,000,000）")
-        rows.append((provider_id, model, context_window or 200_000))
+                error=f"第 {idx + 1} 条配置引用的暴露模型不存在，请重新选择")
+        if exposed["kind"] != expected_kind:
+            return _render_ai_config_detail(
+                request, capability, scheme,
+                error=f"第 {idx + 1} 条配置选了「{exposed['model']}」，"
+                      f"该能力需要{expected_label}，请到全局配置换一个")
+        if model_id in seen:
+            return _render_ai_config_detail(
+                request, capability, scheme,
+                error=f"第 {idx + 1} 条配置重复引用了模型「{exposed['model']}」，请只保留一条")
+        seen.add(model_id)
+        rows.append(model_id)
         if len(rows) > MAX_CONFIG_ROWS:
             return _render_ai_config_detail(
                 request, capability, scheme,
-                error=f"最多保存 {MAX_CONFIG_ROWS} 条 API 配置")
+                error=f"最多保存 {MAX_CONFIG_ROWS} 条模型引用")
     ts = now()
     with db() as conn:
         conn.execute(
             "DELETE FROM ai_capability_configs WHERE capability = ? AND scheme = ?",
             (capability, scheme),
         )
-        for order, (provider_id, model, context_window) in enumerate(rows):
+        for order, model_id in enumerate(rows):
             conn.execute(
                 "INSERT INTO ai_capability_configs "
-                "(capability, scheme, provider_id, model, context_window, sort_order, "
-                " created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (capability, scheme, provider_id, model, context_window, order, ts, ts),
+                "(capability, scheme, model_id, sort_order, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (capability, scheme, model_id, order, ts, ts),
             )
     scheme_info = get_scheme(capability, scheme)
     label = f"「{scheme_info['name']}」" if len(get_schemes(capability)) > 1 and scheme_info else ""
-    saved_note = (f"已保存{label} {len(rows)} 条 API 配置，按从上到下的顺序依次优先"
-                  if rows else f"已清空{label}的 API 配置，该方案在重新配置前不可用")
+    saved_note = (f"已保存{label} {len(rows)} 条模型引用，按从上到下的顺序依次优先"
+                  if rows else f"已清空{label}的模型引用，该方案在重新配置前不可用")
     return _render_ai_config_detail(request, capability, scheme, saved_note=saved_note)
 
 
@@ -1140,31 +1398,35 @@ def similarity_page(request: Request, note: str = "", error: str = ""):
     """相似题索引的配置页：覆盖情况 + 向量模型 + 增量维护 + 新建题目时的自动入库策略。"""
     with db() as conn:
         data = similarity_service.stats(conn)
+    exposed = _decorate_exposed_models(get_exposed_models(kind=MODEL_KIND_EMBEDDING))
     return page(request, "similarity.html", note=note, error=error,
-                providers=get_providers(), model_config=similarity_service.embedding_config(),
+                model_groups=_exposed_model_groups(exposed),
+                model_config=similarity_service.embedding_config(),
                 **data)
 
 
 @app.post("/similarity/model")
-def similarity_model_save(provider_id: str = Form(""), model: str = Form("")):
-    """保存语义召回用的向量模型：只引用「AI 配置」里已有的全局配置。
+def similarity_model_save(model_id: str = Form("")):
+    """保存语义召回用的向量模型：只能引用全局配置暴露的向量模型。
 
-    全局配置（接口地址 / API Key）归「AI 配置」维护，这里只选一条并填模型名——
-    相似题模块不该出现第二处填 Key 的地方。
+    接口地址 / API Key / 模型名 / 上下文窗口都归「AI 配置 · 全局配置」维护，
+    这里只记一条 model_id 引用——相似题模块不出现第二处填 Key 或手填模型名的地方。
     """
-    raw_id = (provider_id or "").strip()
-    model = (model or "").strip()
-    if not raw_id or not model:
-        return _similar_redirect(error="向量模型要同时选择全局配置并填写模型名")
+    raw = (model_id or "").strip()
+    if not raw:
+        return _similar_redirect(error="先到「AI 配置 · 全局配置」暴露一个向量模型，再来这里引用")
     try:
-        pid = int(raw_id)
+        mid = int(raw)
     except ValueError:
-        return _similar_redirect(error="全局配置参数不合法")
-    if get_provider(pid) is None:
-        return _similar_redirect(error="所选的全局配置不存在，请先到「AI 配置 · 全局配置」新建")
-    similarity_service.save_embedding_config(pid, model)
+        return _similar_redirect(error="模型引用参数不合法")
+    exposed = get_exposed_model(mid)
+    if exposed is None:
+        return _similar_redirect(error="所选的暴露模型不存在，请刷新页面重试")
+    if exposed["kind"] != MODEL_KIND_EMBEDDING:
+        return _similar_redirect(error="所选模型不是向量模型，请选择用途为「向量模型」的条目")
+    similarity_service.save_embedding_config(mid)
     return _similar_redirect(
-        note=f"向量模型已保存为「{model}」，点「增量生成语义索引」开始建向量")
+        note=f"向量模型已引用「{exposed['model']}」，点「增量生成语义索引」开始建向量")
 
 
 def _checked(value: str) -> str:
@@ -4217,6 +4479,7 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     失败时回滚用户消息；用户点停止时保留提问与已生成的部分。
     """
     content = clean_empty_headings(body.content.strip())[:MAX_USER_CHARS]
+    started_at = time.monotonic()   # 计时：从请求进来到结果完全返回（前端另有实时计时）
     with db() as conn:
         summary = get_summary(conn, summary_id)
         if summary is None:
@@ -4290,17 +4553,19 @@ def summary_ask_send(summary_id: int, body: QuizSendIn):
     def store(reply, partial=False):
         usage = reply.get("usage") or {}
         recall = reply.get("recall") or {}
+        elapsed_ms = max(0, int((time.monotonic() - started_at) * 1000))
         with db() as conn:
             conn.execute(
                 "INSERT INTO qa_chat_messages (session_id, role, content, "
-                "reasoning, prompt_tokens, completion_tokens, billing, recall, created_at) "
-                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?)",
+                "reasoning, prompt_tokens, completion_tokens, billing, recall, "
+                "elapsed_ms, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?, ?, ?)",
                 (session_id, reply["say"], (reply.get("reasoning") or "").strip(),
                  usage.get("prompt_tokens", 0) or 0,
                  usage.get("completion_tokens", 0) or 0,
                  _billing_json(reply),
                  json.dumps(recall, ensure_ascii=False) if recall else "",
-                 now()),
+                 elapsed_ms, now()),
             )
             conn.execute(
                 "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
