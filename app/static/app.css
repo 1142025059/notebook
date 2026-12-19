@@ -1105,13 +1105,15 @@ details.aicap { padding: 0; }
 .pmodel-test-note { font-size: 12px; color: var(--muted); word-break: break-all; }
 .pmodel-test-note.ok { color: var(--good); }
 .pmodel-test-note.err { color: var(--bad); }
-.pmodel-actions { display: flex; align-items: flex-start; gap: 6px; }
-.pmodel-edit-form {
+.pmodel-actions { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pmodel-edit-form,
+.pmodel-replace-form {
   grid-column: 1 / -1;
   gap: 8px;
   padding-top: 8px;
   border-top: 1px dashed var(--border);
 }
+.pmodel-replace-form label { font-size: 12px; }
 .pmodel-edit-form label, .pmodel-new-form label { font-size: 12px; }
 .pmodel-new-form { max-width: 640px; gap: 10px; }
 

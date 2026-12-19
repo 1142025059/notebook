@@ -646,8 +646,13 @@ def _render_provider_detail(request: Request, provider_id: int,
         else:
             m["window_select"] = "custom"
             m["window_custom"] = window
+    replace_targets = {
+        m["id"]: [t for t in models if t["id"] != m["id"] and t["kind"] == m["kind"]]
+        for m in models
+    }
     return page(request, "ai_config_provider_detail.html", provider=provider,
                 models=models, note=note, error=error,
+                replace_targets=replace_targets,
                 context_tiers=[(tier, _fmt_tokens(tier)) for tier in CONTEXT_WINDOW_TIERS],
                 kind_labels=MODEL_KIND_LABELS)
 
@@ -887,6 +892,101 @@ async def ai_provider_model_update(provider_id: int, model_id: int, request: Req
         note_text = f"已更新暴露模型「{model}」"
         if refs:
             note_text += f"，{len(refs)} 处能力引用立即生效"
+    return _render_provider_detail(request, provider_id, note=note_text)
+
+
+@app.post("/ai-config/providers/{provider_id}/models/{model_id}/replace")
+async def ai_provider_model_replace(provider_id: int, model_id: int, request: Request):
+    """一键替换：把源暴露模型的全部能力引用改指向当前全局配置里已有的另一个模型。
+
+    与「编辑」不同，这里不新建/改名模型，而是把引用整体迁移到目标模型上：
+    - 逐个能力把 model_id 从源改为目标，原有优先级顺序保持不变；
+    - 同一能力（同方案）已经引用了目标模型时，源那条自动去重（避免同一模型降级两次）；
+    - 迁移完成后移除源暴露模型，列表里只保留目标模型。
+    """
+    provider = get_provider(provider_id)
+    if provider is None:
+        return _render_ai_providers(request, error="全局配置不存在")
+    source = get_exposed_model(model_id)
+    if source is None or source["provider_id"] != provider_id:
+        return _render_provider_detail(request, provider_id, error="暴露模型不存在")
+    form = await request.form()
+    raw_target = (form.get("target_model_id") or "").strip()
+    if not raw_target:
+        return _render_provider_detail(
+            request, provider_id, error="先选择要替换成的目标模型")
+    try:
+        target_id = int(raw_target)
+    except ValueError:
+        return _render_provider_detail(
+            request, provider_id, error="目标模型参数不合法，请重试")
+    if target_id == model_id:
+        return _render_provider_detail(
+            request, provider_id, error="目标模型不能是当前模型自己")
+    target = get_exposed_model(target_id)
+    if target is None or target["provider_id"] != provider_id:
+        return _render_provider_detail(
+            request, provider_id, error="目标模型不存在或不属于当前全局配置，请刷新页面重试")
+    if target["kind"] != source["kind"]:
+        kind_label = MODEL_KIND_LABELS.get(source["kind"], source["kind"])
+        return _render_provider_detail(
+            request, provider_id,
+            error=f"只能替换为同用途的{kind_label}，「{target['model']}」用途不一致")
+    ts = now()
+    with db() as conn:
+        ref_rows = conn.execute(
+            "SELECT id, capability, scheme, sort_order FROM ai_capability_configs "
+            "WHERE model_id = ? ORDER BY capability, scheme, sort_order, id",
+            (model_id,),
+        ).fetchall()
+        existing_target = {
+            (r["capability"], r["scheme"])
+            for r in conn.execute(
+                "SELECT capability, scheme FROM ai_capability_configs WHERE model_id = ?",
+                (target_id,),
+            ).fetchall()
+        }
+        moved = 0
+        deduped = 0
+        affected: set[tuple[str, str]] = set()
+        for row in ref_rows:
+            key = (row["capability"], row["scheme"])
+            affected.add(key)
+            if key in existing_target:
+                # 同一能力同方案已经引用了目标模型：删掉源这条，避免重复降级
+                conn.execute("DELETE FROM ai_capability_configs WHERE id = ?", (row["id"],))
+                deduped += 1
+            else:
+                conn.execute(
+                    "UPDATE ai_capability_configs SET model_id = ?, updated_at = ? WHERE id = ?",
+                    (target_id, ts, row["id"]),
+                )
+                existing_target.add(key)
+                moved += 1
+        # 合并后把每个受影响的能力方案优先级重新编号（保持原顺序，不断号）
+        for capability, scheme in affected:
+            left = conn.execute(
+                "SELECT id FROM ai_capability_configs "
+                "WHERE capability = ? AND scheme = ? ORDER BY sort_order, id",
+                (capability, scheme),
+            ).fetchall()
+            for order, row in enumerate(left):
+                conn.execute(
+                    "UPDATE ai_capability_configs SET sort_order = ? WHERE id = ?",
+                    (order, row["id"]),
+                )
+        conn.execute("DELETE FROM ai_provider_models WHERE id = ?", (model_id,))
+
+    total = len(ref_rows)
+    if total:
+        note_text = (
+            f"已将「{source['model']}」的 {total} 处能力引用全部替换为「{target['model']}」"
+        )
+        if deduped:
+            note_text += f"（其中 {moved} 处改指向目标，{deduped} 处因已引用目标模型自动去重）"
+        note_text += "，原暴露模型已移除"
+    else:
+        note_text = f"「{source['model']}」未被能力引用，已从暴露模型移除"
     return _render_provider_detail(request, provider_id, note=note_text)
 
 

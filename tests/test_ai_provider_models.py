@@ -119,6 +119,77 @@ class ExposedModelFlowTest(unittest.TestCase):
         self.assertIn("还被 2 处能力配置引用", resp.text)
         self.assertIsNotNone(llm.get_provider(self.provider_id))
 
+    def test_replace_all_references_with_existing_model(self):
+        # 源模型 qwen3.8-flash，目标模型是已经暴露好的 deepseek-1214
+        self.add_model("qwen3.8-flash", kind="chat", window="200000")
+        self.add_model("deepseek-1214", kind="chat", window="200000")
+        self.add_model("other-chat", kind="chat", window="200000")
+        source = self.model_id("qwen3.8-flash")
+        target = self.model_id("deepseek-1214")
+        other = self.model_id("other-chat")
+
+        # qa_chat: 只引用源模型 → 改成目标模型
+        self.save_configs("qa_chat", [source])
+        # reviewer: 源在前、目标在后 → 源改目标后重复，应去重成一条目标
+        self.save_configs("reviewer", [source, target])
+        # summary_ask: 源在后、目标在前 → 源改目标后重复，应保留目标一条
+        self.save_configs("summary_ask", [target, source])
+        # resume_ask: 源在前、另一个模型在后 → 源改目标，保持顺序 [目标, 另一个]
+        self.save_configs("resume_ask", [source, other])
+
+        # 不能替换成不同用途的模型
+        self.add_model("qwen-embed", kind="embedding")
+        embed = self.model_id("qwen-embed")
+        resp = self.client.post(
+            f"/ai-config/providers/{self.provider_id}/models/{source}/replace",
+            data={"target_model_id": str(embed)},
+        )
+        self.assertIn("只能替换为同用途的对话模型", resp.text)
+
+        # 不能替换成自己 / 不存在的模型
+        resp = self.client.post(
+            f"/ai-config/providers/{self.provider_id}/models/{source}/replace",
+            data={"target_model_id": str(source)},
+        )
+        self.assertIn("目标模型不能是当前模型自己", resp.text)
+        resp = self.client.post(
+            f"/ai-config/providers/{self.provider_id}/models/{source}/replace",
+            data={"target_model_id": "9999"},
+        )
+        self.assertIn("目标模型不存在", resp.text)
+
+        # 正式一键替换：qwen3.8-flash 的 4 处引用全部迁到 deepseek-1214（2 处改指向，2 处去重）
+        resp = self.client.post(
+            f"/ai-config/providers/{self.provider_id}/models/{source}/replace",
+            data={"target_model_id": str(target)},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("「qwen3.8-flash」的 4 处能力引用全部替换为「deepseek-1214」", resp.text)
+        self.assertIn("2 处因已引用目标模型自动去重", resp.text)
+        self.assertIn("原暴露模型已移除", resp.text)
+        self.assertIsNone(self.model_id("qwen3.8-flash"))
+        self.assertIsNotNone(self.model_id("deepseek-1214"))
+
+        self.assertEqual(llm.resolve_configs("qa_chat"),
+                         [("https://api.deepseek.com", "k", "deepseek-1214")])
+        self.assertEqual(llm.resolve_configs("reviewer"),
+                         [("https://api.deepseek.com", "k", "deepseek-1214")])
+        self.assertEqual(llm.resolve_configs("summary_ask"),
+                         [("https://api.deepseek.com", "k", "deepseek-1214")])
+        self.assertEqual([c[2] for c in llm.resolve_configs("resume_ask")],
+                         ["deepseek-1214", "other-chat"])
+
+        # 同一能力同方案不应出现两条都引用目标的重复行，且 sort_order 连续
+        with db.db() as conn:
+            for capability in ("qa_chat", "reviewer", "summary_ask", "resume_ask"):
+                rows = conn.execute(
+                    "SELECT model_id, sort_order FROM ai_capability_configs "
+                    "WHERE capability = ? AND scheme = 'default' ORDER BY sort_order, id",
+                    (capability,),
+                ).fetchall()
+                self.assertEqual(len(rows), 2 if capability == "resume_ask" else 1)
+                self.assertEqual([r["sort_order"] for r in rows], list(range(len(rows))))
+
     def test_duplicate_exposed_model_rejected(self):
         self.add_model("deepseek-1017")
         resp = self.add_model("deepseek-1017")

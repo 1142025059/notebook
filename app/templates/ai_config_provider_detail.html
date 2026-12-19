@@ -89,7 +89,9 @@
         </div>
       </div>
       <div class="pmodel-actions">
-        <button type="button" class="btn small pmodel-edit">编辑 / 替换</button>
+        <button type="button" class="btn small pmodel-edit">编辑</button>
+        <button type="button" class="btn small pmodel-replace"
+                {% if not replace_targets.get(m.id) %}disabled title="没有同用途的其他暴露模型可替换"{% endif %}>替换为已有模型</button>
         <form method="post" action="/ai-config/providers/{{ provider.id }}/models/{{ m.id }}/delete"
               onsubmit="return confirm('确定删除暴露模型「{{ m.model }}」？被能力引用时无法删除。')">
           <button class="btn small danger" type="submit" {% if m.ref_count %}disabled title="先到对应能力页取消引用"{% endif %}>删除</button>
@@ -137,6 +139,29 @@
         <div class="aicap-actions">
           <button class="btn primary small" type="submit">保存并同步引用</button>
           <button class="btn small pmodel-cancel" type="button">取消</button>
+        </div>
+      </form>
+
+      <form class="pmodel-replace-form stack" method="post"
+            action="/ai-config/providers/{{ provider.id }}/models/{{ m.id }}/replace" hidden>
+        <label>把「{{ m.model }}」的全部引用直接替换为
+          <select name="target_model_id" required>
+            <option value="">选择要替换成的已有模型</option>
+            {% for t in replace_targets.get(m.id, []) %}
+            <option value="{{ t.id }}">{{ t.model }} · {{ t.kind_label }} · 上下文 {{ t.window_label }}（当前 {{ t.ref_count }} 处引用）</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% if m.ref_count %}
+        <p class="src-note">
+          将把引用「{{ m.model }}」的 {{ m.ref_count }} 处能力配置（{{ m.ref_names|join('、') }}）全部改为引用所选目标模型，原有优先级顺序保持不变；同一能力已经引用目标模型时会自动去重。替换完成后「{{ m.model }}」会从暴露模型列表移除。
+        </p>
+        {% else %}
+        <p class="src-note">「{{ m.model }}」当前没有被能力引用，替换后会直接从暴露模型列表移除。</p>
+        {% endif %}
+        <div class="aicap-actions">
+          <button class="btn primary small" type="submit">确认替换全部引用</button>
+          <button class="btn small pmodel-replace-cancel" type="button">取消</button>
         </div>
       </form>
     </div>
@@ -243,6 +268,8 @@
     if (edit) {
       var card = edit.closest('.pmodel-card');
       card.classList.add('editing');
+      var replaceForm = card.querySelector('.pmodel-replace-form');
+      if (replaceForm) replaceForm.hidden = true;
       var form = card.querySelector('.pmodel-edit-form');
       form.hidden = false;
       var input = form.querySelector('.pmodel-model-input');
@@ -250,11 +277,30 @@
       input.select();
       return;
     }
+    var replaceBtn = e.target.closest('.pmodel-replace');
+    if (replaceBtn) {
+      var replaceCard = replaceBtn.closest('.pmodel-card');
+      replaceCard.classList.add('editing');
+      var editForm = replaceCard.querySelector('.pmodel-edit-form');
+      if (editForm) editForm.hidden = true;
+      var replaceForm = replaceCard.querySelector('.pmodel-replace-form');
+      replaceForm.hidden = false;
+      var targetSel = replaceForm.querySelector('select[name=target_model_id]');
+      if (targetSel) targetSel.focus();
+      return;
+    }
     var cancel = e.target.closest('.pmodel-cancel');
     if (cancel) {
       var editCard = cancel.closest('.pmodel-card');
       editCard.classList.remove('editing');
       editCard.querySelector('.pmodel-edit-form').hidden = true;
+      return;
+    }
+    var replaceCancel = e.target.closest('.pmodel-replace-cancel');
+    if (replaceCancel) {
+      var replaceCard = replaceCancel.closest('.pmodel-card');
+      replaceCard.classList.remove('editing');
+      replaceCard.querySelector('.pmodel-replace-form').hidden = true;
       return;
     }
     var test = e.target.closest('.pmodel-test');
