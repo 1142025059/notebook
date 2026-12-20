@@ -4756,6 +4756,47 @@ def _summary_recall_payload(results: list[dict], top_k: int) -> dict:
     return payload
 
 
+def _recall_history_text(raw) -> str:
+    """把检索模式留下的 recall JSON 还原成可读正文，供后续问答的历史上下文使用。
+
+    检索模式不调模型，assistant 消息的 content 为空；切到问答模式后如果直接跳过，
+    上一轮召回的题目与参考正文就会从上下文里消失。这里按界面展示的内容还原成一段
+    assistant 文本，保证「检索 ↔ 问答」切换后上下文不断档。
+    """
+    if not raw:
+        return ""
+    try:
+        payload = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:  # noqa: BLE001
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        items = [payload] if payload.get("title") else []
+    blocks: list[str] = []
+    for i, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            continue
+        title = (item.get("title") or "").strip()
+        body = (item.get("content") or "").strip()
+        if not title and not body:
+            continue
+        meta = []
+        if item.get("category_name"):
+            meta.append(f"知识库：{item['category_name']}")
+        if item.get("summary_title"):
+            meta.append(f"文章：《{item['summary_title']}》")
+        head = f"### 上轮召回 {i}：{title or '未命名题目'}"
+        if meta:
+            head += "（" + "，".join(meta) + "）"
+        blocks.append(head + ("\n\n" + body if body else ""))
+    if not blocks:
+        return ""
+    return ("（上一轮是检索模式，没有调用模型生成回答；以下是当时召回的题目与参考正文，"
+            "保留为后续问答的历史上下文）\n\n" + "\n\n".join(blocks))
+
+
 def _summary_ask_scope_send(scope_type: str, scope_id: int,
                             body: QuizSendIn):
     """知识总结问答发送（单篇 / 分类 / 全局共用，仅检索范围不同）。"""
@@ -4784,12 +4825,14 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
             (session_id,),
         ).fetchone()
         history_rows = get_qa_chat(conn, session_id)
-        # 给模型的对话历史：跳过检索模式留下的空 assistant 消息（它只有 recall 入口），
-        # 合并相邻同角色消息，保证「检索 ↔ 问答」来回切换后历史仍符合对话格式。
+        # 给模型的对话历史：检索模式留下的空 assistant 消息用 recall 里的题目与正文还原，
+        # 真正没有内容的才跳过；合并相邻同角色消息，保证切换模式后历史仍符合对话格式。
         history = []
         for m in history_rows:
             text = m["content"] or ""
             if m["role"] == "assistant" and not text.strip():
+                text = _recall_history_text(m["recall"])
+            if not text.strip():
                 continue
             if history and history[-1]["role"] == m["role"]:
                 history[-1]["content"] += "\n\n" + text

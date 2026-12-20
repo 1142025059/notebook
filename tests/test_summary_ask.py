@@ -532,7 +532,7 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertNotIn('class="chat-msg assistant md-bubble"', page)
 
     def test_switch_retrieval_to_qa_and_back_multi_turn(self):
-        """对话模式可以来回切：检索 → 问答（不调模型的历史不干扰模型）→ 检索。"""
+        """对话模式可以来回切：切到问答（不召回）时保留上一轮召回的题目与正文。"""
         calls = []
 
         def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
@@ -553,21 +553,26 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual([k for k, _ in parse_sse(r1.text)], ["status", "recall", "done"])
         self.assertEqual(self.session()["answer_enabled"], 0)
 
-        # 第 2 轮：切到问答模式，调用模型；历史里跳过检索模式留下的空 assistant 消息
+        # 第 2 轮：切到问答模式（不召回），历史里把检索模式的 recall 还原成正文
         with patch("app.main.stream_turn", fake), \
                 patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
             r2 = self.post({
-                "content": "那 UDP 呢？", "turn_id": "t-sw-2",
+                "content": "回答我上一个问题", "turn_id": "t-sw-2",
                 "chat_mode": "qa", "mode": "none", "thinking": True,
             })
         self.assertEqual([k for k, _ in parse_sse(r2.text)], ["delta", "done"])
         msgs = calls[0]
         self.assertEqual(msgs[0]["role"], "system")
         self.assertIn("不召回模式说明", msgs[0]["content"])
+        self.assertIn("之前检索模式召回过的题目与参考正文", msgs[0]["content"])
         roles = [m["role"] for m in msgs[1:]]
-        self.assertEqual(roles, ["user"])   # 空 assistant 被跳过，相邻 user 合并
+        self.assertEqual(roles, ["user", "assistant", "user"])
         self.assertIn("TCP 三次握手过程", msgs[1]["content"])
-        self.assertIn("UDP", msgs[1]["content"])
+        # 检索模式不生成回答正文，但召回结果里的题目与参考正文要保留进历史
+        self.assertIn("上一轮是检索模式", msgs[2]["content"])
+        self.assertIn("TCP 三次握手是什么？", msgs[2]["content"])
+        self.assertIn("TCP 三次握手用于建立连接", msgs[2]["content"])
+        self.assertEqual(msgs[3]["content"], "回答我上一个问题")
         session = self.session()
         self.assertEqual(session["answer_enabled"], 1)
         self.assertEqual(session["retrieval_mode"], "none")
