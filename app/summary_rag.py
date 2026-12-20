@@ -12,6 +12,7 @@ import hashlib
 import logging
 import math
 import os
+import pickle
 import re
 import threading
 from collections import Counter
@@ -19,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import db as _db_module
 from .db import ROOT, db, now
 
 logger = logging.getLogger(__name__)
@@ -285,9 +287,95 @@ _CACHE_ORDER: list[str] = []
 _SCOPE_CACHE: dict[str, tuple[list[dict], BM25Index, list[dict]]] = {}
 _SCOPE_CACHE_ORDER: list[str] = []
 
+# ---------- 分词结果磁盘缓存 ----------
+# jieba 切 90 篇总结（约 80 万 token）要 9 秒上下，且进程重启后内存索引全部丢失。
+# 按每篇正文 hash 把题目 / 正文 / 章节的 token 列表落到 data/cache，重启后直接读盘
+# （约 0.13s），再按缓存 token 重建 BM25（约 0.6s），正文改动只重切改动的那篇。
+TOKEN_CACHE_VERSION = 1
+_TOKEN_LOCK = threading.Lock()
+_TOKEN_CACHE: dict[str, list[tuple[list[str], list[str], list[str]]]] | None = None
+_TOKEN_DIRTY = False
+
+
+def _token_cache_path() -> Path:
+    kind = "jieba" if jieba is not None else "bigram"
+    # 跟着当前数据库走：正式库落在 data/cache，测试的临时库落在各自临时目录，互不污染
+    try:
+        cache_dir = Path(_db_module.DB_PATH).parent / "cache"
+    except Exception:  # noqa: BLE001
+        cache_dir = ROOT / "data" / "cache"
+    return cache_dir / f"rag_tokens_v{TOKEN_CACHE_VERSION}_{kind}.pkl"
+
 
 def _content_hash(content: str) -> str:
     return hashlib.sha1((content or "").encode("utf-8")).hexdigest()
+
+
+def _load_token_cache() -> dict[str, list[tuple[list[str], list[str], list[str]]]]:
+    """懒加载磁盘分词缓存；文件缺失 / 版本不符 / 损坏时退回空字典（下次重切并重写）。"""
+    global _TOKEN_CACHE
+    if _TOKEN_CACHE is not None:
+        return _TOKEN_CACHE
+    with _TOKEN_LOCK:
+        if _TOKEN_CACHE is not None:
+            return _TOKEN_CACHE
+        entries: dict = {}
+        path = _token_cache_path()
+        try:
+            if path.exists():
+                with open(path, "rb") as fh:
+                    raw = pickle.load(fh)
+                if (isinstance(raw, dict) and raw.get("v") == TOKEN_CACHE_VERSION
+                        and isinstance(raw.get("entries"), dict)):
+                    entries = raw["entries"]
+        except Exception:  # noqa: BLE001
+            logger.warning("读取 RAG 分词缓存失败，将重新建立：%s", path, exc_info=True)
+        _TOKEN_CACHE = entries
+        return _TOKEN_CACHE
+
+
+def _save_token_cache() -> None:
+    """把新增的分词结果写回磁盘（先写临时文件再原子替换，失败不影响检索）。"""
+    global _TOKEN_DIRTY
+    with _TOKEN_LOCK:
+        if not _TOKEN_DIRTY or _TOKEN_CACHE is None:
+            return
+        snapshot = dict(_TOKEN_CACHE)
+        _TOKEN_DIRTY = False
+    path = _token_cache_path()
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "wb") as fh:
+            pickle.dump({"v": TOKEN_CACHE_VERSION, "entries": snapshot}, fh,
+                        protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001
+        logger.warning("写入 RAG 分词缓存失败：%s", path, exc_info=True)
+        with _TOKEN_LOCK:
+            _TOKEN_DIRTY = True
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _tokens_for_units(content: str, units: list[dict]) -> list[tuple[list[str], list[str], list[str]]]:
+    """取一篇总结各题的 (标题 token, 正文 token, 章节 token)；未命中时切词并记缓存。"""
+    global _TOKEN_DIRTY
+    digest = _content_hash(content)
+    cache = _load_token_cache()
+    with _TOKEN_LOCK:
+        cached = cache.get(digest)
+    if cached is not None and len(cached) == len(units):
+        return cached
+    rows = [(tokenize(unit.get("title") or ""), tokenize(unit.get("content") or ""),
+             tokenize(unit.get("section") or "")) for unit in units]
+    with _TOKEN_LOCK:
+        cache[digest] = rows
+        _TOKEN_DIRTY = True
+    return rows
 
 
 def _unit_fields(unit: dict, include_summary_title: bool = False) -> list:
@@ -300,6 +388,17 @@ def _unit_fields(unit: dict, include_summary_title: bool = False) -> list:
     return fields
 
 
+def _fields_from_tokens(row: tuple, unit: dict,
+                        include_summary_title: bool = False) -> list:
+    title_tokens, content_tokens, section_tokens = row
+    fields = [(title_tokens, 2.0), (content_tokens, 1.0)]
+    if section_tokens:
+        fields.append((section_tokens, 0.5))
+    if include_summary_title and unit.get("summary_title"):
+        fields.append((tokenize(unit["summary_title"]), 1.0))
+    return fields
+
+
 def analyze(content: str) -> tuple[list[dict], BM25Index]:
     """切块 + 建 BM25 索引；按正文 hash 缓存在进程内（最多 16 篇）。"""
     key = _content_hash(content)
@@ -308,8 +407,10 @@ def analyze(content: str) -> tuple[list[dict], BM25Index]:
         if cached is not None:
             return cached
     units = parse_units(content)
-    docs = [_unit_fields(unit) for unit in units]
+    token_rows = _tokens_for_units(content, units)
+    docs = [_fields_from_tokens(row, unit) for unit, row in zip(units, token_rows)]
     index = BM25Index(docs)
+    _save_token_cache()
     with _CACHE_LOCK:
         _CACHE[key] = (units, index)
         _CACHE_ORDER.append(key)
@@ -340,18 +441,23 @@ def analyze_scope(corpus: list[dict], include_source: bool = True):
             return cached
     units: list[dict] = []
     per_summary: list[dict] = []
+    docs: list[list] = []
     for summary in corpus:
-        sub_units = parse_units(summary.get("content") or "")
-        for unit in sub_units:
+        content = summary.get("content") or ""
+        sub_units = parse_units(content)
+        token_rows = _tokens_for_units(content, sub_units)
+        for unit, row in zip(sub_units, token_rows):
             item = dict(unit)
             if include_source:
                 item["summary_id"] = summary.get("id")
                 item["summary_title"] = summary.get("title") or ""
                 item["category_name"] = summary.get("category_name") or ""
             units.append(item)
+            docs.append(_fields_from_tokens(row, item,
+                                            include_summary_title=include_source))
         per_summary.append({"summary": summary, "units": sub_units})
-    docs = [_unit_fields(unit, include_summary_title=include_source) for unit in units]
     index = BM25Index(docs)
+    _save_token_cache()
     with _CACHE_LOCK:
         _SCOPE_CACHE[key] = (units, index, per_summary)
         _SCOPE_CACHE_ORDER.append(key)
@@ -359,6 +465,30 @@ def analyze_scope(corpus: list[dict], include_source: bool = True):
             old = _SCOPE_CACHE_ORDER.pop(0)
             _SCOPE_CACHE.pop(old, None)
     return units, index, per_summary
+
+
+def warmup() -> None:
+    """服务启动后在后台预热：读入分词磁盘缓存、初始化 jieba、加载本地 bge-m3。
+
+    只做资源准备，不依赖数据库；首次召回仍按需构建 BM25 / 向量矩阵，但不再等
+    模型冷加载与整库切词。未安装向量依赖或模型缺失时静默跳过（不影响 BM25）。
+    """
+    try:
+        _load_token_cache()
+        if jieba is not None:
+            try:
+                jieba.initialize()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        logger.warning("RAG 分词缓存预热失败", exc_info=True)
+    try:
+        _load_model()
+        logger.info("RAG 预热完成：分词缓存与本地 bge-m3 已就绪")
+    except RagError as exc:
+        logger.info("RAG 预热跳过本地向量模型：%s", exc)
+    except Exception:  # noqa: BLE001
+        logger.warning("RAG 预热加载本地向量模型失败", exc_info=True)
 
 
 # ---------- bge-m3 本地向量召回 ----------

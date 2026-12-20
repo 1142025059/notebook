@@ -4,7 +4,9 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -168,6 +170,26 @@ SCORE_LABELS = {
     5: "5 · 完全正确且表达良好",
 }
 
+def _start_rag_warmup() -> None:
+    """后台预热 RAG 资源（分词缓存 / jieba / 本地 bge-m3），避免首次召回等模型冷加载。
+
+    单元测试（unittest / pytest）不预热：省掉每次建 TestClient 都加载 2GB 模型的开销。
+    也可以用环境变量 NB_DISABLE_RAG_WARMUP=1 显式关闭。
+    """
+    if os.environ.get("NB_DISABLE_RAG_WARMUP", "").strip().lower() in ("1", "true", "yes"):
+        return
+    if "unittest" in sys.modules or "pytest" in sys.modules:
+        return
+
+    def run():
+        try:
+            summary_rag.warmup()
+        except Exception:  # noqa: BLE001
+            log.warning("RAG 后台预热失败", exc_info=True)
+
+    threading.Thread(target=run, name="rag-warmup", daemon=True).start()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
@@ -178,6 +200,7 @@ async def lifespan(_: FastAPI):
         promptgen_service.sync_wh40k_defaults(conn)
         # 只补不删：往已有槽位里追加后来新增的示例片段（例如新的风格）
         promptgen_service.sync_extra_fragments(conn)
+    _start_rag_warmup()
     yield
 
 

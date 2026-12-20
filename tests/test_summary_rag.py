@@ -204,5 +204,59 @@ class RetrieveTest(unittest.TestCase):
         self.assertEqual(len(fake.calls[2]), 4)  # 新内容多了一个题目，重算整篇
 
 
+class TokenCacheTest(unittest.TestCase):
+    """分词结果落盘缓存：进程重启后直接读盘，不再重新切整篇正文。"""
+
+    CONTENT = ("# 缓存笔记\n\n## 缓存章节\n\n### 题目甲是什么？\n\n甲题目的正文内容。\n\n"
+               "### 题目乙有什么区别？\n\n乙题目的正文内容。\n")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = patch.object(db, "DB_PATH", Path(self.tmp.name) / "test.db")
+        self.patch.start()
+        rag._TOKEN_CACHE = None
+        rag._TOKEN_DIRTY = False
+        rag._CACHE.clear()
+        rag._CACHE_ORDER.clear()
+
+    def tearDown(self):
+        rag._TOKEN_CACHE = None
+        rag._TOKEN_DIRTY = False
+        rag._CACHE.clear()
+        rag._CACHE_ORDER.clear()
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def test_tokens_persist_to_disk_and_reused_without_retokenize(self):
+        units, index = rag.analyze(self.CONTENT)
+        self.assertEqual([u["title"] for u in units], ["题目甲是什么？", "题目乙有什么区别？"])
+        cache_path = rag._token_cache_path()
+        self.assertTrue(cache_path.exists())
+        self.assertEqual(cache_path.parent.parent, Path(self.tmp.name))
+        expected = index.scores(rag.tokenize("题目甲是什么"))
+
+        # 模拟进程重启：清掉内存缓存，切词函数一旦被调用就失败；应命中磁盘缓存重建
+        rag._TOKEN_CACHE = None
+        rag._TOKEN_DIRTY = False
+        rag._CACHE.clear()
+        rag._CACHE_ORDER.clear()
+        with patch.object(rag, "tokenize", side_effect=AssertionError("不应重新切词")):
+            units2, index2 = rag.analyze(self.CONTENT)
+        self.assertEqual([u["title"] for u in units2], ["题目甲是什么？", "题目乙有什么区别？"])
+        self.assertEqual(index2.scores(rag.tokenize("题目甲是什么")), expected)
+
+    def test_changed_content_gets_new_cache_entry(self):
+        rag.analyze(self.CONTENT)
+        changed = self.CONTENT.replace("乙题目的正文内容", "乙题目改过的正文内容")
+        rag.analyze(changed)
+        entries = rag._load_token_cache()
+        self.assertEqual(len(entries), 2)
+        self.assertIn(rag._content_hash(self.CONTENT), entries)
+        self.assertIn(rag._content_hash(changed), entries)
+        # 再次读盘也能拿到两条
+        rag._TOKEN_CACHE = None
+        self.assertEqual(len(rag._load_token_cache()), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
