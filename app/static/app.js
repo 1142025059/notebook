@@ -1333,7 +1333,9 @@ window.nbChatPanel = function (opts) {
     }
     function timerFmt(ms) { return (Math.max(0, ms) / 1000).toFixed(2) + 's'; }
     function startTurnTimer() {
+      // opts.timer 可以是布尔值，也可以是函数：按本轮实际模式决定要不要计时
       if (!opts.timer) return;
+      if (typeof opts.timer === 'function' && !opts.timer()) return;
       timerStart = timerNow();
       timerEl = document.createElement('div');
       timerEl.className = 'chat-timer running';

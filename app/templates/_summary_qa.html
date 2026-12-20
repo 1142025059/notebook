@@ -15,7 +15,6 @@
     <header class="qa-modal-head">
       <div class="qa-modal-heading">
         <h2 class="section-title" id="qa-modal-title">AI 问答</h2>
-        <p class="muted qa-sub">{{ qa_scope_sub }}</p>
       </div>
       <div class="qa-modal-actions">
         {# 清空记录：无感删除这篇总结下的全部问答消息并复位状态（不刷新页面） #}
@@ -132,13 +131,13 @@
             <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'retrieval' %} on{% endif %}"
                     id="qa-chat-retrieval" data-chat-mode="retrieval"
                     aria-pressed="{{ 'true' if qa_chat_mode == 'retrieval' else 'false' }}"
-                    {% if qa_locked %}disabled title="对话模式已固定为「{{ '问答模式' if qa_chat_mode == 'qa' else '检索模式' }}」，清空记录后才能切换"{% else %}title="检索模式：不调用模型，只返回可点开的召回题目入口"{% endif %}>检索模式</button>
+                    title="检索模式：不调用模型，只返回可点开的召回题目入口">检索模式</button>
             <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'qa' %} on{% endif %}"
                     id="qa-chat-qa" data-chat-mode="qa"
                     aria-pressed="{{ 'true' if qa_chat_mode == 'qa' else 'false' }}"
-                    {% if qa_locked %}disabled title="对话模式已固定为「{{ '问答模式' if qa_chat_mode == 'qa' else '检索模式' }}」，清空记录后才能切换"{% else %}title="问答模式：把检索内容交给模型回答，可开深度思考"{% endif %}>问答模式</button>
+                    title="问答模式：由 AI 结合所选策略作答，可开深度思考">问答模式</button>
           </div>
-          {# 检索策略：检索模式三种（向量 / BM25 / 混合），问答模式全部四种（多一个全文召回） #}
+          {# 检索策略：检索模式三种（向量 / BM25 / 混合），问答模式五种（多全文召回、不召回） #}
           <div class="rag-picker" id="qa-rag-picker">
             <button type="button" class="rag-pill" id="qa-mode-btn"
                     aria-haspopup="listbox" aria-expanded="false"
@@ -186,7 +185,6 @@
            data-prompt="{{ usage.prompt_tokens if usage else 0 }}"
            data-completion="{{ usage.completion_tokens if usage else 0 }}"
            data-has="{{ 1 if usage else 0 }}"></div>
-      <p class="muted chat-footnote qa-foot">对话模式（检索 / 问答）首轮选定后固定，清空记录后可重选；检索策略、题目数量与深度思考每轮都可自由调整。检索模式不调用模型，只列出可点开的召回题目入口（点开弹窗看题目与对应回答）；问答模式支持全部检索策略并流式输出回答。{% if qa_scope == 'summary' %}全文召回每轮带上整篇总结，向量 / BM25 / 混合召回按所选 TOP 数量带入。{% elif qa_scope == 'category' %}检索范围是当前分类下的全部总结；全文召回每轮带上该分类下的全部总结（超出上下文预算会截断），向量 / BM25 / 混合召回按所选 TOP 数量跨篇带入。{% else %}检索范围是全部知识总结；全文召回每轮带上所有总结（超出上下文预算会截断），向量 / BM25 / 混合召回按所选 TOP 数量跨篇带入。{% endif %}模型配置在 <a href="/ai-config/summary_ask">AI 配置</a> 页调整。</p>
     </div>
   </section>
 </div>
@@ -228,9 +226,9 @@
   var contextCountEl = document.getElementById('qa-context-count');
   var contextClear = document.getElementById('qa-context-clear');
 
-  // ---- 对话模式（检索 / 问答）首轮选定后固定；策略、数量、深度思考每轮都可自由调整 ----
+  // ---- 对话模式（检索 / 问答）、策略、数量、深度思考每轮都可自由调整 ----
   // 检索模式只允许三种 RAG 策略（向量 / BM25 / 混合，默认混合），不调用模型；
-  // 问答模式支持全部四种策略（含全文召回）并显示「深度思考」按钮。
+  // 问答模式支持全部策略（含全文召回 / 不召回）并显示「深度思考」按钮。
   var STRATEGIES = {
     retrieval: [{% for key, label in retrieval_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}],
     qa: [{% for key, label in qa_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}]
@@ -240,13 +238,13 @@
   var EMPTY_TEXT = {{ qa_empty_text|tojson }};
   var EMPTY_CHIPS = {{ qa_empty_chips|tojson }};
   var chatMode = "{{ qa_chat_mode }}";   // retrieval / qa
-  var ragMode = "{{ qa_mode }}";          // full / vector / keyword / hybrid
+  var ragMode = "{{ qa_mode }}";          // full / vector / keyword / hybrid / none
   var topK = {{ qa_top_k }};
-  var ragLocked = {{ 'true' if qa_locked else 'false' }};   // 仅表示「对话模式」已固定
   var modeBtns = document.querySelectorAll('.qa-mode-btn');
   var modeBtn = document.getElementById('qa-mode-btn');
   var modeMenu = document.getElementById('qa-mode-menu');
   var modeLabel = document.getElementById('qa-mode-label');
+  var topkPicker = document.getElementById('qa-topk-picker');
   var topkBtn = document.getElementById('qa-topk-btn');
   var topkMenu = document.getElementById('qa-topk-menu');
   var topkLabel = document.getElementById('qa-topk-label');
@@ -272,31 +270,31 @@
       var on = b.getAttribute('data-chat-mode') === chatMode;
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      b.disabled = ragLocked;
-      if (ragLocked) {
-        b.title = '对话模式已固定为「' + (chatMode === 'qa' ? '问答模式' : '检索模式') + '」，清空记录后才能切换';
-      } else {
-        b.title = on
-          ? (chatMode === 'qa'
-            ? '问答模式：把检索内容交给模型回答，可开深度思考'
-            : '检索模式：不调用模型，只返回可点开的召回题目入口')
-          : (b.getAttribute('data-chat-mode') === 'qa'
-            ? '切换到问答模式：模型依据检索内容回答，可开深度思考'
-            : '切换到检索模式：不调用模型，只列出召回的题目入口');
-      }
+      var isQa = b.getAttribute('data-chat-mode') === 'qa';
+      b.title = on
+        ? (isQa
+          ? '当前为问答模式：由 AI 结合所选策略作答，可开深度思考'
+          : '当前为检索模式：不调用模型，只返回可点开的召回题目入口')
+        : (isQa
+          ? '切换到问答模式：由 AI 结合所选策略作答，可开深度思考'
+          : '切换到检索模式：不调用模型，只列出召回的题目入口');
     });
     if (modeLabel) modeLabel.textContent = strategyLabel(ragMode);
     if (modeMenu) {
       Array.prototype.forEach.call(modeMenu.querySelectorAll('.rag-option'), function (opt) {
         var key = opt.getAttribute('data-mode');
         var allowed = hasStrategy(chatMode, key);
-        opt.hidden = !allowed;   // 检索模式隐藏「全文召回」，问答模式四种全开
+        opt.hidden = !allowed;   // 检索模式隐藏「全文召回 / 不召回」，问答模式全部打开
         var on = key === ragMode;
         opt.classList.toggle('on', on);
         opt.setAttribute('aria-selected', on ? 'true' : 'false');
       });
     }
     if (topkLabel) topkLabel.textContent = 'TOP' + topK;
+    if (topkPicker) {
+      // 不召回模式没有检索数量可言，隐藏数量选择
+      topkPicker.hidden = chatMode === 'qa' && ragMode === 'none';
+    }
     if (topkMenu) {
       Array.prototype.forEach.call(topkMenu.querySelectorAll('.rag-option'), function (opt) {
         var on = Number(opt.getAttribute('data-topk')) === topK;
@@ -324,38 +322,33 @@
   }
 
   function setChatMode(mode) {
-    if (ragLocked || (mode !== 'retrieval' && mode !== 'qa')) return;
+    if (mode !== 'retrieval' && mode !== 'qa') return;
+    if (chatMode === mode) return;
     chatMode = mode;
-    // 检索模式不能选全文召回：从问答模式的「全文召回」切回来时回到默认混合召回
-    if (!hasStrategy(chatMode, ragMode)) ragMode = 'hybrid';
+    // 切模式时策略落到新模式的默认值：检索模式不能全文召回 / 不召回，问答模式默认全文召回
+    if (!hasStrategy(chatMode, ragMode)) {
+      ragMode = chatMode === 'qa' ? 'full' : 'hybrid';
+    }
     closeModeMenu();
     syncRagUi();
   }
 
   function setStrategy(mode) {
-    // 策略按轮生效，不受模式锁定影响（只在当前模式允许的策略范围内）
+    // 策略按轮生效，只在当前模式允许的策略范围内
     if (!hasStrategy(chatMode, mode)) return;
     ragMode = mode;
     syncRagUi();
   }
 
   function setTopK(k) {
-    // 数量按轮生效，不受模式锁定影响
+    // 数量按轮生效
     if (TOP_K_CHOICES.indexOf(k) === -1) return;
     topK = k;
     syncRagUi();
   }
 
-  // 首轮结束后只固定「对话模式」（检索 / 问答），策略、数量、深度思考仍可随时调整
-  function lockRag() {
-    if (ragLocked) return;
-    ragLocked = true;
-    syncRagUi();
-  }
-
   Array.prototype.forEach.call(modeBtns, function (b) {
     b.addEventListener('click', function () {
-      if (ragLocked) return;
       setChatMode(b.getAttribute('data-chat-mode'));
     });
   });
@@ -627,7 +620,6 @@
     chatMode = 'retrieval';
     ragMode = 'hybrid';
     topK = 1;
-    ragLocked = false;
     closeModeMenu();
     syncRagUi();
     if (clearBtn) clearBtn.hidden = true;
@@ -651,7 +643,8 @@
       },
       ctxUsage: document.getElementById('ctx-usage'),
       empty: document.getElementById('qa-empty'),
-      timer: true,   // 发送请求即开始计时，结果完全拿到（done）后停表并显示召回耗时
+      // 发送请求即开始计时，结果完全拿到（done）后停表并显示耗时；不召回模式没有召回，不计时
+      timer: function () { return !(chatMode === 'qa' && ragMode === 'none'); },
       compose: composeMessage,
       onSent: function () {
         sentContext = contextText;
@@ -668,11 +661,9 @@
       onDone: function () {
         sentContext = '';
         showSessionActions();
-        lockRag();
       },
       onStopped: function () {
         showSessionActions();
-        lockRag();
       }
     });
 

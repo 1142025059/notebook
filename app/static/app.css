@@ -2465,7 +2465,7 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 16px;
 }
 .qa-modal[hidden] { display: none; }
 .qa-modal-backdrop {
@@ -2479,7 +2479,7 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   display: flex;
   flex-direction: column;
   width: min(860px, 100%);
-  height: min(780px, calc(100vh - 48px));
+  height: min(820px, calc(100vh - 32px));
   min-height: 0;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2496,15 +2496,14 @@ body.has-qa-fab .toast-host { bottom: 84px; }
 .qa-modal-head {
   flex: none;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 14px 14px 12px 18px;
+  padding: 12px 14px 12px 18px;
   border-bottom: 1px solid var(--border);
 }
 .qa-modal-heading { min-width: 0; }
-.qa-modal-head .section-title { margin: 0 0 3px; font-size: 16px; }
-.qa-sub { margin: 0; font-size: 12.5px; }
+.qa-modal-head .section-title { margin: 0; font-size: 16px; }
 .qa-modal-actions { flex: none; display: flex; align-items: center; gap: 6px; }
 .qa-modal-actions form { display: contents; }
 .qa-modal-close {
@@ -2533,7 +2532,6 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   border-radius: 0;
   background: transparent;
 }
-.qa-foot { margin: 0; padding: 0 14px 10px; font-size: 12px; }
 .qa-modal .chat-tools { flex-wrap: wrap; row-gap: 6px; }
 
 /* 右键引用选中内容：显示在输入框上方的引用条，发送时随提问一起下发 */

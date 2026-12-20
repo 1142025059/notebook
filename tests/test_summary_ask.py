@@ -290,7 +290,10 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual(session["answer_enabled"], 1)
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertNotIn("第一个回答", page)
-        self.assertIn('var ragLocked = false;', page)
+        # 对话模式不再锁定：清空前后模式按钮都可用，也不存在锁定变量
+        self.assertNotIn("ragLocked", page)
+        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("disabled", mode_attr)
         # 清空后的第一轮：模型上下文只有 system + 新提问
         res, turn = self.send("第二个问题", say="第二个回答")
         self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
@@ -353,13 +356,13 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["content"], "还没输出就停了")
         self.assertIn("已停止生成", rows[1]["content"])
-        # 刷新后这一轮还在，且「清空记录」按钮可见（模式已锁定）
+        # 刷新后这一轮还在，且「清空记录」按钮可见
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn("还没输出就停了", page)
         self.assertIn("已停止生成", page)
         clear_attr = page.split('id="qa-clear"', 1)[1].split(">", 1)[0]
         self.assertNotIn("hidden", clear_attr)
-        self.assertIn('var ragLocked = true;', page)
+        self.assertIn('var chatMode = "qa";', page)
 
     def test_stop_right_at_completion_still_stores_full_reply(self):
         """停止信号和生成完成撞在一起：完整回答已经生成，照样落库不丢。"""
@@ -514,12 +517,12 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn("TCP 三次握手是什么？", page)
         self.assertIn("SYN-ACK", page)
         self.assertIn("BM25 关键词", page)
-        self.assertIn('var ragLocked = true;', page)
         self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "keyword";', page)
         self.assertIn('var topK = 1;', page)
+        self.assertNotIn("ragLocked", page)
         mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", mode_attr)   # 对话模式首轮后固定
+        self.assertNotIn("disabled", mode_attr)   # 对话模式可随时切换
         # 检索策略与题目数量不固定：按钮保持可用
         strategy_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
         self.assertNotIn("disabled", strategy_attr)
@@ -528,35 +531,65 @@ class SummaryAskRagTest(unittest.TestCase):
         # 检索模式不展开正文：没有回答气泡
         self.assertNotIn('class="chat-msg assistant md-bubble"', page)
 
-    def test_mode_locked_after_first_turn(self):
-        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
-            self.post({
-                "content": "TCP 三次握手过程", "turn_id": "t1",
-                "mode": "keyword", "answer": False,
-            })
-            # 第二轮即使客户端请求切回全文 + 回答，服务端也按首轮锁定的 keyword/不回答执行
-            res = self.post({
-                "content": "UDP 和 TCP 的区别", "turn_id": "t2",
-                "mode": "full", "answer": True,
-            })
-        events = parse_sse(res.text)
-        self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
-        self.assertEqual(events[1][1]["mode"], "keyword")
-        self.assertEqual(events[1][1]["title"], "UDP 和 TCP 的区别？")
-        self.assertIn("UDP 无连接", events[1][1]["items"][0]["content"])
-        self.assertEqual(events[-1][1]["reply"], "")
-        session = self.session()
-        self.assertEqual(session["retrieval_mode"], "keyword")
-        self.assertEqual(session["answer_enabled"], 0)
-        with db.db() as conn:
-            count = conn.execute(
-                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-                (session["id"],),
-            ).fetchone()["c"]
-        self.assertEqual(count, 4)
+    def test_switch_retrieval_to_qa_and_back_multi_turn(self):
+        """对话模式可以来回切：检索 → 问答（不调模型的历史不干扰模型）→ 检索。"""
+        calls = []
 
-    def test_strategy_and_topk_can_change_per_turn_but_mode_stays_locked(self):
-        """只有对话模式首轮固定；检索策略 / 题目数量每轮可换，改 chat_mode 无效。"""
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            calls.append(messages)
+            yield ("say", "问答模式回答")
+            return {"say": "问答模式回答", "question": "", "done": False,
+                    "drifted": False,
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    "reasoning": ""}
+
+        # 第 1 轮：检索模式（不调模型），只召回题目入口
+        with patch("app.main.stream_turn", side_effect=AssertionError("检索模式不应调用模型")):
+            r1 = self.post({
+                "content": "TCP 三次握手过程", "turn_id": "t-sw-1",
+                "chat_mode": "retrieval", "mode": "keyword", "top_k": 1,
+            })
+        self.assertEqual([k for k, _ in parse_sse(r1.text)], ["status", "recall", "done"])
+        self.assertEqual(self.session()["answer_enabled"], 0)
+
+        # 第 2 轮：切到问答模式，调用模型；历史里跳过检索模式留下的空 assistant 消息
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            r2 = self.post({
+                "content": "那 UDP 呢？", "turn_id": "t-sw-2",
+                "chat_mode": "qa", "mode": "none", "thinking": True,
+            })
+        self.assertEqual([k for k, _ in parse_sse(r2.text)], ["delta", "done"])
+        msgs = calls[0]
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertIn("不召回模式说明", msgs[0]["content"])
+        roles = [m["role"] for m in msgs[1:]]
+        self.assertEqual(roles, ["user"])   # 空 assistant 被跳过，相邻 user 合并
+        self.assertIn("TCP 三次握手过程", msgs[1]["content"])
+        self.assertIn("UDP", msgs[1]["content"])
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["retrieval_mode"], "none")
+
+        # 第 3 轮：切回检索模式，重新走本地检索、不调模型
+        with patch("app.main.stream_turn", side_effect=AssertionError("检索模式不应调用模型")):
+            r3 = self.post({
+                "content": "UDP 和 TCP 的区别", "turn_id": "t-sw-3",
+                "chat_mode": "retrieval", "mode": "keyword", "top_k": 1,
+            })
+        events3 = parse_sse(r3.text)
+        self.assertEqual([k for k, _ in events3], ["status", "recall", "done"])
+        self.assertEqual(events3[1][1]["mode"], "keyword")
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 0)
+        self.assertEqual(session["retrieval_mode"], "keyword")
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('var chatMode = "retrieval";', page)
+        self.assertIn('var ragMode = "keyword";', page)
+
+    def test_strategy_and_topk_can_change_each_turn(self):
+        """同一模式下检索策略 / 题目数量每轮可换；全部写入会话作为刷新默认值。"""
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-a",
@@ -564,16 +597,15 @@ class SummaryAskRagTest(unittest.TestCase):
             })
         self.assertEqual([k for k, _ in parse_sse(res.text)], ["status", "recall", "done"])
 
-        # 第二轮：试图切问答模式（被忽略）+ 换 hybrid + TOP3 → 仍检索模式，新策略/数量生效
         def fake_embed(texts):
             return np.asarray([[0.0, 1.0, 0.0] for _ in texts], dtype=np.float32)
 
         with patch("app.summary_rag.embed_texts", fake_embed), \
                 patch("app.main.stream_turn",
-                      side_effect=AssertionError("模式已固定为检索，不应调用模型")):
+                      side_effect=AssertionError("检索模式不应调用模型")):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-b",
-                "chat_mode": "qa", "mode": "hybrid", "top_k": 3,
+                "chat_mode": "retrieval", "mode": "hybrid", "top_k": 3,
             })
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
@@ -583,22 +615,19 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(len(recall["items"]), 3)
         self.assertEqual(events[-1][1]["reply"], "")
         session = self.session()
-        self.assertEqual(session["answer_enabled"], 0)          # 模式不变
-        self.assertEqual(session["retrieval_mode"], "hybrid")   # 策略更新为最近一次
+        self.assertEqual(session["answer_enabled"], 0)
+        self.assertEqual(session["retrieval_mode"], "hybrid")
         self.assertEqual(session["top_k"], 3)
 
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('var ragLocked = true;', page)
         self.assertIn('var ragMode = "hybrid";', page)
         self.assertIn('var topK = 3;', page)
-        chat_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertIn("disabled", chat_attr)
-        for bid in ('id="qa-mode-btn"', 'id="qa-topk-btn"'):
+        for bid in ('id="qa-chat-retrieval"', 'id="qa-mode-btn"', 'id="qa-topk-btn"'):
             attr = page.split(bid, 1)[1].split(">", 1)[0]
             self.assertNotIn("disabled", attr)
 
     def test_qa_mode_can_switch_strategy_topk_and_thinking_each_turn(self):
-        """问答模式固定后，仍可每轮在全文召回 / RAG 策略间切换，并改 TOP 数量与深度思考。"""
+        """问答模式下每轮可在全文召回 / RAG 策略 / 不召回间切换，并改 TOP 数量与深度思考。"""
         calls = []
 
         def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
@@ -616,8 +645,7 @@ class SummaryAskRagTest(unittest.TestCase):
             })
             r2 = self.post({
                 "content": "总结整篇文章", "turn_id": "q2",
-                "chat_mode": "retrieval",   # 试图改模式：应被忽略
-                "mode": "full", "top_k": 2, "thinking": True,
+                "chat_mode": "qa", "mode": "full", "top_k": 2, "thinking": True,
             })
         self.assertEqual([k for k, _ in parse_sse(r1.text)],
                          ["status", "recall", "delta", "done"])
@@ -632,6 +660,54 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(session["answer_enabled"], 1)        # 仍是问答模式
         self.assertEqual(session["retrieval_mode"], "full")
         self.assertEqual(session["top_k"], 2)
+
+    def test_qa_no_recall_mode_answers_from_history_only(self):
+        """不召回策略：不发 recall 事件、不塞文章正文，只带对话历史让模型回答。"""
+        calls = []
+
+        def fake(messages, cfgs, attempts=2, temperature=0.2, thinking=False,
+                 capability="resume_quiz"):
+            calls.append({"messages": messages, "thinking": thinking})
+            yield ("say", "根据上一轮的回答继续解释")
+            return {"say": "根据上一轮的回答继续解释", "question": "", "done": False,
+                    "drifted": False,
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                    "reasoning": ""}
+
+        with patch("app.main.stream_turn", fake), \
+                patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
+            r1 = self.post({
+                "content": "刚才那个概念再举个例子", "turn_id": "q-none-1",
+                "chat_mode": "qa", "mode": "none", "thinking": False,
+            })
+            # 第二轮带上第一轮回答作为上下文
+            r2 = self.post({
+                "content": "那它和另一种有什么区别？", "turn_id": "q-none-2",
+                "chat_mode": "qa", "mode": "none", "thinking": False,
+            })
+        self.assertEqual([k for k, _ in parse_sse(r1.text)], ["delta", "done"])
+        self.assertEqual([k for k, _ in parse_sse(r2.text)], ["delta", "done"])
+        system = calls[0]["messages"][0]["content"]
+        self.assertIn("不召回模式说明", system)
+        self.assertNotIn("## 知识总结全文", system)
+        self.assertNotIn("HTTP 明文传输", system)
+        self.assertNotIn("TCP 三次握手用于建立连接", system)   # 没有任何文章正文注入
+        self.assertEqual(calls[1]["messages"][1:], [
+            {"role": "user", "content": "刚才那个概念再举个例子"},
+            {"role": "assistant", "content": "根据上一轮的回答继续解释"},
+            {"role": "user", "content": "那它和另一种有什么区别？"},
+        ])
+        session = self.session()
+        self.assertEqual(session["answer_enabled"], 1)
+        self.assertEqual(session["retrieval_mode"], "none")
+
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('var ragMode = "none";', page)
+        self.assertIn('var chatMode = "qa";', page)
+        self.assertNotIn('class="chat-recall-box"', page)
+        self.assertIn("不召回", page)
+        self.assertEqual(page.count('id="qa-chat-qa"'), 1)
+        self.assertIn("data-mode=\"none\"", page)
 
     def test_rag_answer_mode_only_puts_recalled_question_in_context(self):
         captured = {}
@@ -737,9 +813,10 @@ class SummaryAskRagTest(unittest.TestCase):
             ).fetchone()["c"]
         self.assertEqual(count, 0)
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('var ragLocked = false;', page)
-        mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
-        self.assertNotIn("disabled", mode_attr)
+        self.assertNotIn("ragLocked", page)
+        for bid in ('id="qa-mode-btn"', 'id="qa-chat-retrieval"', 'id="qa-chat-qa"'):
+            attr = page.split(bid, 1)[1].split(">", 1)[0]
+            self.assertNotIn("disabled", attr)
         self.assertNotIn('class="chat-recall"', page)
 
     def test_clear_ajax_returns_json_without_redirect(self):
@@ -953,7 +1030,7 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "hybrid";', page)
         self.assertIn('var topK = 1;', page)
-        self.assertIn('var ragLocked = false;', page)
+        self.assertNotIn("ragLocked", page)
         self.assertIn('id="qa-chat-retrieval"', page)
         self.assertIn('id="qa-chat-qa"', page)
         self.assertIn('id="qa-topk-btn"', page)
@@ -961,11 +1038,16 @@ class SummaryAskRagTest(unittest.TestCase):
         # 深度思考按钮默认隐藏（检索模式不调用模型）
         think_attr = page.split('id="qa-think"', 1)[1].split(">", 1)[0]
         self.assertIn("hidden", think_attr)
-        # 策略菜单包含全部四种（JS 在检索模式下隐藏「全文召回」）
+        # 策略菜单包含全部五种（JS 在检索模式下隐藏「全文召回 / 不召回」）
         self.assertIn('data-mode="full"', page)
         self.assertIn('data-mode="vector"', page)
         self.assertIn('data-mode="keyword"', page)
         self.assertIn('data-mode="hybrid"', page)
+        self.assertIn('data-mode="none"', page)
+        # 弹窗里的大段说明文字已移除：不渲染副标题与脚注，只保留标题和对话区
+        self.assertNotIn("qa-sub", page)
+        self.assertNotIn("qa-foot", page)
+        self.assertNotIn("对话模式（检索 / 问答）首轮选定后固定", page)
         # 旧的「回答 开/关」开关已移除
         self.assertNotIn('id="qa-answer-btn"', page)
 

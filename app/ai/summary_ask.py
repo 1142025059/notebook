@@ -71,6 +71,27 @@ def build_rag_messages(history: list[dict], title: str, units,
                                context_label=RAG_CONTEXT_LABEL)
 
 
+# ---------- 不召回：只带对话历史，不带文章与召回题目 ----------
+
+NO_RECALL_NOTE = (
+    "## 不召回模式说明（重要）\n\n"
+    "本轮不进行任何检索：系统没有提供这篇（或范围内）知识总结的正文，也没有召回题目。"
+    "你只能依据上面的对话历史回答，历史中没有提到的内容直接说明当前对话里没有相关信息，"
+    "不要假装看过总结原文，也不要编造依据；可以提示用户切换「全文召回 / 向量召回 / BM25 关键词 / 混合召回」获取原文依据。"
+)
+
+
+def build_no_recall_messages(history: list[dict],
+                             budget_tokens: int = 0) -> list[dict]:
+    """不召回模式上下文：system(提示词 + 不召回说明) + 预算内的历史消息。
+
+    单篇 / 分类 / 全局共用：不塞任何总结正文或召回题目，模型仅凭之前的对话上下文回答。
+    """
+    prompt = load_prompt() + "\n\n" + NO_RECALL_NOTE
+    return build_chat_messages(prompt, history, "",
+                               budget_tokens=budget_tokens)
+
+
 # ---------- 分类 / 全局范围：提示词与上下文按范围整体拼装 ----------
 
 SCOPE_CONTEXT_LABEL = "知识总结范围全文"

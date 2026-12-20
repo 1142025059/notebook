@@ -65,6 +65,7 @@ from .ai.knowledge_agent import (AgentError, MAX_STEPS as MAX_AGENT_STEPS,
 from .ai.resume_ask import build_messages as build_resume_ask_messages
 from .ai.summary_ask import (build_messages as build_summary_ask_messages,
                              build_rag_messages as build_summary_ask_rag_messages,
+                             build_no_recall_messages as build_summary_ask_no_recall_messages,
                              build_scope_messages as build_summary_ask_scope_messages,
                              build_scope_rag_messages as build_summary_ask_scope_rag_messages)
 from .ai.reviewer import review_answer, stream_review
@@ -1783,11 +1784,8 @@ def summary_home(request: Request):
                 qa_stop_url="/summaries/ask/stop",
                 qa_clear_url="/summaries/ask/clear",
                 qa_scope_name="全部知识总结",
-                qa_scope_sub=(f"以全部 {total} 篇知识总结为上下文：检索模式只列可点开的"
-                              "题目入口，问答模式由 AI 作答。"),
                 qa_clear_title="清空全部知识总结下的问答记录",
-                qa_clear_confirm=("清空全局问答记录？清空后可重新选择模式、检索策略与数量，"
-                                  "此操作不可恢复。"),
+                qa_clear_confirm=("清空全局问答记录？此操作不可恢复。"),
                 qa_input_placeholder="就全部知识总结提问，如「哪些主题最近更新了？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括全部知识总结覆盖了哪些主题",
@@ -1819,11 +1817,8 @@ def summary_category_page(request: Request, category_id: int, q: str = ""):
                 qa_stop_url=f"/summaries/categories/{category_id}/ask/stop",
                 qa_clear_url=f"/summaries/categories/{category_id}/ask/clear",
                 qa_scope_name=current["name"],
-                qa_scope_sub=(f"以「{current['name']}」分类下的全部 {category_total} 篇总结为"
-                              "上下文：检索模式只列可点开的题目入口，问答模式由 AI 作答。"),
                 qa_clear_title="清空这个分类下的全部问答记录",
-                qa_clear_confirm=("清空这个分类下的全部问答记录？清空后可重新选择模式、"
-                                  "检索策略与数量，此操作不可恢复。"),
+                qa_clear_confirm=("清空这个分类下的全部问答记录？此操作不可恢复。"),
                 qa_input_placeholder="就这个分类下的总结提问，如「这个分类有哪些高频考点？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括这个分类的核心内容",
@@ -1905,11 +1900,8 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 qa_stop_url=f"/summaries/{summary_id}/ask/stop",
                 qa_clear_url=f"/summaries/{summary_id}/ask/clear",
                 qa_scope_name=summary["title"],
-                qa_scope_sub=("以这篇总结为上下文：检索模式只列可点开的题目入口，问答模式由 AI "
-                              "作答；在正文中选中文字后右键，可直接引用提问。"),
                 qa_clear_title="清空这篇总结下的全部问答记录",
-                qa_clear_confirm=("清空这篇总结下的全部问答记录？清空后可重新选择模式、"
-                                  "检索策略与数量，此操作不可恢复。"),
+                qa_clear_confirm=("清空这篇总结下的全部问答记录？此操作不可恢复。"),
                 qa_input_placeholder="就这篇内容提问，如「为什么这里要做存算分离？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括这篇的核心结论",
@@ -3702,13 +3694,13 @@ class QuizSendIn(BaseModel):
     content: str = ""
     turn_id: str = ""     # 客户端生成本轮 id，停止接口按它找到并撤销这一轮
     thinking: bool = False  # 本轮是否开深度思考（聊天框旁的按钮决定，逐轮下发）
-    # 知识总结 AI 问答的召回策略（首轮选定后锁定）、模式与检索数量。
+    # 知识总结 AI 问答的召回策略、模式与检索数量。
     # chat_mode: retrieval=检索模式（不调模型，只返回题目入口）/ qa=问答模式（调模型回答）
-    # mode: full / vector / keyword / hybrid；answer 保留兼容旧请求（无 chat_mode 时据此推断）
+    # mode: full / vector / keyword / hybrid / none（仅问答模式）；answer 保留兼容旧请求（无 chat_mode 时据此推断）
     mode: str = "full"
     answer: bool = True
     chat_mode: str = ""
-    top_k: int = 0   # 0 / 缺省 = 未指定（首轮按 TOP1，已开始时沿用会话上次的数量）
+    top_k: int = 0   # 0 / 缺省 = 未指定（按会话上次的数量；没有则 TOP1）
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -4679,10 +4671,8 @@ def _load_summary_scope(conn, scope_type: str, scope_id: int):
 def _summary_ask_page_state(conn, session) -> dict:
     """页面首屏需要的问答状态（单篇 / 分类 / 全局三个页面共用）。"""
     messages = get_qa_chat(conn, session["id"]) if session else []
-    # 只有「检索模式 / 问答模式」首轮选定后固定；检索策略、题目数量每轮可自由选择，
-    # 会话里记最近一次选择作为刷新后的默认值。「清空记录」清空消息后模式才可重选。
+    # 对话模式（检索 / 问答）与检索策略每轮都可自由切换：会话里记最近一次选择作为刷新后的默认值。
     if session and messages:
-        qa_locked = True
         stored_mode = session["retrieval_mode"] or ""
         if stored_mode == "full":
             # 旧数据：全文召回只存在于问答模式
@@ -4690,14 +4680,15 @@ def _summary_ask_page_state(conn, session) -> dict:
         else:
             qa_answer = bool(session["answer_enabled"])
             qa_chat_mode = "qa" if qa_answer else "retrieval"
-            if stored_mode in summary_rag.RAG_MODES:
-                qa_mode = stored_mode
+            if qa_answer:
+                qa_mode = (stored_mode if stored_mode in summary_rag.QA_MODE_KEYS
+                           else summary_rag.DEFAULT_QA_MODE)
             else:
-                qa_mode = "full" if qa_answer else summary_rag.DEFAULT_RETRIEVAL_MODE
+                qa_mode = (stored_mode if stored_mode in summary_rag.RAG_MODES
+                           else summary_rag.DEFAULT_RETRIEVAL_MODE)
         qa_top_k = summary_rag.normalize_top_k(session["top_k"])
     else:
-        qa_locked = False
-        # 未开始时默认：检索模式 + 混合召回 + TOP1（问答模式可选全部四种策略）
+        # 未开始时默认：检索模式 + 混合召回 + TOP1
         qa_chat_mode = "retrieval"
         qa_mode = summary_rag.DEFAULT_RETRIEVAL_MODE
         qa_answer = False
@@ -4713,14 +4704,13 @@ def _summary_ask_page_state(conn, session) -> dict:
         "thinking_available": supports_thinking("summary_ask"),
         "retrieval_modes": summary_rag.RETRIEVAL_MODES,
         "retrieval_strategies": summary_rag.RETRIEVAL_STRATEGIES,
-        "qa_strategies": summary_rag.RETRIEVAL_MODES,
+        "qa_strategies": summary_rag.QA_MODES,
         "top_k_choices": summary_rag.TOP_K_CHOICES,
         "qa_chat_mode": qa_chat_mode,
         "qa_mode": qa_mode,
         "qa_mode_label": summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
         "qa_answer": qa_answer,
         "qa_top_k": qa_top_k,
-        "qa_locked": qa_locked,
     }
 
 
@@ -4771,20 +4761,25 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
             (session_id,),
         ).fetchone()
         history_rows = get_qa_chat(conn, session_id)
-        history = [{"role": m["role"], "content": m["content"]} for m in history_rows]
-        locked = bool(history_rows)
+        # 给模型的对话历史：跳过检索模式留下的空 assistant 消息（它只有 recall 入口），
+        # 合并相邻同角色消息，保证「检索 ↔ 问答」来回切换后历史仍符合对话格式。
+        history = []
+        for m in history_rows:
+            text = m["content"] or ""
+            if m["role"] == "assistant" and not text.strip():
+                continue
+            if history and history[-1]["role"] == m["role"]:
+                history[-1]["content"] += "\n\n" + text
+            else:
+                history.append({"role": m["role"], "content": text})
+        has_history = bool(history_rows)
         stored_mode = (session_row["retrieval_mode"] if session_row else "") or ""
-        if locked:
-            # 只有「检索模式 / 问答模式」固定（按会话保存的 answer_enabled）；
-            # 策略、题目数量、深度思考每轮由客户端重新指定，不沿用首轮锁定值。
-            chat_mode = "qa" if bool(session_row["answer_enabled"]) else "retrieval"
-        else:
-            # 显式 chat_mode 优先；旧请求只有 answer 时据此推断（关回答 = 检索模式）
-            chat_mode = (body.chat_mode if body.chat_mode in ("retrieval", "qa")
-                         else ("qa" if body.answer else "retrieval"))
+        # 对话模式每轮可自由切换：显式 chat_mode 优先；旧请求只有 answer 时据此推断
+        chat_mode = (body.chat_mode if body.chat_mode in ("retrieval", "qa")
+                     else ("qa" if body.answer else "retrieval"))
         requested_mode = (body.mode or "").strip()
         if chat_mode == "retrieval":
-            # 检索模式只有三种 RAG 策略；全文召回 / 非法值回到会话上次的合法策略，否则默认混合召回
+            # 检索模式只有三种 RAG 策略；全文召回 / 不召回 / 非法值回到会话上次的合法策略，否则默认混合召回
             if requested_mode in summary_rag.RAG_MODES:
                 mode = requested_mode
             elif stored_mode in summary_rag.RAG_MODES:
@@ -4793,33 +4788,27 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
                 mode = summary_rag.DEFAULT_RETRIEVAL_MODE
             answer = False
         else:
-            if requested_mode == "full" or requested_mode in summary_rag.RAG_MODES:
+            if requested_mode in summary_rag.QA_MODE_KEYS:
                 mode = requested_mode
-            elif stored_mode == "full" or stored_mode in summary_rag.RAG_MODES:
+            elif stored_mode in summary_rag.QA_MODE_KEYS:
                 mode = stored_mode
             else:
-                mode = "full"
+                mode = summary_rag.DEFAULT_QA_MODE
             answer = True
         if body.top_k:
             top_k = summary_rag.normalize_top_k(body.top_k)
-        elif locked and session_row is not None:
+        elif has_history and session_row is not None:
             top_k = summary_rag.normalize_top_k(session_row["top_k"])
         else:
             top_k = 1
         # 深度思考由问答框旁的按钮按轮决定；检索模式不调用模型，思考失效
         thinking = bool(body.thinking) and supports_thinking("summary_ask") and answer
-        if not locked:
-            conn.execute(
-                "UPDATE qa_sessions SET retrieval_mode = ?, answer_enabled = ?, top_k = ? "
-                "WHERE id = ?",
-                (mode, 1 if answer else 0, top_k, session_id),
-            )
-        else:
-            # 模式不动；记下这轮选的策略与数量，刷新页面时作为默认显示
-            conn.execute(
-                "UPDATE qa_sessions SET retrieval_mode = ?, top_k = ? WHERE id = ?",
-                (mode, top_k, session_id),
-            )
+        # 对话模式与策略都按轮生效：记下这轮的选择，刷新页面时作为默认显示
+        conn.execute(
+            "UPDATE qa_sessions SET retrieval_mode = ?, answer_enabled = ?, top_k = ? "
+            "WHERE id = ?",
+            (mode, 1 if answer else 0, top_k, session_id),
+        )
         cur = conn.execute(
             "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
             "VALUES (?, 'user', ?, ?)",
@@ -4838,7 +4827,15 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
                 (session_id,),
             )
 
-    history_with_user = history + [{"role": "user", "content": content}]
+    history_with_user = list(history)
+    if history_with_user and history_with_user[-1]["role"] == "user":
+        # 上一轮是检索模式（留下 user 但无回答）：把本轮提问接在同一条 user 消息后
+        history_with_user[-1] = {
+            "role": "user",
+            "content": history_with_user[-1]["content"] + "\n\n" + content,
+        }
+    else:
+        history_with_user.append({"role": "user", "content": content})
 
     def build():
         if scope_type == SCOPE_SUMMARY:
@@ -4874,6 +4871,19 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
                 (now(), session_id),
             )
         return {}
+
+    def build_no_recall():
+        return build_summary_ask_no_recall_messages(
+            history_with_user, budget_tokens=get_context_window("summary_ask"),
+        )
+
+    if mode == "none":
+        # 问答模式 · 不召回：不检索、不带总结正文，也不发 recall 事件，只凭对话历史作答
+        return _chat_turn_sse(
+            turn_id=body.turn_id, user_msg_id=user_msg_id,
+            capability="summary_ask", build=build_no_recall, store=store,
+            thinking=thinking, on_drop=reset_mode_if_empty,
+        )
 
     if mode == "full":
         return _chat_turn_sse(

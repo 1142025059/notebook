@@ -36,11 +36,16 @@ RETRIEVAL_MODES = [
     ("keyword", "BM25 关键词"),
     ("hybrid", "混合召回"),
 ]
-MODE_LABELS = dict(RETRIEVAL_MODES)
+NO_RECALL_MODE = "none"
+# 问答模式的策略比检索模式多两个选择：全文召回（带整篇正文）与不召回（只带对话历史）
+QA_MODES = RETRIEVAL_MODES + [(NO_RECALL_MODE, "不召回")]
+MODE_LABELS = dict(QA_MODES)
 RAG_MODES = {"vector", "keyword", "hybrid"}
-# 检索模式只允许这三种（不调模型）；问答模式支持全部四种（含全文召回）
+QA_MODE_KEYS = {key for key, _ in QA_MODES}
+# 检索模式只允许这三种（不调模型）；问答模式支持全部策略（含全文召回 / 不召回）
 RETRIEVAL_STRATEGIES = [item for item in RETRIEVAL_MODES if item[0] in RAG_MODES]
 DEFAULT_RETRIEVAL_MODE = "hybrid"
+DEFAULT_QA_MODE = "full"
 # 前端可选的「检索题目数量」，默认 TOP1；接口侧统一夹在 1..MAX_TOP_K
 TOP_K_CHOICES = (1, 3, 5)
 MAX_TOP_K = 10

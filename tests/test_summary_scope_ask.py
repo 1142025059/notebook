@@ -110,8 +110,10 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn("AI 问答", page)
         self.assertIn(f'sendUrl: "/summaries/categories/{self.net_id}/ask/send"', page)
         self.assertIn(f'fetch("/summaries/categories/{self.net_id}/ask/clear"', page)
-        self.assertIn("分类下的全部 2 篇总结为上下文", page)
         self.assertIn("这个分类下有哪些高频考点？", page)
+        # 弹窗里不再放大段说明文字
+        self.assertNotIn("分类下的全部 2 篇总结为上下文", page)
+        self.assertNotIn("qa-foot", page)
 
     def test_home_page_has_ask_module_and_global_scope(self):
         page = self.client.get("/summaries").text
@@ -120,8 +122,8 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn("AI 问答", page)
         self.assertIn('sendUrl: "/summaries/ask/send"', page)
         self.assertIn('fetch("/summaries/ask/clear"', page)
-        self.assertIn("全部 3 篇知识总结为上下文", page)
         self.assertIn("全部知识总结提问", page)
+        self.assertNotIn("全部 3 篇知识总结为上下文", page)
 
     def test_empty_scope_disables_ask_button(self):
         with db.db() as conn:
@@ -186,8 +188,9 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn("文章：《网络笔记 A》", page)
         self.assertIn("文章：《网络笔记 B》", page)
         self.assertIn(f'href="/summaries/{self.net_a}"', page)
-        self.assertIn('var ragLocked = true;', page)
         self.assertIn('var chatMode = "retrieval";', page)
+        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("disabled", mode_attr)
         # 类别会话不会混进知识问答列表
         self.assertNotIn(f"/qa/{sess['id']}", self.client.get("/qa").text)
 
