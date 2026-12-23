@@ -15,6 +15,16 @@
   <li class="qitem">
     <a class="qitem-title" href="/lists/{{ s.id }}">{{ s.name }}</a>
     <div class="qitem-meta">
+      <span class="muted set-source-line">来源：
+        {% if s.source.type == 'link' and s.source.link_ok %}
+        <a class="set-source-link" href="{{ s.source.url }}" target="_blank" rel="noopener noreferrer" title="{{ s.source.url }}">{{ s.source.url }}</a>
+        {% elif s.source.type == 'mixed' %}{{ s.source.label }}
+        {% elif s.source.type == 'image' %}图片（{{ s.source.images|length }} 张）
+        {% elif s.source.type == 'text' %}文本（{{ s.source.text_len }} 字）
+        {% elif s.source.type == 'manual' %}手动导入
+        {% elif s.source.type == 'link' %}链接（未保存有效地址）
+        {% else %}未记录{% endif %}
+      </span>
       <span class="muted">{{ s.total }} 道题</span>
       <span class="muted t-mastered">已掌握 {{ s.mastered or 0 }}</span>
       <span class="muted t-wrong">错题 {{ s.wrong or 0 }}</span>

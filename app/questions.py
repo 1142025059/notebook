@@ -3,10 +3,122 @@
 网页路由、JSON API 和审批入库都调用这里，避免各入口各写一套 SQL。
 本模块只依赖 db/render，不导入 FastAPI。
 """
+import json
 from datetime import datetime
 
 from .db import now
 from .render import clean_empty_headings
+
+
+SOURCE_TYPE_LABELS = {
+    "manual": "手动导入",
+    "link": "链接",
+    "image": "图片",
+    "text": "文本",
+    "mixed": "混合导入",
+}
+SOURCE_TYPES = tuple(SOURCE_TYPE_LABELS)
+
+
+def _safe_source_url(raw) -> str:
+    url = str(raw or "").strip()[:2000]
+    if url.lower().startswith(("http://", "https://")):
+        return url
+    return ""
+
+
+def _source_images(raw) -> list[dict]:
+    """来源图片列表：只保留 {filename, name}，filename 必须是安全文件名。"""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        filename = str(item.get("filename") or "").strip()
+        if (not filename or filename in seen
+                or "/" in filename or "\\" in filename or filename.startswith(".")):
+            continue
+        seen.add(filename)
+        name = str(item.get("name") or filename).strip()[:200] or filename
+        out.append({"filename": filename, "name": name})
+    return out
+
+
+def normalize_list_source(source) -> dict:
+    """把来源入参规整成统一结构；未传来源时按「手动导入」处理。
+
+    返回可直接落库的字段：type / url / text / images（list）/ images_json。
+    """
+    if not isinstance(source, dict):
+        source = {}
+    typ = str(source.get("type") or "manual").strip().lower()
+    if typ not in SOURCE_TYPES:
+        typ = "manual"
+    url = _safe_source_url(source.get("url"))
+    text = str(source.get("text") or "")
+    images = _source_images(source.get("images"))
+    # 类型与内容对齐：只有图片/文本时清掉不相关字段，混合导入保留全部
+    if typ == "manual":
+        url, text, images = "", "", []
+    elif typ == "link":
+        text, images = "", []
+    elif typ == "image":
+        url, text = "", ""
+    elif typ == "text":
+        url, images = "", []
+    return {
+        "type": typ,
+        "url": url,
+        "text": text,
+        "images": images,
+        "images_json": json.dumps(images, ensure_ascii=False),
+    }
+
+
+def list_source_view(row) -> dict:
+    """页面展示用的清单来源视图（list / detail 共用）。"""
+    def pick(key, default=""):
+        try:
+            value = row[key]
+        except Exception:  # noqa: BLE001
+            return default
+        return default if value is None else value
+
+    typ = str(pick("source_type") or "")
+    url = str(pick("source_url") or "")
+    text = str(pick("source_text") or "")
+    images = _source_images(pick("source_images", "[]"))
+    parts = []
+    if url:
+        parts.append("链接")
+    if images:
+        parts.append(f"{len(images)} 张图片")
+    if text:
+        parts.append("文本")
+    label = SOURCE_TYPE_LABELS.get(typ, "未记录" if not typ else typ)
+    if typ == "mixed" and parts:
+        label = "混合导入（" + " + ".join(parts) + "）"
+    display_text = text[:120].replace("\n", " ").strip()
+    if len(text) > 120:
+        display_text += "…"
+    return {
+        "type": typ,
+        "label": label,
+        "url": url,
+        "link_ok": url.lower().startswith(("http://", "https://")),
+        "text": text,
+        "text_len": len(text),
+        "text_preview": display_text,
+        "images": images,
+        "parts": parts,
+    }
 
 
 class QuestionError(ValueError):
@@ -101,36 +213,51 @@ def clear_views(conn) -> None:
     conn.execute("DELETE FROM question_views")
 
 
-def ensure_question_set(conn, name: str):
+def ensure_question_set(conn, name: str, source=None):
     """按名字取清单，没有就建一个；返回 set_id（空名返回 None 表示不关联）。
 
-    用 INSERT ... ON CONFLICT 一次完成，避免并发同名创建撞 UNIQUE。
-    同名多次导入合并进同一清单，并把它顶到清单列表最前。
+    同名多次导入合并进同一清单，并把它顶到清单列表最前。来源按「一个清单一份」保存：
+    - 新建清单时写入这次导入的来源；
+    - 同名合并时保留已有外部来源，不拿后来的手动/外部导入覆盖；
+    - 已有清单来源为空或是手动导入时，允许被后来的链接 / 图片 / 文本 / 混合导入补上。
     """
     name = (name or "").strip()
     if not name:
         return None
+    src = normalize_list_source(source)
     ts = now()
     row = conn.execute(
-        """
-        INSERT INTO question_sets (name, created_at, updated_at)
-        VALUES (?, ?, ?)
-        ON CONFLICT(name) DO UPDATE SET updated_at = excluded.updated_at
-        RETURNING id
-        """,
-        (name, ts, ts),
+        "SELECT id, source_type FROM question_sets WHERE name = ?", (name,)
     ).fetchone()
+    if row is None:
+        cur = conn.execute(
+            "INSERT INTO question_sets (name, source_type, source_url, source_text, "
+            "source_images, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, src["type"], src["url"], src["text"], src["images_json"], ts, ts),
+        )
+        return cur.lastrowid
+    existing_type = row["source_type"] or ""
+    if src["type"] not in ("", "manual") and existing_type in ("", "manual"):
+        conn.execute(
+            "UPDATE question_sets SET source_type = ?, source_url = ?, source_text = ?, "
+            "source_images = ?, updated_at = ? WHERE id = ?",
+            (src["type"], src["url"], src["text"], src["images_json"], ts, row["id"]),
+        )
+    else:
+        conn.execute(
+            "UPDATE question_sets SET updated_at = ? WHERE id = ?", (ts, row["id"])
+        )
     return row["id"]
 
 
-def bulk_create_questions(conn, rows: list[dict], set_title: str = ""):
+def bulk_create_questions(conn, rows: list[dict], set_title: str = "", source=None):
     """批量插入已校验的题目；rows 每项含 category_id / title。
 
     返回 (created, set_id)，created 为 [(question_id, category_id), ...]。
     整批使用同一个时间戳和同一个清单。
     """
     ts = now()
-    set_id = ensure_question_set(conn, set_title)
+    set_id = ensure_question_set(conn, set_title, source=source)
     created: list[tuple[int, int]] = []
     for row in rows:
         cur = conn.execute(
@@ -142,7 +269,7 @@ def bulk_create_questions(conn, rows: list[dict], set_title: str = ""):
     return created, set_id
 
 
-def create_questions(conn, items: list[dict], set_title: str = ""):
+def create_questions(conn, items: list[dict], set_title: str = "", source=None):
     """校验并批量创建题目；items 每项含 category_id / title。
 
     任一题目无效时整批不写，抛 QuestionError（消息可直接展示）。
@@ -169,7 +296,7 @@ def create_questions(conn, items: list[dict], set_title: str = ""):
     if errors:
         raise QuestionError("；".join(dict.fromkeys(errors)))
 
-    created, set_id = bulk_create_questions(conn, rows, set_title)
+    created, set_id = bulk_create_questions(conn, rows, set_title, source=source)
     return {"created": created, "set_id": set_id}
 
 

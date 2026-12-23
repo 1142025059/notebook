@@ -26,6 +26,49 @@
   </div>
 </div>
 
+{# 清单来源：一个清单一份来源；链接可点开，图片可看原图，文本点开看原文 #}
+{% set src = current.source %}
+<section class="set-source-card" aria-label="清单来源">
+  <div class="set-source-head">
+    <span class="set-source-label">来源</span>
+    <span class="set-source-type">{{ src.label }}</span>
+  </div>
+  {% if src.url %}
+  <div class="set-source-row">
+    <span class="set-source-key">链接</span>
+    {% if src.link_ok %}
+    <a class="set-source-url" href="{{ src.url }}" target="_blank" rel="noopener noreferrer">{{ src.url }}</a>
+    {% else %}
+    <span class="muted">{{ src.url }}</span>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% if src.images %}
+  <div class="set-source-row">
+    <span class="set-source-key">图片</span>
+    <div class="set-source-thumbs">
+      {% for img in src.images %}
+      <a class="set-source-thumb" href="/list-sources/{{ img.filename }}" target="_blank" rel="noopener" title="点击查看原图：{{ img.name }}">
+        <img src="/list-sources/{{ img.filename }}" alt="{{ img.name }}" loading="lazy">
+        <span>{{ img.name }}</span>
+      </a>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+  {% if src.text %}
+  <details class="set-source-text">
+    <summary>文本原文 <span class="muted">· {{ src.text_len }} 字，点击展开</span></summary>
+    <pre>{{ src.text }}</pre>
+  </details>
+  {% endif %}
+  {% if not src.type %}
+  <p class="muted set-source-empty">这个清单创建于来源记录功能之前，未保存来源信息。</p>
+  {% elif src.type == 'manual' %}
+  <p class="muted set-source-empty">手动导入：没有外部链接、图片或文本来源。</p>
+  {% endif %}
+</section>
+
 {# 状态筛选：与分类页一致，默认展示待解决，tab 计数始终是整个清单的口径 #}
 <div class="filters">
   <div class="tabs">

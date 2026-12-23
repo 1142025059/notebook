@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -112,11 +113,13 @@ from .questions import (apply_answer_version, apply_reference_version,
                         delete_review_version, ensure_question_set, get_category,
                         get_question, get_reference_answer, list_answer_versions,
                         list_recent_views, list_reference_versions,
-                        list_review_versions, load_categories, record_view,
+                        list_review_versions, list_source_view, load_categories,
+                        normalize_list_source, record_view,
                         save_answer, save_reference_answer, upsert_reference_answer)
 from .render import clean_empty_headings, first_line, render_md, render_md_with_toc
 
 BASE_DIR = Path(__file__).resolve().parent
+LIST_SOURCE_FILES_DIR = ROOT / "data" / "files" / "list_sources"
 log = logging.getLogger(__name__)
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 templates.env.filters["md"] = render_md
@@ -1704,11 +1707,82 @@ def question_history_clear():
 
 # ---------- 清单：导入时填的标题，一批题目挂在一个标题下 ----------
 
+def _save_list_source_image(raw: bytes, ext: str, original_name: str) -> dict | None:
+    """保存清单来源图片（按内容 hash 命名，重复上传只存一份）。"""
+    ext = (ext or "").lower()
+    if ext not in IMAGE_EXTS:
+        return None
+    filename = hashlib.sha1(raw).hexdigest() + ext
+    dest_dir = LIST_SOURCE_FILES_DIR
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        path = dest_dir / filename
+        if not path.exists():
+            path.write_bytes(raw)
+    except OSError:
+        log.warning("保存清单来源图片失败：%s", filename, exc_info=True)
+        return None
+    name = Path(original_name or "").name.strip() or filename
+    return {"filename": filename, "name": name[:200]}
+
+
+def _build_ai_import_source(url: str, text: str, images: list[dict]) -> dict:
+    """按本次 AI 导入实际给的输入生成清单来源（单项即对应类型，多项为混合导入）。"""
+    url = (url or "").strip()
+    text = text or ""
+    parts = int(bool(url)) + int(bool(text)) + int(bool(images))
+    if parts > 1:
+        typ = "mixed"
+    elif url:
+        typ = "link"
+    elif images:
+        typ = "image"
+    elif text:
+        typ = "text"
+    else:
+        typ = "manual"
+    return normalize_list_source({"type": typ, "url": url, "text": text, "images": images})
+
+
+def _source_from_form(form) -> dict | None:
+    """批量创建页回传的来源隐藏域；手动创建页没有这些字段，返回 None（按手动导入）。"""
+    typ = (form.get("source_type") or "").strip().lower()
+    if typ not in ("manual", "link", "image", "text", "mixed"):
+        return None
+    src = normalize_list_source({
+        "type": typ,
+        "url": form.get("source_url") or "",
+        "text": form.get("source_text") or "",
+        "images": form.get("source_images") or "[]",
+    })
+    # 图片只认确实落在来源目录里的文件，避免脏路径进入清单
+    if src["images"]:
+        kept = [im for im in src["images"]
+                if (LIST_SOURCE_FILES_DIR / im["filename"]).is_file()]
+        if len(kept) != len(src["images"]):
+            src = normalize_list_source({
+                "type": src["type"], "url": src["url"], "text": src["text"], "images": kept,
+            })
+    return src
+
+
+@app.get("/list-sources/{filename}")
+def list_source_file(filename: str):
+    """清单来源图片：只允许来源目录下的 hash 文件名，禁止路径穿越。"""
+    if not re.fullmatch(r"[0-9a-f]{40}\.(png|jpg|jpeg|webp)", filename):
+        raise HTTPException(status_code=404, detail="来源图片不存在")
+    path = LIST_SOURCE_FILES_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="来源图片不存在")
+    return FileResponse(path, media_type=IMAGE_EXTS.get(path.suffix.lower(), "application/octet-stream"),
+                        headers={"Cache-Control": "private, max-age=86400"})
+
+
 @app.get("/lists")
 def set_list_page(request: Request):
     """题目清单列表：每行一个清单标题，点进去看清单下的所有题目。"""
     with db() as conn:
-        sets = conn.execute(
+        rows = conn.execute(
             """
             SELECT s.*, COUNT(q.id) AS total,
                    SUM(CASE WHEN q.status = 'mastered' THEN 1 ELSE 0 END) AS mastered,
@@ -1722,6 +1796,11 @@ def set_list_page(request: Request):
         free_count = conn.execute(
             "SELECT COUNT(*) AS c FROM questions WHERE set_id IS NULL"
         ).fetchone()["c"]
+    sets = []
+    for row in rows:
+        item = dict(row)
+        item["source"] = list_source_view(row)
+        sets.append(item)
     return page(request, "set_list.html", sets=sets, free_count=free_count)
 
 
@@ -1734,9 +1813,13 @@ def set_detail_page(request: Request, set_id: int, status: str = ""):
     if status not in STATUS_LABELS:
         status = "normal"
     with db() as conn:
-        current = conn.execute("SELECT * FROM question_sets WHERE id = ?", (set_id,)).fetchone()
-        if current is None:
+        current_row = conn.execute(
+            "SELECT * FROM question_sets WHERE id = ?", (set_id,)
+        ).fetchone()
+        if current_row is None:
             return redirect("/lists")
+        current = dict(current_row)
+        current["source"] = list_source_view(current_row)
         questions = conn.execute(
             """
             SELECT q.*, m.name AS category_name
@@ -2119,7 +2202,7 @@ def question_new(request: Request, category: int = 0):
     default = category if category in ids else (ids[0] if ids else 0)
     return page(request, "question_batch.html", categories=categories,
                 rows=[{"category_id": default, "title": ""}], error="",
-                fixed_category=fixed, set_title="")
+                fixed_category=fixed, set_title="", source=None)
 
 
 @app.post("/questions")
@@ -2128,6 +2211,7 @@ async def question_create(request: Request):
     cat_values = form.getlist("category_id")
     titles = form.getlist("title")
     set_title = (form.get("set_title") or "").strip()
+    source = _source_from_form(form)
 
     with db() as conn:
         categories = load_categories(conn)
@@ -2165,11 +2249,11 @@ async def question_create(request: Request):
     if errors:
         return page(request, "question_batch.html", categories=categories,
                     rows=rows, error="；".join(dict.fromkeys(errors)),
-                    fixed_category=fixed, set_title=set_title)
+                    fixed_category=fixed, set_title=set_title, source=source)
 
     with db() as conn:
-        # 填了清单标题：这一批题目都挂到该清单下，同名清单复用同一行
-        created, _set_id = bulk_create_questions(conn, rows, set_title)
+        # 填了清单标题：这一批题目都挂到该清单下，同名清单复用同一行（来源随清单保存）
+        created, _set_id = bulk_create_questions(conn, rows, set_title, source=source)
 
     # 事务提交后再维护相似索引：按配置开关决定要不要入关键词库 / 语义库
     similarity_service.on_questions_saved([qid for qid, _ in created])
@@ -2215,7 +2299,7 @@ async def question_ai_import(request: Request):
             return page(request, "question_ai_import.html",
                         error=f"图片「{upload.filename}」超过 10MB，请压缩后再上传",
                         text=text, url=url, set_title=set_title)
-        images.append((raw, ext))
+        images.append((raw, ext, upload.filename or f"image-{len(images) + 1}{ext}"))
 
     with db() as conn:
         categories = load_categories(conn)
@@ -2242,7 +2326,8 @@ async def question_ai_import(request: Request):
         if text:
             parts.append(text)
         # 上传的图片优先，其次才是链接里的图片；总数封顶，避免一条链接触发十几次模型调用
-        shots = (images + link_shots)[:MAX_IMAGES]
+        shots = [(raw, ext) for raw, ext, _ in images] + link_shots
+        shots = shots[:MAX_IMAGES]
         if shots:
             vcfgs = resolve_configs("importer_vision")
             # 视觉转录是同步阻塞的 LLM 调用，放线程池里跑，别卡住事件循环；
@@ -2259,10 +2344,18 @@ async def question_ai_import(request: Request):
         return page(request, "question_ai_import.html", error=str(exc), text=text,
                     url=url, set_title=set_title)
 
-    # 清单标题带进批量创建页预填，用户还可以在那里改
+    # 上传的截图落盘为清单来源（链接帖里的图片仍只算链接来源，不单独存）
+    saved_images = []
+    for raw, ext, name in images:
+        saved = _save_list_source_image(raw, ext, name)
+        if saved:
+            saved_images.append(saved)
+    source = _build_ai_import_source(url, text, saved_images)
+
+    # 清单标题带进批量创建页预填，用户还可以在那里改；来源信息用隐藏域一起带过去
     return page(request, "question_batch.html", categories=categories,
                 rows=rows, error="", fixed_category=None, ai_count=len(rows),
-                ai_warning=ai_warning, set_title=set_title)
+                ai_warning=ai_warning, set_title=set_title, source=source)
 
 
 @app.get("/questions/random")

@@ -18,11 +18,18 @@ CREATE TABLE IF NOT EXISTS modules (
 
 -- 清单：AI 导入 / 批量导入时可填一个标题，这一批题目就挂到该清单下；
 -- 可不填（set_id 为空）。同名清单只建一行，多次按同名导入会合并进去。
+-- 来源：一个清单记录一份来源信息；source_type 为 manual/link/image/text/mixed，
+-- link 存 source_url、文本存 source_text、图片存 source_images（JSON：文件名 + 原始名），
+-- 混合导入（链接 + 图片 + 文本组合）可同时有多项；旧清单为空表示未记录。
 CREATE TABLE IF NOT EXISTS question_sets (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    name        TEXT NOT NULL UNIQUE,
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL UNIQUE,
+    source_type   TEXT NOT NULL DEFAULT '',
+    source_url    TEXT NOT NULL DEFAULT '',
+    source_text   TEXT NOT NULL DEFAULT '',
+    source_images TEXT NOT NULL DEFAULT '[]',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL
 );
 
 -- status: normal(待解决) / mastered(已掌握) / wrong(错题)
@@ -735,6 +742,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_reviews(conn)
     _migrate_reviews_to_question(conn)
     _migrate_question_sets(conn)
+    _migrate_question_set_sources(conn)
     _migrate_drop_default_config(conn)
     _migrate_qa_sessions_resume(conn)
     _migrate_qa_sessions_summary(conn)
@@ -1561,6 +1569,19 @@ def _migrate_question_sets(conn: sqlite3.Connection) -> None:
             "ALTER TABLE questions ADD COLUMN set_id INTEGER REFERENCES question_sets(id) ON DELETE SET NULL"
         )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_questions_set ON questions(set_id)")
+
+
+def _migrate_question_set_sources(conn: sqlite3.Connection) -> None:
+    """旧库的 question_sets 补上来源字段（旧清单为空，页面显示「未记录」）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(question_sets)")}
+    for name, ddl in (
+        ("source_type", "TEXT NOT NULL DEFAULT ''"),
+        ("source_url", "TEXT NOT NULL DEFAULT ''"),
+        ("source_text", "TEXT NOT NULL DEFAULT ''"),
+        ("source_images", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if name not in cols:
+            conn.execute(f"ALTER TABLE question_sets ADD COLUMN {name} {ddl}")
 
 
 def _migrate_answers_updated_at(conn: sqlite3.Connection) -> None:

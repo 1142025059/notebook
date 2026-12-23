@@ -678,6 +678,34 @@ label input, label select, label textarea { margin-top: 5px; color: var(--text);
 .set-del label { display: flex; align-items: center; gap: 5px; font-size: 13px; }
 .set-del label input { margin-top: 0; }
 
+/* 清单来源：链接 / 图片 / 文本 / 手动导入，一个清单一份 */
+.set-source-line { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.set-source-link { display: inline-block; max-width: 380px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: bottom; color: var(--primary); }
+.set-source-card { margin: 0 0 14px; padding: 12px 16px; background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius);
+  display: flex; flex-direction: column; gap: 8px; }
+.set-source-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.set-source-label { color: var(--muted); }
+.set-source-type { font-weight: 600; color: var(--text); }
+.set-source-row { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; }
+.set-source-key { flex: none; min-width: 32px; color: var(--muted); }
+.set-source-url { color: var(--primary); word-break: break-all; }
+.set-source-thumbs { display: flex; flex-wrap: wrap; gap: 10px; }
+.set-source-thumb { display: flex; flex-direction: column; gap: 4px; width: 120px;
+  color: var(--muted); font-size: 12px; text-decoration: none; }
+.set-source-thumb img { width: 120px; height: 90px; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--border); background: var(--bg); }
+.set-source-thumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.set-source-text { font-size: 13px; }
+.set-source-text summary { cursor: pointer; color: var(--text-2); }
+.set-source-text pre { margin: 8px 0 0; padding: 10px 12px; max-height: 240px; overflow: auto;
+  white-space: pre-wrap; word-break: break-word; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 8px; font-family: inherit;
+  font-size: 13px; line-height: 1.6; }
+.set-source-empty { margin: 0; font-size: 12.5px; }
+.batch-source-note { margin-top: 6px; color: var(--muted); font-size: 12.5px; word-break: break-all; }
+
 .card {
   background: var(--surface);
   border: 1px solid var(--border);
