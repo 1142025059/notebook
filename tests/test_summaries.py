@@ -171,7 +171,12 @@ class SummaryHistoryRouteTest(unittest.TestCase):
         # 显式锚点优先，且位置只存本地、不上报服务器
         self.assertIn("location.hash", page)
         self.assertNotIn("/progress", page)
-        progress_script = re.findall(r"<script>(.*?)</script>", page, re.S)[-1]
+        progress_scripts = [
+            s for s in re.findall(r"<script>(.*?)</script>", page, re.S)
+            if "nb:summary-progress:v1:" in s
+        ]
+        self.assertEqual(len(progress_scripts), 1)
+        progress_script = progress_scripts[0]
         self.assertNotIn("fetch(", progress_script)
         self.assertNotIn("sendBeacon", progress_script)
 
@@ -209,6 +214,36 @@ class SummaryHistoryRouteTest(unittest.TestCase):
         self.assertIn("还没有浏览记录", page)
         self.assertNotIn("HTTPS 笔记", page)
         self.assertEqual(self.client.get(f"/summaries/{self.first}").status_code, 200)
+
+    def test_chunks_api_returns_units_rule_and_detail_entry(self):
+        content = ("# HTTPS\n\n## 加密\n\n### 题目一\n\n正文一\n\n"
+                   "### 题目二\n\n正文二\n\n### 题目三\n\n正文三\n")
+        with db.db() as conn:
+            self.assertTrue(update_summary(
+                conn, self.first, self.category_id, "HTTPS 笔记", content))
+        res = self.client.get(f"/summaries/{self.first}/chunks")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["summary_id"], self.first)
+        self.assertEqual(data["rule"]["mode"], "heading")
+        self.assertEqual(data["rule"]["level"], 3)
+        self.assertEqual(data["total"], 3)
+        self.assertEqual([u["title"] for u in data["units"]],
+                         ["题目一", "题目二", "题目三"])
+        self.assertEqual(data["units"][0]["section"], "加密")
+        self.assertEqual(data["units"][0]["content"], "正文一")
+        self.assertEqual(data["units"][0]["chars"], 3)
+
+        page = self.client.get(f"/summaries/{self.first}").text
+        self.assertIn('id="chunks-jump"', page)
+        self.assertIn("查看分块", page)
+        self.assertIn('id="chunk-modal"', page)
+        self.assertIn(f'var CHUNKS_URL = "/summaries/{self.first}/chunks";', page)
+
+        missing = self.client.get("/summaries/999999/chunks")
+        self.assertEqual(missing.status_code, 404)
+        self.assertFalse(missing.json()["ok"])
 
     def test_deleted_summary_drops_out_of_history(self):
         self.client.get(f"/summaries/{self.first}")

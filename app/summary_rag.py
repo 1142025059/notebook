@@ -121,13 +121,8 @@ def _paragraph_units(content: str) -> list[dict]:
     return units
 
 
-def parse_units(content: str) -> list[dict]:
-    """把总结正文切成「题目」单位（标题 + 该标题下的正文 + 所属章节）。
-
-    标题层级选择：有足够多的 ### 时按 ###（面试题条目）切；否则按 ## 章节切；
-    都没有就按段落兜底。代码围栏里的 # 不当作标题。
-    """
-    lines = (content or "").splitlines()
+def _scan_headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """扫描正文标题，忽略代码围栏里的 #；返回 (行号, 级别, 标题文本)。"""
     headings: list[tuple[int, int, str]] = []
     in_fence = False
     for idx, line in enumerate(lines):
@@ -141,27 +136,54 @@ def parse_units(content: str) -> list[dict]:
             title = match.group(2).strip()
             if title:
                 headings.append((idx, len(match.group(1)), title))
-    if not headings:
-        return _paragraph_units(content)
+    return headings
 
+
+def _pick_target_level(headings: list[tuple[int, int, str]]) -> int | None:
+    """按全篇标题分布选择切分标题级别；没有可用标题（只有 h1）返回 None。"""
+    if not headings:
+        return None
     h2 = sum(1 for _, level, _ in headings if level == 2)
     h3 = sum(1 for _, level, _ in headings if level == 3)
     if h3 >= 3 and h3 >= h2:
-        target = 3
-    elif h2 >= 2:
-        target = 2
-    elif h3:
-        target = 3
-    elif h2:
-        target = 2
-    else:
-        counts: dict[int, int] = {}
-        for _, level, _ in headings:
-            counts[level] = counts.get(level, 0) + 1
-        levels = [level for level in counts if level >= 2]
-        if not levels:
-            return _paragraph_units(content)
-        target = max(levels, key=lambda level: (counts[level], -level))
+        return 3
+    if h2 >= 2:
+        return 2
+    if h3:
+        return 3
+    if h2:
+        return 2
+    counts: dict[int, int] = {}
+    for _, level, _ in headings:
+        counts[level] = counts.get(level, 0) + 1
+    levels = [level for level in counts if level >= 2]
+    if not levels:
+        return None
+    return max(levels, key=lambda level: (counts[level], -level))
+
+
+def split_rule(content: str) -> dict:
+    """说明当前正文实际使用的切分方式（供「查看分块」等预览展示）。"""
+    headings = _scan_headings((content or "").splitlines())
+    target = _pick_target_level(headings)
+    if target is None:
+        return {"mode": "paragraph", "level": 0,
+                "label": "按空行段落合并（约 700 字/块）"}
+    return {"mode": "heading", "level": target,
+            "label": f"按 {'#' * target} 标题切分"}
+
+
+def parse_units(content: str) -> list[dict]:
+    """把总结正文切成「题目」单位（标题 + 该标题下的正文 + 所属章节）。
+
+    标题层级选择：有足够多的 ### 时按 ###（面试题条目）切；否则按 ## 章节切；
+    都没有就按段落兜底。代码围栏里的 # 不当作标题。
+    """
+    lines = (content or "").splitlines()
+    headings = _scan_headings(lines)
+    target = _pick_target_level(headings)
+    if target is None:
+        return _paragraph_units(content)
 
     units: list[dict] = []
     section = ""

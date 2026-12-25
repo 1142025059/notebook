@@ -82,6 +82,13 @@ class ParseUnitsTest(unittest.TestCase):
         self.assertIn("第一段内容", units[0]["content"])
         self.assertTrue(units[0]["title"])
 
+    def test_split_rule_matches_parse_units(self):
+        self.assertEqual(rag.split_rule(SAMPLE),
+                         {"mode": "heading", "level": 3, "label": "按 ### 标题切分"})
+        h2 = "# 文章\n\n## 第一题\n\n正文一\n\n## 第二题\n\n正文二\n"
+        self.assertEqual(rag.split_rule(h2)["level"], 2)
+        self.assertEqual(rag.split_rule("第一段。\n\n第二段。")["mode"], "paragraph")
+
 
 class Bm25Test(unittest.TestCase):
     def test_bm25_ranks_matching_question_first(self):

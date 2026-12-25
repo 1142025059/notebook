@@ -31,6 +31,8 @@
     </div>
   </div>
   <div class="head-actions">
+    <button class="btn" type="button" id="chunks-jump"
+            title="查看这篇文章的题目切块结果">查看分块</button>
     <button class="btn ai" type="button" id="qa-jump"
             title="打开「AI 问答」弹窗，就这篇内容提问">问 AI</button>
     <a class="btn" href="{{ back_url }}">返回</a>
@@ -81,6 +83,23 @@
 </div>
 
 {% include "_summary_qa.html" %}
+
+<div class="recall-modal" id="chunk-modal" hidden>
+  <div class="recall-modal-backdrop" data-chunk-close></div>
+  <section class="recall-modal-panel" role="dialog" aria-modal="true"
+           aria-labelledby="chunk-modal-title" tabindex="-1">
+    <header class="recall-modal-head">
+      <div class="recall-modal-heading">
+        <span class="recall-badge" id="chunk-modal-badge">切分预览</span>
+        <h3 class="recall-modal-title" id="chunk-modal-title">题目分块</h3>
+      </div>
+      <button class="recall-modal-close" type="button" id="chunk-modal-close"
+              aria-label="关闭分块预览" title="关闭（Esc）">×</button>
+    </header>
+    <div class="recall-modal-meta muted" id="chunk-modal-meta"></div>
+    <div class="recall-modal-body" id="chunk-modal-body"></div>
+  </section>
+</div>
 
 <script>
 // 知识总结目录：滚动时高亮当前章节；窄屏折叠成正文上方的「目录」面板
@@ -299,6 +318,123 @@
   document.addEventListener('visibilitychange', function () {
     if (document.visibilityState === 'hidden') saveNow();
   });
+})();
+</script>
+
+<script>
+// 查看分块：调用只读接口展示当前文章按 parse_units 切出的题目块（与召回共用同一套结果）
+(function () {
+  var btn = document.getElementById('chunks-jump');
+  var modal = document.getElementById('chunk-modal');
+  if (!btn || !modal) return;
+  var closeBtn = document.getElementById('chunk-modal-close');
+  var panel = modal.querySelector('.recall-modal-panel');
+  var body = document.getElementById('chunk-modal-body');
+  var meta = document.getElementById('chunk-modal-meta');
+  var titleEl = document.getElementById('chunk-modal-title');
+  var CHUNKS_URL = "/summaries/{{ summary.id }}/chunks";
+  var loaded = null;
+  var lastFocus = null;
+
+  function close() {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  function render(data) {
+    titleEl.textContent = '题目分块 · ' + (data.summary_title || '');
+    var rule = (data.rule && data.rule.label) || '';
+    meta.textContent = '共 ' + (data.total || 0) + ' 块' + (rule ? ' · ' + rule : '');
+    body.innerHTML = '';
+    var units = data.units || [];
+    if (!units.length) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = '这篇文章没有可切分的正文内容。';
+      body.appendChild(empty);
+      return;
+    }
+    units.forEach(function (unit, idx) {
+      var details = document.createElement('details');
+      details.className = 'chunk-item';
+      if (idx === 0) details.open = true;
+      var summary = document.createElement('summary');
+      summary.className = 'chunk-summary';
+      var num = document.createElement('span');
+      num.className = 'chunk-index';
+      num.textContent = '#' + (idx + 1);
+      var title = document.createElement('span');
+      title.className = 'chunk-title';
+      title.textContent = unit.title || '(无标题)';
+      var info = document.createElement('span');
+      info.className = 'chunk-meta muted';
+      info.textContent = (unit.section ? unit.section + ' · ' : '') + (unit.chars || 0) + ' 字';
+      summary.appendChild(num);
+      summary.appendChild(title);
+      summary.appendChild(info);
+      var content = document.createElement('div');
+      content.className = 'chunk-content';
+      content.textContent = unit.content || '';
+      details.appendChild(summary);
+      details.appendChild(content);
+      body.appendChild(details);
+    });
+  }
+
+  function load() {
+    if (loaded) {
+      render(loaded);
+      return;
+    }
+    meta.textContent = '正在读取切块结果…';
+    body.innerHTML = '<p class="muted">正在加载…</p>';
+    fetch(CHUNKS_URL, { headers: { 'Accept': 'application/json' } })
+      .then(function (res) {
+        return res.json().catch(function () { return { ok: false }; }).then(function (data) {
+          if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || '加载失败');
+          return data;
+        });
+      })
+      .then(function (data) {
+        loaded = data;
+        render(data);
+      })
+      .catch(function (err) {
+        meta.textContent = '';
+        body.innerHTML = '';
+        var tip = document.createElement('p');
+        tip.className = 'muted';
+        tip.textContent = '读取分块失败：' + (err && err.message ? err.message : '请稍后重试');
+        body.appendChild(tip);
+      });
+  }
+
+  function open() {
+    lastFocus = document.activeElement;
+    modal.hidden = false;
+    if (panel) panel.scrollTop = 0;
+    body.scrollTop = 0;
+    load();
+    if (closeBtn) closeBtn.focus();
+  }
+
+  btn.addEventListener('click', open);
+  if (closeBtn) closeBtn.addEventListener('click', close);
+  modal.addEventListener('click', function (e) {
+    if (e.target === modal ||
+        (e.target.classList && e.target.classList.contains('recall-modal-backdrop'))) {
+      close();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      close();
+    }
+  }, true);
 })();
 </script>
 {% endblock %}

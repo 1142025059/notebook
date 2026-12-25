@@ -2139,6 +2139,33 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 **qa_state)
 
 
+@app.get("/summaries/{summary_id}/chunks")
+def summary_chunks(summary_id: int):
+    """查看这篇文章当前的题目切块结果（与召回共用 parse_units，只读）。"""
+    with db() as conn:
+        summary = get_summary(conn, summary_id)
+    if summary is None:
+        return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+    units = summary_rag.parse_units(summary["content"])
+    return {
+        "ok": True,
+        "summary_id": summary_id,
+        "summary_title": summary["title"],
+        "rule": summary_rag.split_rule(summary["content"]),
+        "total": len(units),
+        "units": [
+            {
+                "index": unit["index"],
+                "title": unit["title"],
+                "section": unit["section"],
+                "chars": len(unit["content"]),
+                "content": unit["content"],
+            }
+            for unit in units
+        ],
+    }
+
+
 @app.get("/summaries/{summary_id}/edit")
 def summary_edit_page(request: Request, summary_id: int):
     with db() as conn:
