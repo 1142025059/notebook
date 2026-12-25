@@ -109,7 +109,14 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn('id="qa-jump"', page)
         self.assertIn("AI 问答", page)
         self.assertIn(f'sendUrl: "/summaries/categories/{self.net_id}/ask/send"', page)
-        self.assertIn(f'fetch("/summaries/categories/{self.net_id}/ask/clear"', page)
+        self.assertIn(f'var SESSIONS_URL = "/summaries/categories/{self.net_id}/ask/sessions"', page)
+        self.assertIn(
+            f'var DELETE_URL = "/summaries/categories/{self.net_id}/ask/sessions/current/delete"',
+            page)
+        self.assertIn("新建会话", page)
+        self.assertIn("历史会话", page)
+        self.assertIn("删除会话", page)
+        self.assertNotIn("清空记录", page)
         self.assertIn("这个分类下有哪些高频考点？", page)
         # 弹窗里不再放大段说明文字
         self.assertNotIn("分类下的全部 2 篇总结为上下文", page)
@@ -121,7 +128,12 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn('id="qa-jump"', page)
         self.assertIn("AI 问答", page)
         self.assertIn('sendUrl: "/summaries/ask/send"', page)
-        self.assertIn('fetch("/summaries/ask/clear"', page)
+        self.assertIn('var SESSIONS_URL = "/summaries/ask/sessions"', page)
+        self.assertIn('var DELETE_URL = "/summaries/ask/sessions/current/delete"', page)
+        self.assertIn("新建会话", page)
+        self.assertIn("历史会话", page)
+        self.assertIn("删除会话", page)
+        self.assertNotIn("清空记录", page)
         self.assertIn("全部知识总结提问", page)
         self.assertNotIn("全部 3 篇知识总结为上下文", page)
 
@@ -293,7 +305,7 @@ class SummaryScopeAskTest(unittest.TestCase):
                 ).fetchone()["c"]
                 self.assertEqual(count, 2)
 
-    def test_category_clear_resets_only_category_session(self):
+    def test_category_clear_deletes_only_category_current_session(self):
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
             self.post(f"/summaries/categories/{self.net_id}/ask/send",
                       {"content": "TCP", "turn_id": "t-c", "mode": "keyword",
@@ -301,19 +313,22 @@ class SummaryScopeAskTest(unittest.TestCase):
             self.post("/summaries/ask/send",
                       {"content": "Redis", "turn_id": "t-g", "mode": "keyword",
                        "answer": False})
+        cat = self.session("category", self.net_id)
+        cat_id = cat["id"]
         res = self.client.post(
             f"/summaries/categories/{self.net_id}/ask/clear",
             headers={"Accept": "application/json"}, follow_redirects=False)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"ok": True})
-        cat = self.session("category", self.net_id)
-        self.assertEqual(cat["retrieval_mode"], "")
-        self.assertEqual(cat["answer_enabled"], 1)
-        self.assertEqual(cat["top_k"], 1)
+        # 当前会话整行物理删除，消息级联删除
+        self.assertIsNone(self.session("category", self.net_id))
         with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (cat_id,)
+            ).fetchone())
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-                (cat["id"],),
+                (cat_id,),
             ).fetchone()["c"], 0)
         # 全局会话不受影响
         g = self.session("global")
@@ -346,6 +361,223 @@ class SummaryScopeAskTest(unittest.TestCase):
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id NOT IN "
                 "(SELECT id FROM qa_sessions)"
             ).fetchone()["c"], 0)
+
+    # ---------- 多会话：删除当前会话 / 新建会话 / 历史会话 ----------
+
+    def _send_retrieval(self, url, question, turn_id):
+        with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
+            res = self.post(url, {"content": question, "turn_id": turn_id,
+                                  "chat_mode": "retrieval", "mode": "keyword", "top_k": 1})
+        self.assertEqual([k for k, _ in parse_sse(res.text)], ["status", "recall", "done"])
+
+    def test_new_session_keeps_old_session_and_creates_blank_view(self):
+        self._send_retrieval("/summaries/ask/send", "Redis 缓存穿透", "t-new-1")
+        with db.db() as conn:
+            old = conn.execute(
+                "SELECT * FROM qa_sessions WHERE scope_type = 'global'"
+            ).fetchone()
+        res = self.client.post(
+            "/summaries/ask/sessions/new",
+            headers={"Accept": "application/json"}, follow_redirects=False)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json(), {"ok": True})
+        # 新建不删除旧会话与旧消息，当前指针置空
+        with db.db() as conn:
+            still = conn.execute(
+                "SELECT * FROM qa_sessions WHERE id = ?", (old["id"],)
+            ).fetchone()
+            self.assertIsNotNone(still)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (old["id"],),
+            ).fetchone()["c"], 2)
+            state = conn.execute(
+                "SELECT * FROM qa_summary_ask_state WHERE scope_type = 'global' AND scope_id = 0"
+            ).fetchone()
+            self.assertIsNone(state["current_session_id"])
+        # 用户看到的是全新空白会话
+        page = self.client.get("/summaries").text
+        self.assertNotIn('class="chat-recall-box"', page)
+        self.assertEqual(page.count('id="qa-empty"'), 1)
+        # 首次提问才落一条新会话，旧会话仍然保留
+        self._send_retrieval("/summaries/ask/send", "MySQL 索引下推", "t-new-2")
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT id FROM qa_sessions WHERE scope_type = 'global' ORDER BY id"
+            ).fetchall()
+            ids = [r["id"] for r in rows]
+            self.assertEqual(len(ids), 2)
+            self.assertEqual(ids[0], old["id"])
+            state = conn.execute(
+                "SELECT * FROM qa_summary_ask_state WHERE scope_type = 'global' AND scope_id = 0"
+            ).fetchone()
+            self.assertEqual(state["current_session_id"], ids[1])
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (old["id"],),
+            ).fetchone()["c"], 2)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (ids[1],),
+            ).fetchone()["c"], 2)
+
+    def test_history_list_order_select_and_delete(self):
+        cat_url = f"/summaries/categories/{self.net_id}/ask/send"
+        self._send_retrieval(cat_url, "TCP 三次握手", "t-hist-1")
+        self.client.post(
+            f"/summaries/categories/{self.net_id}/ask/sessions/new",
+            headers={"Accept": "application/json"})
+        self._send_retrieval(cat_url, "HTTP 和 HTTPS", "t-hist-2")
+        with db.db() as conn:
+            rows = conn.execute(
+                "SELECT id FROM qa_sessions WHERE scope_type = 'category' "
+                "AND scope_category_id = ? ORDER BY id", (self.net_id,)
+            ).fetchall()
+            first_id, second_id = rows[0]["id"], rows[1]["id"]
+        data = self.client.get(f"/summaries/categories/{self.net_id}/ask/sessions").json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["page_size"], 10)
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([s["id"] for s in data["sessions"]], [first_id, second_id])
+        self.assertEqual([s["title"] for s in data["sessions"]],
+                         ["TCP 三次握手", "HTTP 和 HTTPS"])
+        self.assertEqual([s["is_current"] for s in data["sessions"]], [False, True])
+        self.assertTrue(all(s["message_count"] == 2 for s in data["sessions"]))
+        # 查看历史会话：切换当前会话到第一场，页面渲染第一场的记录
+        res = self.client.post(
+            f"/summaries/categories/{self.net_id}/ask/sessions/{first_id}/select",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True})
+        page = self.client.get(f"/summaries/categories/{self.net_id}").text
+        self.assertIn("TCP 三次握手是什么？", page)
+        self.assertNotIn("HTTP 和 HTTPS 的区别？", page)
+        data = self.client.get(
+            f"/summaries/categories/{self.net_id}/ask/sessions").json()
+        self.assertEqual([s["is_current"] for s in data["sessions"]], [True, False])
+        # 删除非当前的历史会话：只删第二场，不影响当前会话
+        res = self.client.post(
+            f"/summaries/categories/{self.net_id}/ask/sessions/{second_id}/delete",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True, "deleted_current": False})
+        with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (second_id,)
+            ).fetchone())
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (second_id,),
+            ).fetchone()["c"], 0)
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (first_id,)
+            ).fetchone())
+        # 删除当前会话：物理删除并回到空白会话
+        res = self.client.post(
+            f"/summaries/categories/{self.net_id}/ask/sessions/current/delete",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True})
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_sessions WHERE scope_type = 'category' "
+                "AND scope_category_id = ?", (self.net_id,)
+            ).fetchone()["c"], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (first_id,),
+            ).fetchone()["c"], 0)
+        self.assertEqual(
+            self.client.get(f"/summaries/categories/{self.net_id}/ask/sessions").json()["total"], 0)
+
+
+    def test_history_pagination_ten_and_ascending_sort(self):
+        with db.db() as conn:
+            ts = db.now()
+            ids = []
+            for i in range(1, 13):
+                sid = conn.execute(
+                    "INSERT INTO qa_sessions (scope_type, name, created_at, updated_at) "
+                    "VALUES ('global', ?, ?, ?)",
+                    ("全部知识总结 · AI 问答", "2026-12-01 10:00:00",
+                     f"2026-12-01 10:00:{i:02d}"),
+                ).lastrowid
+                conn.execute(
+                    "INSERT INTO qa_chat_messages (session_id, role, content, created_at) "
+                    "VALUES (?, 'user', ?, ?)",
+                    (sid, f"第 {i} 个问题", ts),
+                )
+                ids.append(sid)
+            conn.execute(
+                "INSERT INTO qa_summary_ask_state "
+                "(scope_type, scope_id, current_session_id, updated_at) "
+                "VALUES ('global', 0, ?, ?)", (ids[-1], ts))
+        data = self.client.get("/summaries/ask/sessions?page=1").json()
+        self.assertEqual(data["total"], 12)
+        self.assertEqual(data["pages"], 2)
+        self.assertEqual(data["page"], 1)
+        self.assertEqual(len(data["sessions"]), 10)
+        self.assertEqual([s["title"] for s in data["sessions"]],
+                         [f"第 {i} 个问题" for i in range(1, 11)])
+        self.assertFalse(any(s["is_current"] for s in data["sessions"]))
+        data2 = self.client.get("/summaries/ask/sessions?page=2").json()
+        self.assertEqual(data2["page"], 2)
+        self.assertEqual([s["title"] for s in data2["sessions"]],
+                         ["第 11 个问题", "第 12 个问题"])
+        self.assertEqual([s["is_current"] for s in data2["sessions"]], [False, True])
+        # 越界页码夹到有效范围
+        self.assertEqual(self.client.get("/summaries/ask/sessions?page=99").json()["page"], 2)
+        self.assertEqual(self.client.get("/summaries/ask/sessions?page=0").json()["page"], 1)
+
+    def test_history_session_ops_reject_other_scopes(self):
+        self._send_retrieval(
+            f"/summaries/categories/{self.net_id}/ask/send", "TCP 三次握手", "t-scope-1")
+        with db.db() as conn:
+            sid = conn.execute(
+                "SELECT id FROM qa_sessions WHERE scope_type = 'category' "
+                "AND scope_category_id = ?", (self.net_id,)
+            ).fetchone()["id"]
+        # 另一个分类 / 全局范围不能选中或删除它
+        for base in (f"/summaries/categories/{self.db_id}/ask/sessions",
+                     "/summaries/ask/sessions"):
+            res = self.client.post(
+                f"{base}/{sid}/select", headers={"Accept": "application/json"})
+            self.assertEqual(res.status_code, 404)
+            res = self.client.post(
+                f"{base}/{sid}/delete", headers={"Accept": "application/json"})
+            self.assertEqual(res.status_code, 404)
+        with db.db() as conn:
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (sid,)
+            ).fetchone())
+
+    def test_delete_confirmations_and_new_session_has_no_confirm(self):
+        page = self.client.get("/summaries").text
+        self.assertIn("window.confirm(DELETE_CONFIRM)", page)
+        self.assertIn("window.confirm(HISTORY_DELETE_CONFIRM)", page)
+        # Jinja tojson 会把中文转成 \uXXXX，按同样的 JSON 转义比对确认文案
+        self.assertIn(json.dumps("删除当前会话？该会话的全部聊天记录将永久删除，不可恢复。")[1:-1], page)
+        self.assertIn(json.dumps("删除这条历史会话？该会话的全部聊天记录将永久删除，不可恢复。")[1:-1], page)
+        new_part = page.split("newSessionBtn.addEventListener", 1)[1].split("});", 1)[0]
+        self.assertNotIn("window.confirm", new_part)
+        self.assertIn("SESSIONS_URL + '/new'", new_part)
+
+    def test_migration_drops_unique_scope_indexes(self):
+        with db.db() as conn:
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_sessions_scope_global "
+                "ON qa_sessions(scope_type) WHERE scope_type = 'global'"
+            )
+        # 再跑一次初始化迁移：旧唯一索引必须被移除，允许同范围多场会话
+        db.init_db()
+        with db.db() as conn:
+            ts = db.now()
+            conn.execute(
+                "INSERT INTO qa_sessions (scope_type, name, created_at, updated_at) "
+                "VALUES ('global', 'g1', ?, ?)", (ts, ts))
+            conn.execute(
+                "INSERT INTO qa_sessions (scope_type, name, created_at, updated_at) "
+                "VALUES ('global', 'g2', ?, ?)", (ts, ts))
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_sessions WHERE scope_type = 'global'"
+            ).fetchone()["c"], 2)
 
 
 class SummaryScopeRagTest(unittest.TestCase):

@@ -1889,10 +1889,12 @@ def summary_home(request: Request):
                 qa_scope="global",
                 qa_send_url="/summaries/ask/send",
                 qa_stop_url="/summaries/ask/stop",
-                qa_clear_url="/summaries/ask/clear",
+                qa_sessions_url="/summaries/ask/sessions",
+                qa_delete_url="/summaries/ask/sessions/current/delete",
                 qa_scope_name="全部知识总结",
-                qa_clear_title="清空全部知识总结下的问答记录",
-                qa_clear_confirm=("清空全局问答记录？此操作不可恢复。"),
+                qa_delete_title="删除当前会话（全部知识总结范围，同时删除该会话的全部聊天记录）",
+                qa_delete_confirm="删除当前会话？该会话的全部聊天记录将永久删除，不可恢复。",
+                qa_history_delete_confirm="删除这条历史会话？该会话的全部聊天记录将永久删除，不可恢复。",
                 qa_input_placeholder="就全部知识总结提问，如「哪些主题最近更新了？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括全部知识总结覆盖了哪些主题",
@@ -1922,10 +1924,12 @@ def summary_category_page(request: Request, category_id: int, q: str = ""):
                 qa_scope="category",
                 qa_send_url=f"/summaries/categories/{category_id}/ask/send",
                 qa_stop_url=f"/summaries/categories/{category_id}/ask/stop",
-                qa_clear_url=f"/summaries/categories/{category_id}/ask/clear",
+                qa_sessions_url=f"/summaries/categories/{category_id}/ask/sessions",
+                qa_delete_url=f"/summaries/categories/{category_id}/ask/sessions/current/delete",
                 qa_scope_name=current["name"],
-                qa_clear_title="清空这个分类下的全部问答记录",
-                qa_clear_confirm=("清空这个分类下的全部问答记录？此操作不可恢复。"),
+                qa_delete_title="删除当前会话（这个分类范围，同时删除该会话的全部聊天记录）",
+                qa_delete_confirm="删除当前会话？该会话的全部聊天记录将永久删除，不可恢复。",
+                qa_history_delete_confirm="删除这条历史会话？该会话的全部聊天记录将永久删除，不可恢复。",
                 qa_input_placeholder="就这个分类下的总结提问，如「这个分类有哪些高频考点？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括这个分类的核心内容",
@@ -2120,10 +2124,12 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                 qa_scope="summary",
                 qa_send_url=f"/summaries/{summary_id}/ask/send",
                 qa_stop_url=f"/summaries/{summary_id}/ask/stop",
-                qa_clear_url=f"/summaries/{summary_id}/ask/clear",
+                qa_sessions_url=f"/summaries/{summary_id}/ask/sessions",
+                qa_delete_url=f"/summaries/{summary_id}/ask/sessions/current/delete",
                 qa_scope_name=summary["title"],
-                qa_clear_title="清空这篇总结下的全部问答记录",
-                qa_clear_confirm=("清空这篇总结下的全部问答记录？此操作不可恢复。"),
+                qa_delete_title="删除当前会话（这篇总结范围，同时删除该会话的全部聊天记录）",
+                qa_delete_confirm="删除当前会话？该会话的全部聊天记录将永久删除，不可恢复。",
+                qa_history_delete_confirm="删除这条历史会话？该会话的全部聊天记录将永久删除，不可恢复。",
                 qa_input_placeholder="就这篇内容提问，如「为什么这里要做存算分离？」",
                 qa_empty_text="还没有对话。可以直接提问，也可以从这些开始：",
                 qa_empty_chips=["用三句话概括这篇的核心结论",
@@ -4789,27 +4795,88 @@ def qa_reset(session_id: int):
 SCOPE_SUMMARY = "summary"
 SCOPE_CATEGORY = "category"
 SCOPE_GLOBAL = "global"
+SUMMARY_ASK_HISTORY_PAGE_SIZE = 10
 
 
-def get_summary_ask_session(conn, summary_id: int):
-    """这篇总结的「AI 问答」会话；还没问过返回 None（首次提问时才创建）。"""
+def _summary_ask_scope_where(scope_type: str, scope_id: int, alias: str = ""):
+    """某个知识总结问答范围的会话过滤条件（返回 SQL 片段与参数）。"""
+    p = f"{alias}." if alias else ""
+    if scope_type == SCOPE_SUMMARY:
+        return (f"{p}summary_id = ? AND COALESCE({p}scope_type, '') = ''",
+                (scope_id,))
+    if scope_type == SCOPE_CATEGORY:
+        return (f"{p}scope_type = 'category' AND {p}scope_category_id = ?",
+                (scope_id,))
+    return f"{p}scope_type = 'global'", ()
+
+
+def _ask_session_matches_scope(row, scope_type: str, scope_id: int) -> bool:
+    if row is None:
+        return False
+    if scope_type == SCOPE_SUMMARY:
+        return (row["summary_id"] == scope_id
+                and (row["scope_type"] or "") == "")
+    if scope_type == SCOPE_CATEGORY:
+        return (row["scope_type"] == "category"
+                and row["scope_category_id"] == scope_id)
+    return row["scope_type"] == "global"
+
+
+def _get_ask_scope_state(conn, scope_type: str, scope_id: int):
     return conn.execute(
-        "SELECT * FROM qa_sessions WHERE summary_id = ?", (summary_id,)
+        "SELECT * FROM qa_summary_ask_state WHERE scope_type = ? AND scope_id = ?",
+        (scope_type, scope_id),
     ).fetchone()
 
 
+def _set_ask_scope_current(conn, scope_type: str, scope_id: int,
+                           session_id: int | None) -> None:
+    """记录某个知识总结问答范围当前选中的会话；None 表示刚新建的空白会话。"""
+    ts = now()
+    state = _get_ask_scope_state(conn, scope_type, scope_id)
+    if state is None:
+        conn.execute(
+            "INSERT INTO qa_summary_ask_state "
+            "(scope_type, scope_id, current_session_id, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (scope_type, scope_id, session_id, ts),
+        )
+    else:
+        conn.execute(
+            "UPDATE qa_summary_ask_state SET current_session_id = ?, updated_at = ? "
+            "WHERE scope_type = ? AND scope_id = ?",
+            (session_id, ts, scope_type, scope_id),
+        )
+
+
+def _get_current_ask_session(conn, scope_type: str, scope_id: int):
+    state = _get_ask_scope_state(conn, scope_type, scope_id)
+    if state is not None:
+        sid = state["current_session_id"]
+        if not sid:
+            return None
+        row = conn.execute("SELECT * FROM qa_sessions WHERE id = ?", (sid,)).fetchone()
+        return row if _ask_session_matches_scope(row, scope_type, scope_id) else None
+    # 兼容尚未写入当前会话指针的旧数据 / 测试直接插入的会话：取该范围最后活跃的一场。
+    where, params = _summary_ask_scope_where(scope_type, scope_id)
+    return conn.execute(
+        f"SELECT * FROM qa_sessions WHERE {where} "
+        "ORDER BY updated_at DESC, id DESC LIMIT 1",
+        params,
+    ).fetchone()
+
+
+def get_summary_ask_session(conn, summary_id: int):
+    """这篇总结当前选中的「AI 问答」会话；还没问过或刚新建空白会话返回 None。"""
+    return _get_current_ask_session(conn, SCOPE_SUMMARY, summary_id)
+
+
 def get_scope_ask_session(conn, scope_type: str, category_id: int = 0):
-    """分类 / 全局范围的「AI 问答」会话；还没问过返回 None。"""
+    """分类 / 全局范围当前选中的「AI 问答」会话；没有返回 None。"""
     if scope_type == SCOPE_CATEGORY:
-        return conn.execute(
-            "SELECT * FROM qa_sessions "
-            "WHERE scope_type = 'category' AND scope_category_id = ?",
-            (category_id,),
-        ).fetchone()
+        return _get_current_ask_session(conn, SCOPE_CATEGORY, category_id)
     if scope_type == SCOPE_GLOBAL:
-        return conn.execute(
-            "SELECT * FROM qa_sessions WHERE scope_type = 'global' LIMIT 1"
-        ).fetchone()
+        return _get_current_ask_session(conn, SCOPE_GLOBAL, 0)
     return None
 
 
@@ -5029,6 +5096,9 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
                 conn, scope_type, scope_id, scope["scope_name"])
         else:
             session_id = session_row["id"]
+        # 把当前范围指向这条会话：刚新建的空白会话在首次发送时落成实体会话，
+        # 旧会话继续留在 qa_sessions 里供「历史会话」查看。
+        _set_ask_scope_current(conn, scope_type, scope_id, session_id)
         session_row = conn.execute(
             "SELECT retrieval_mode, answer_enabled, top_k FROM qa_sessions WHERE id = ?",
             (session_id,),
@@ -5090,6 +5160,10 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
             (session_id, content, now()),
         )
         user_msg_id = cur.lastrowid
+        conn.execute(
+            "UPDATE qa_sessions SET updated_at = ? WHERE id = ?",
+            (now(), session_id),
+        )
 
     def reset_mode_if_empty(conn):
         """首轮失败回滚后消息为空：把刚选定的模式 / 策略 / 数量也复位，允许重新选择。"""
@@ -5250,62 +5324,275 @@ def summary_global_ask_send(body: QuizSendIn):
     return _summary_ask_scope_send(SCOPE_GLOBAL, 0, body)
 
 
-def _summary_ask_clear_impl(scope_type: str, scope_id: int, request: Request):
-    """清空指定范围的问答记录并复位模式 / 召回策略 / 数量。"""
-    wants_json = "application/json" in (request.headers.get("accept") or "")
+def _wants_json(request: Request) -> bool:
+    return "application/json" in (request.headers.get("accept") or "")
+
+
+def _summary_ask_scope_exists(conn, scope_type: str, scope_id: int) -> bool:
+    if scope_type == SCOPE_SUMMARY:
+        return get_summary(conn, scope_id) is not None
+    if scope_type == SCOPE_CATEGORY:
+        return get_category(conn, scope_id) is not None
+    return True
+
+
+def _summary_ask_scope_not_found(scope_type: str) -> str:
+    if scope_type == SCOPE_SUMMARY:
+        return "这篇知识总结不存在"
+    if scope_type == SCOPE_CATEGORY:
+        return "这个分类不存在"
+    return ""
+
+
+def _summary_ask_scope_page_url(scope_type: str, scope_id: int) -> str:
+    if scope_type == SCOPE_SUMMARY:
+        return f"/summaries/{scope_id}#summary-qa"
+    if scope_type == SCOPE_CATEGORY:
+        return f"/summaries/categories/{scope_id}#summary-qa"
+    return "/summaries#summary-qa"
+
+
+def _history_session_title(first_content, fallback_name) -> str:
+    """历史会话列表标题：优先第一条用户提问，去掉引用块前缀，过长截断。"""
+    text = first_content or ""
+    if "【问题】" in text:
+        text = text.split("【问题】", 1)[1]
+    text = " ".join(text.split()).strip()
+    if not text:
+        text = (fallback_name or "未命名会话").strip()
+    return text if len(text) <= 40 else text[:40] + "…"
+
+
+def _summary_ask_sessions_page(conn, scope_type: str, scope_id: int,
+                               current_id, page: int = 1) -> dict:
+    """某个问答范围的历史会话分页（每页 10 条，按最后会话时间从早到晚）。"""
+    page_size = SUMMARY_ASK_HISTORY_PAGE_SIZE
+    where, params = _summary_ask_scope_where(scope_type, scope_id, "s")
+    base = (
+        f"FROM qa_sessions s WHERE {where} "
+        "AND EXISTS (SELECT 1 FROM qa_chat_messages m WHERE m.session_id = s.id)"
+    )
+    total = conn.execute(f"SELECT COUNT(*) AS c {base}", params).fetchone()["c"]
+    pages = max(1, (total + page_size - 1) // page_size)
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, min(page, pages))
+    rows = conn.execute(
+        "SELECT s.id, s.name, s.created_at, s.updated_at, "
+        "(SELECT COUNT(*) FROM qa_chat_messages m WHERE m.session_id = s.id) "
+        "AS message_count, "
+        "(SELECT m.content FROM qa_chat_messages m WHERE m.session_id = s.id "
+        "AND m.role = 'user' ORDER BY m.id LIMIT 1) AS first_user_content "
+        f"{base} ORDER BY s.updated_at ASC, s.id ASC LIMIT ? OFFSET ?",
+        (*params, page_size, (page - 1) * page_size),
+    ).fetchall()
+    sessions = [{
+        "id": row["id"],
+        "title": _history_session_title(row["first_user_content"], row["name"]),
+        "name": row["name"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "message_count": row["message_count"],
+        "is_current": bool(current_id is not None and row["id"] == current_id),
+    } for row in rows]
+    return {
+        "ok": True,
+        "page": page,
+        "page_size": page_size,
+        "pages": pages,
+        "total": total,
+        "sessions": sessions,
+    }
+
+
+def _summary_ask_sessions_list_impl(scope_type: str, scope_id: int, page: int = 1):
     with db() as conn:
-        if scope_type == SCOPE_SUMMARY:
-            not_found = "这篇知识总结不存在"
-            exists = get_summary(conn, scope_id) is not None
-            session = get_summary_ask_session(conn, scope_id) if exists else None
-            fallback = "/summaries"
-            back = f"/summaries/{scope_id}#summary-qa"
-        elif scope_type == SCOPE_CATEGORY:
-            not_found = "这个分类不存在"
-            exists = get_category(conn, scope_id) is not None
-            session = get_scope_ask_session(conn, SCOPE_CATEGORY, scope_id) if exists else None
-            fallback = "/summaries"
-            back = f"/summaries/categories/{scope_id}#summary-qa"
-        else:
-            not_found = ""
-            exists = True
-            session = get_scope_ask_session(conn, SCOPE_GLOBAL)
-            fallback = "/summaries"
-            back = "/summaries#summary-qa"
-        if not exists:
+        if not _summary_ask_scope_exists(conn, scope_type, scope_id):
+            return JSONResponse(
+                {"ok": False, "error": _summary_ask_scope_not_found(scope_type)},
+                status_code=404,
+            )
+        current = _get_current_ask_session(conn, scope_type, scope_id)
+        current_id = current["id"] if current else None
+        return _summary_ask_sessions_page(conn, scope_type, scope_id, current_id, page)
+
+
+def _summary_ask_new_session_impl(scope_type: str, scope_id: int, request: Request):
+    """新建会话：不删除任何旧会话，只把当前指针置空（界面显示空白会话）。"""
+    wants_json = _wants_json(request)
+    with db() as conn:
+        if not _summary_ask_scope_exists(conn, scope_type, scope_id):
             if wants_json:
-                return JSONResponse({"ok": False, "error": not_found}, status_code=404)
-            return redirect(fallback)
-        if session:
-            conn.execute(
-                "DELETE FROM qa_chat_messages WHERE session_id = ?", (session["id"],)
-            )
-            conn.execute(
-                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1, top_k = 1 "
-                "WHERE id = ?",
-                (session["id"],),
-            )
+                return JSONResponse(
+                    {"ok": False, "error": _summary_ask_scope_not_found(scope_type)},
+                    status_code=404,
+                )
+            return redirect("/summaries")
+        _set_ask_scope_current(conn, scope_type, scope_id, None)
     if wants_json:
         return {"ok": True}
-    return redirect(back)
+    return redirect(_summary_ask_scope_page_url(scope_type, scope_id))
 
 
+def _summary_ask_select_session_impl(scope_type: str, scope_id: int,
+                                     session_id: int, request: Request):
+    """切换到某条历史会话作为当前会话（不改动它的最后会话时间）。"""
+    wants_json = _wants_json(request)
+    with db() as conn:
+        if not _summary_ask_scope_exists(conn, scope_type, scope_id):
+            if wants_json:
+                return JSONResponse(
+                    {"ok": False, "error": _summary_ask_scope_not_found(scope_type)},
+                    status_code=404,
+                )
+            return redirect("/summaries")
+        row = conn.execute(
+            "SELECT * FROM qa_sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        if not _ask_session_matches_scope(row, scope_type, scope_id):
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "会话不存在"}, status_code=404)
+            return redirect(_summary_ask_scope_page_url(scope_type, scope_id))
+        _set_ask_scope_current(conn, scope_type, scope_id, session_id)
+    if wants_json:
+        return {"ok": True}
+    return redirect(_summary_ask_scope_page_url(scope_type, scope_id))
+
+
+def _summary_ask_delete_session_impl(scope_type: str, scope_id: int,
+                                     request: Request, session_id: int | None = None):
+    """物理删除会话（含全部消息）。
+
+    session_id 为 None 删除当前会话；否则删除指定的历史会话。删除当前会话后
+    当前范围回到空白会话，其他历史会话不受影响。
+    """
+    wants_json = _wants_json(request)
+    with db() as conn:
+        if not _summary_ask_scope_exists(conn, scope_type, scope_id):
+            if wants_json:
+                return JSONResponse(
+                    {"ok": False, "error": _summary_ask_scope_not_found(scope_type)},
+                    status_code=404,
+                )
+            return redirect("/summaries")
+        current = _get_current_ask_session(conn, scope_type, scope_id)
+        if session_id is None:
+            target = current
+            deleted_current = True
+        else:
+            target = conn.execute(
+                "SELECT * FROM qa_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if not _ask_session_matches_scope(target, scope_type, scope_id):
+                if wants_json:
+                    return JSONResponse({"ok": False, "error": "会话不存在"}, status_code=404)
+                return redirect(_summary_ask_scope_page_url(scope_type, scope_id))
+            deleted_current = bool(current is not None and current["id"] == target["id"])
+        if target is not None:
+            conn.execute("DELETE FROM qa_sessions WHERE id = ?", (target["id"],))
+            if deleted_current:
+                _set_ask_scope_current(conn, scope_type, scope_id, None)
+    if wants_json:
+        payload = {"ok": True}
+        if session_id is not None:
+            payload["deleted_current"] = deleted_current
+        return payload
+    return redirect(_summary_ask_scope_page_url(scope_type, scope_id))
+
+
+# ---------- 知识总结问答：会话管理接口（单篇 / 分类 / 全局） ----------
+
+@app.get("/summaries/{summary_id}/ask/sessions")
+def summary_ask_sessions(summary_id: int, page: int = 1):
+    return _summary_ask_sessions_list_impl(SCOPE_SUMMARY, summary_id, page)
+
+
+@app.get("/summaries/categories/{category_id}/ask/sessions")
+def summary_category_ask_sessions(category_id: int, page: int = 1):
+    return _summary_ask_sessions_list_impl(SCOPE_CATEGORY, category_id, page)
+
+
+@app.get("/summaries/ask/sessions")
+def summary_global_ask_sessions(page: int = 1):
+    return _summary_ask_sessions_list_impl(SCOPE_GLOBAL, 0, page)
+
+
+@app.post("/summaries/{summary_id}/ask/sessions/new")
+def summary_ask_new_session(summary_id: int, request: Request):
+    return _summary_ask_new_session_impl(SCOPE_SUMMARY, summary_id, request)
+
+
+@app.post("/summaries/categories/{category_id}/ask/sessions/new")
+def summary_category_ask_new_session(category_id: int, request: Request):
+    return _summary_ask_new_session_impl(SCOPE_CATEGORY, category_id, request)
+
+
+@app.post("/summaries/ask/sessions/new")
+def summary_global_ask_new_session(request: Request):
+    return _summary_ask_new_session_impl(SCOPE_GLOBAL, 0, request)
+
+
+@app.post("/summaries/{summary_id}/ask/sessions/current/delete")
+def summary_ask_delete_current_session(summary_id: int, request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_SUMMARY, summary_id, request)
+
+
+@app.post("/summaries/categories/{category_id}/ask/sessions/current/delete")
+def summary_category_ask_delete_current_session(category_id: int, request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_CATEGORY, category_id, request)
+
+
+@app.post("/summaries/ask/sessions/current/delete")
+def summary_global_ask_delete_current_session(request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_GLOBAL, 0, request)
+
+
+@app.post("/summaries/{summary_id}/ask/sessions/{session_id}/select")
+def summary_ask_select_session(summary_id: int, session_id: int, request: Request):
+    return _summary_ask_select_session_impl(SCOPE_SUMMARY, summary_id, session_id, request)
+
+
+@app.post("/summaries/categories/{category_id}/ask/sessions/{session_id}/select")
+def summary_category_ask_select_session(category_id: int, session_id: int, request: Request):
+    return _summary_ask_select_session_impl(SCOPE_CATEGORY, category_id, session_id, request)
+
+
+@app.post("/summaries/ask/sessions/{session_id}/select")
+def summary_global_ask_select_session(session_id: int, request: Request):
+    return _summary_ask_select_session_impl(SCOPE_GLOBAL, 0, session_id, request)
+
+
+@app.post("/summaries/{summary_id}/ask/sessions/{session_id}/delete")
+def summary_ask_delete_session(summary_id: int, session_id: int, request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_SUMMARY, summary_id, request, session_id)
+
+
+@app.post("/summaries/categories/{category_id}/ask/sessions/{session_id}/delete")
+def summary_category_ask_delete_session(category_id: int, session_id: int, request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_CATEGORY, category_id, request, session_id)
+
+
+@app.post("/summaries/ask/sessions/{session_id}/delete")
+def summary_global_ask_delete_session(session_id: int, request: Request):
+    return _summary_ask_delete_session_impl(SCOPE_GLOBAL, 0, request, session_id)
+
+
+# 旧入口兼容：现在等同于「删除当前会话」（物理删除会话及其消息）。
 @app.post("/summaries/{summary_id}/ask/clear")
 def summary_ask_clear(summary_id: int, request: Request):
-    """清空这篇总结的问答记录；支持 JSON 无感清空与普通表单重定向。"""
-    return _summary_ask_clear_impl(SCOPE_SUMMARY, summary_id, request)
+    return _summary_ask_delete_session_impl(SCOPE_SUMMARY, summary_id, request)
 
 
 @app.post("/summaries/categories/{category_id}/ask/clear")
 def summary_category_ask_clear(category_id: int, request: Request):
-    """清空这个分类的全部问答记录。"""
-    return _summary_ask_clear_impl(SCOPE_CATEGORY, category_id, request)
+    return _summary_ask_delete_session_impl(SCOPE_CATEGORY, category_id, request)
 
 
 @app.post("/summaries/ask/clear")
 def summary_global_ask_clear(request: Request):
-    """清空全局问答记录。"""
-    return _summary_ask_clear_impl(SCOPE_GLOBAL, 0, request)
+    return _summary_ask_delete_session_impl(SCOPE_GLOBAL, 0, request)
 
 
 def _summary_ask_stop_impl(body: QuizSendIn):

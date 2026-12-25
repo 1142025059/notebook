@@ -408,8 +408,9 @@ CREATE INDEX IF NOT EXISTS idx_resume_chat_resume ON resume_chat_messages(resume
 
 -- 知识问答会话：用户提问、AI 解答的多轮对话，一场会话一个主题，可建多场。
 -- resume_id / summary_id 为空是知识问答的独立会话；非空分别是挂在某份简历
--- 下的「询问 AI」会话、挂在某篇知识总结下的「AI 问答」会话（各自至多一场，
--- 简历 / 总结删除时级联删除）。
+-- 下的「询问 AI」会话、挂在某篇知识总结下的「AI 问答」会话（简历 / 总结
+-- 删除时级联删除；知识总结的 AI 问答支持同一范围多场会话，当前选中的那场
+-- 记在 qa_summary_ask_state.current_session_id）。
 CREATE TABLE IF NOT EXISTS qa_sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     resume_id  INTEGER REFERENCES resumes(id) ON DELETE CASCADE,
@@ -420,8 +421,9 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     scope_category_id INTEGER REFERENCES modules(id) ON DELETE CASCADE,
     name       TEXT NOT NULL,
     -- 知识总结 AI 问答：只有「检索 / 问答」模式（answer_enabled）首轮选定后整场
-    -- 会话固定，「清空记录」清空消息时一并复位；检索策略与题目数量每轮可选，
-    -- 这里记最近一次选择作为刷新后的默认值（top_k 默认 TOP1）。
+    -- 会话固定；检索策略与题目数量每轮可选，这里记最近一次选择作为刷新后的
+    -- 默认值（top_k 默认 TOP1）。每个范围可有多场会话，当前会话指向见
+    -- qa_summary_ask_state。
     -- retrieval_mode 为空表示未选（按全文/默认）；answer_enabled=0 是检索模式，
     -- =1 是问答模式。
     retrieval_mode TEXT NOT NULL DEFAULT '',
@@ -429,6 +431,17 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     top_k INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+
+-- 知识总结「AI 问答」当前会话指针：每个范围（单篇 / 分类 / 全局）一条记录。
+-- current_session_id 为空表示当前是用户刚点「新建会话」得到的空白会话
+-- （旧会话仍保留在 qa_sessions 中，点一次提问后才在这里落新会话 id）。
+CREATE TABLE IF NOT EXISTS qa_summary_ask_state (
+    scope_type         TEXT NOT NULL,
+    scope_id           INTEGER NOT NULL,
+    current_session_id INTEGER REFERENCES qa_sessions(id) ON DELETE SET NULL,
+    updated_at         TEXT NOT NULL,
+    PRIMARY KEY (scope_type, scope_id)
 );
 
 -- 知识问答对话消息：每场会话一条对话线，消息按顺序整体作为上下文发给模型。
@@ -1464,15 +1477,29 @@ def _migrate_qa_sessions_scope(conn: sqlite3.Connection) -> None:
             "ALTER TABLE qa_sessions ADD COLUMN scope_category_id "
             "INTEGER REFERENCES modules(id) ON DELETE CASCADE"
         )
-    # 一个分类最多一场问答会话；全局最多一场。
+    # 知识总结 AI 问答支持同一范围多场会话（「新建会话」保留旧会话），
+    # 旧库曾限制每范围至多一场，这里移除唯一索引，改为普通查询索引。
+    conn.execute("DROP INDEX IF EXISTS idx_qa_sessions_scope_category")
+    conn.execute("DROP INDEX IF EXISTS idx_qa_sessions_scope_global")
     conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_sessions_scope_category "
-        "ON qa_sessions(scope_category_id) "
-        "WHERE scope_type = 'category' AND scope_category_id IS NOT NULL"
+        "CREATE INDEX IF NOT EXISTS idx_qa_sessions_multi_category "
+        "ON qa_sessions(scope_type, scope_category_id, updated_at)"
     )
     conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_qa_sessions_scope_global "
-        "ON qa_sessions(scope_type) WHERE scope_type = 'global'"
+        "CREATE INDEX IF NOT EXISTS idx_qa_sessions_multi_global "
+        "ON qa_sessions(scope_type, updated_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_qa_sessions_multi_summary "
+        "ON qa_sessions(summary_id, updated_at)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS qa_summary_ask_state ("
+        "scope_type TEXT NOT NULL, "
+        "scope_id INTEGER NOT NULL, "
+        "current_session_id INTEGER REFERENCES qa_sessions(id) ON DELETE SET NULL, "
+        "updated_at TEXT NOT NULL, "
+        "PRIMARY KEY (scope_type, scope_id))"
     )
 
 

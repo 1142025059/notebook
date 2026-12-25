@@ -93,16 +93,21 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn('id="qa-context"', page)
         # 选中正文后右键引用作为上下文
         self.assertIn("contextmenu", page)
-        # 没问过之前不建会话；「清空记录」先渲染成隐藏的，本轮结束后由前端放出
+        # 没问过之前不建会话；「删除会话」先渲染成隐藏的，本轮结束后由前端放出
         with db.db() as conn:
             self.assertIsNone(conn.execute(
                 "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
             ).fetchone())
-        self.assertIn('id="qa-clear"', page)
-        self.assertIn("清空记录", page)
+        self.assertIn('id="qa-delete"', page)
+        self.assertIn("删除会话", page)
+        self.assertIn('id="qa-new-session"', page)
+        self.assertIn("新建会话", page)
+        self.assertIn('id="qa-history-btn"', page)
+        self.assertIn("历史会话", page)
+        self.assertNotIn("清空记录", page)
         self.assertNotIn("新开上下文", page)
-        clear_attr = page.split('id="qa-clear"', 1)[1].split(">", 1)[0]
-        self.assertIn("hidden", clear_attr)
+        delete_attr = page.split('id="qa-delete"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", delete_attr)
 
     def test_quoted_selection_context_is_sent_with_question(self):
         """前端把选中内容拼在提问前（【引用内容】/【问题】）一起下发，服务端原样入历史。"""
@@ -145,10 +150,10 @@ class SummaryAskTest(unittest.TestCase):
             self.assertEqual(rows[1]["content"], "因为两者的扩缩容节奏不同。")
             self.assertEqual(rows[1]["prompt_tokens"], 11)
 
-        # 重新打开详情页：历史消息与「清空记录」都在
+        # 重新打开详情页：历史消息与「删除会话」都在
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn("因为两者的扩缩容节奏不同。", page)
-        self.assertIn("清空记录", page)
+        self.assertIn("删除会话", page)
 
     def test_long_answer_is_not_truncated(self):
         """回答超过 2000 字时，流式增量、done 事件与落库都保留完整正文。
@@ -268,38 +273,110 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual(res.status_code, 303)
         self.assertEqual(res.headers["location"], f"/summaries/{self.summary_id}")
 
-    def test_clear_deletes_all_messages(self):
-        """清空记录：删掉全部消息并解锁召回策略，下一轮上下文不再带旧对话。"""
+    def test_clear_deletes_current_session_physically(self):
+        """删除会话：物理删除当前会话及其消息，下一轮用全新会话，不再带旧对话。"""
         self.send("第一个问题", say="第一个回答")
+        with db.db() as conn:
+            old_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
         res = self.client.post(f"/summaries/{self.summary_id}/ask/clear",
                                follow_redirects=False)
         self.assertEqual(res.status_code, 303)
         self.assertEqual(res.headers["location"],
                          f"/summaries/{self.summary_id}#summary-qa")
         with db.db() as conn:
-            session = conn.execute(
-                "SELECT id, retrieval_mode, answer_enabled "
-                "FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
-            ).fetchone()
+            self.assertIsNone(conn.execute(
+                "SELECT id FROM qa_sessions WHERE id = ?", (old_id,)
+            ).fetchone())
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-                (session["id"],),
+                (old_id,),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
-        self.assertEqual(session["retrieval_mode"], "")
-        self.assertEqual(session["answer_enabled"], 1)
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertNotIn("第一个回答", page)
         # 对话模式不再锁定：清空前后模式按钮都可用，也不存在锁定变量
         self.assertNotIn("ragLocked", page)
         mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
         self.assertNotIn("disabled", mode_attr)
-        # 清空后的第一轮：模型上下文只有 system + 新提问
+        # 删除后的第一轮：创建新会话，模型上下文只有 system + 新提问
         res, turn = self.send("第二个问题", say="第二个回答")
         self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
         self.assertEqual(turn.messages[1], {"role": "user", "content": "第二个问题"})
         self.assertNotIn("第一个问题", json.dumps(turn.messages, ensure_ascii=False))
         self.assertNotIn("第一个回答", json.dumps(turn.messages, ensure_ascii=False))
+        with db.db() as conn:
+            new_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
+        self.assertNotEqual(new_id, old_id)
+
+    def test_single_summary_new_history_select_and_delete(self):
+        """单篇总结也支持多会话：新建保留旧会话、历史列表/查看/删除、删除当前物理删除。"""
+        self.send("第一个问题", say="第一个回答")
+        with db.db() as conn:
+            first_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/sessions/new",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True})
+        # 当前页面是空白新会话，旧会话语料仍在库里
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertNotIn("第一个回答", page)
+        self.assertIn('id="qa-empty"', page)
+        with db.db() as conn:
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (first_id,)
+            ).fetchone())
+        self.send("第二个问题", say="第二个回答")
+        history = self.client.get(
+            f"/summaries/{self.summary_id}/ask/sessions").json()
+        self.assertEqual(history["total"], 2)
+        self.assertEqual([s["title"] for s in history["sessions"]],
+                         ["第一个问题", "第二个问题"])
+        self.assertEqual(history["sessions"][0]["id"], first_id)
+        self.assertEqual([s["is_current"] for s in history["sessions"]], [False, True])
+        second_id = history["sessions"][1]["id"]
+        self.assertNotEqual(first_id, second_id)
+        # 查看旧会话：切换当前会话后详情页显示第一轮记录，可继续上下文
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/sessions/{first_id}/select",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True})
+        self.assertIn("第一个回答", self.client.get(
+            f"/summaries/{self.summary_id}").text)
+        # 删除历史会话（非当前）只删它
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/sessions/{second_id}/delete",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True, "deleted_current": False})
+        with db.db() as conn:
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (second_id,)
+            ).fetchone())
+            self.assertIsNotNone(conn.execute(
+                "SELECT 1 FROM qa_sessions WHERE id = ?", (first_id,)
+            ).fetchone())
+        # 删除当前会话：物理删除并回到空白
+        res = self.client.post(
+            f"/summaries/{self.summary_id}/ask/sessions/current/delete",
+            headers={"Accept": "application/json"})
+        self.assertEqual(res.json(), {"ok": True})
+        with db.db() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_sessions WHERE summary_id = ?",
+                (self.summary_id,),
+            ).fetchone()["c"], 0)
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
+                (first_id,),
+            ).fetchone()["c"], 0)
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertNotIn("第一个回答", page)
+        self.assertIn('id="qa-empty"', page)
 
     def test_stop_keeps_question_and_partial_answer(self):
         """点停止不该把这一轮从对话里抹掉：提问留着，已经生成的部分落库。"""
@@ -356,12 +433,12 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["content"], "还没输出就停了")
         self.assertIn("已停止生成", rows[1]["content"])
-        # 刷新后这一轮还在，且「清空记录」按钮可见
+        # 刷新后这一轮还在，且「删除会话」按钮可见
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn("还没输出就停了", page)
         self.assertIn("已停止生成", page)
-        clear_attr = page.split('id="qa-clear"', 1)[1].split(">", 1)[0]
-        self.assertNotIn("hidden", clear_attr)
+        delete_attr = page.split('id="qa-delete"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("hidden", delete_attr)
         self.assertIn('var chatMode = "qa";', page)
 
     def test_stop_right_at_completion_still_stores_full_reply(self):
@@ -802,19 +879,20 @@ class SummaryAskRagTest(unittest.TestCase):
                 "content": "TCP 三次握手过程", "turn_id": "t1",
                 "mode": "keyword", "answer": False,
             })
+        with db.db() as conn:
+            old_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
         res = self.client.post(
             f"/summaries/{self.summary_id}/ask/clear", follow_redirects=False)
         self.assertEqual(res.status_code, 303)
         self.assertEqual(res.headers["location"],
                          f"/summaries/{self.summary_id}#summary-qa")
-        session = self.session()
-        self.assertEqual(session["retrieval_mode"], "")
-        self.assertEqual(session["answer_enabled"], 1)
-        self.assertEqual(session["top_k"], 1)
+        self.assertIsNone(self.session())
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-                (session["id"],),
+                (old_id,),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
         page = self.client.get(f"/summaries/{self.summary_id}").text
@@ -825,35 +903,39 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertNotIn('class="chat-recall"', page)
 
     def test_clear_ajax_returns_json_without_redirect(self):
-        """无感清空：Accept: application/json 时返回 JSON 不跳转，数据照样清空并解锁模式。"""
+        """无感删除：Accept: application/json 时返回 JSON 不跳转，会话及消息物理删除。"""
         with patch("app.main.stream_turn", side_effect=AssertionError("不应调用模型")):
             self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-ajax",
                 "mode": "keyword", "answer": False, "top_k": 3,
             })
+        with db.db() as conn:
+            old_id = conn.execute(
+                "SELECT id FROM qa_sessions WHERE summary_id = ?", (self.summary_id,)
+            ).fetchone()["id"]
         res = self.client.post(
             f"/summaries/{self.summary_id}/ask/clear",
             headers={"Accept": "application/json"}, follow_redirects=False)
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json(), {"ok": True})
-        session = self.session()
-        self.assertEqual(session["retrieval_mode"], "")
-        self.assertEqual(session["answer_enabled"], 1)
-        self.assertEqual(session["top_k"], 1)
+        self.assertIsNone(self.session())
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
-                (session["id"],),
+                (old_id,),
             ).fetchone()["c"]
         self.assertEqual(count, 0)
-        # 页面结构：清空记录是普通按钮（无表单跳转），走 fetch 并在前端复位
+        # 页面结构：删除会话是普通按钮（无表单跳转），走 fetch 并在前端复位
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertNotIn(f'action="/summaries/{self.summary_id}/ask/clear"', page)
-        clear_tag = page.split('id="qa-clear"', 1)[0].rsplit("<", 1)[-1]
-        self.assertIn("button", clear_tag)
+        delete_tag = page.split('id="qa-delete"', 1)[0].rsplit("<", 1)[-1]
+        self.assertIn("button", delete_tag)
         self.assertIn("Accept", page)
         self.assertIn("resetChatView", page)
         self.assertIn("chatPanel = nbChatPanel(", page)
+        self.assertIn("/ask/sessions/current/delete", page)
+        self.assertIn(f'var SESSIONS_URL = "/summaries/{self.summary_id}/ask/sessions"', page)
+        self.assertIn("SESSIONS_URL + '/new'", page)
         # 不存在的总结：JSON 模式返回 404，不重定向
         res404 = self.client.post(
             "/summaries/999999/ask/clear",

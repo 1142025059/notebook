@@ -17,13 +17,41 @@
         <h2 class="section-title" id="qa-modal-title">AI 问答</h2>
       </div>
       <div class="qa-modal-actions">
-        {# 清空记录：无感删除这篇总结下的全部问答消息并复位状态（不刷新页面） #}
-        <button class="btn small" type="button" id="qa-clear" {% if not messages %}hidden{% endif %}
-                title="{{ qa_clear_title }}">清空记录</button>
+        {# 新建会话：不删除当前会话，当前会话仍保留在历史会话里；界面切到空白会话 #}
+        <button class="btn small" type="button" id="qa-new-session"
+                title="新建会话（当前会话仍会保留在历史会话中）">新建会话</button>
+        <button class="btn small" type="button" id="qa-history-btn"
+                aria-haspopup="dialog" aria-controls="qa-history"
+                title="查看历史会话">历史会话</button>
+        {# 删除当前会话：直接物理删除当前会话及全部聊天记录（不刷新页面） #}
+        <button class="btn small" type="button" id="qa-delete" {% if not messages %}hidden{% endif %}
+                title="{{ qa_delete_title }}">删除会话</button>
         <button type="button" class="qa-modal-close" id="qa-close"
                 aria-label="关闭 AI 问答" title="关闭（Esc）">×</button>
       </div>
     </header>
+
+    {# 历史会话面板：盖在问答弹窗里，按最后会话时间从早到晚分页展示（每页 10 条） #}
+    <div class="qa-history" id="qa-history" role="dialog" aria-modal="true"
+         aria-labelledby="qa-history-title" hidden>
+      <div class="qa-history-head">
+        <div class="qa-history-heading">
+          <h3 class="section-title" id="qa-history-title">历史会话</h3>
+          <p class="qa-history-sub muted">{{ qa_scope_name }} · 按最后会话时间从早到晚排列</p>
+        </div>
+        <button type="button" class="qa-modal-close" id="qa-history-close"
+                aria-label="关闭历史会话" title="关闭（Esc）">×</button>
+      </div>
+      <div class="qa-history-body" id="qa-history-list"></div>
+      <div class="qa-history-foot">
+        <span class="qa-history-summary muted" id="qa-history-summary"></span>
+        <div class="qa-history-pager">
+          <button type="button" class="btn small" id="qa-history-prev">上一页</button>
+          <span class="qa-history-page muted" id="qa-history-page"></span>
+          <button type="button" class="btn small" id="qa-history-next">下一页</button>
+        </div>
+      </div>
+    </div>
 
     <div class="chat-wrap">
       <div class="chat-log" id="qa-log">
@@ -216,7 +244,16 @@
   var fab = document.getElementById('qa-fab');
   var jump = document.getElementById('qa-jump');
   var closeBtn = document.getElementById('qa-close');
-  var clearBtn = document.getElementById('qa-clear');
+  var deleteBtn = document.getElementById('qa-delete');
+  var newSessionBtn = document.getElementById('qa-new-session');
+  var historyBtn = document.getElementById('qa-history-btn');
+  var historyPanel = document.getElementById('qa-history');
+  var historyList = document.getElementById('qa-history-list');
+  var historySummary = document.getElementById('qa-history-summary');
+  var historyPage = document.getElementById('qa-history-page');
+  var historyPrev = document.getElementById('qa-history-prev');
+  var historyNext = document.getElementById('qa-history-next');
+  var historyClose = document.getElementById('qa-history-close');
   var panel = modal.querySelector('.qa-modal-panel');
   var input = document.getElementById('qa-input');
   var log = document.getElementById('qa-log');
@@ -234,7 +271,10 @@
     qa: [{% for key, label in qa_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}]
   };
   var TOP_K_CHOICES = [{% for k in top_k_choices %}{{ k }}{% if not loop.last %}, {% endif %}{% endfor %}];
-  var CLEAR_CONFIRM = {{ qa_clear_confirm|tojson }};
+  var DELETE_CONFIRM = {{ qa_delete_confirm|tojson }};
+  var HISTORY_DELETE_CONFIRM = {{ qa_history_delete_confirm|tojson }};
+  var SESSIONS_URL = {{ qa_sessions_url|tojson }};
+  var DELETE_URL = {{ qa_delete_url|tojson }};
   var EMPTY_TEXT = {{ qa_empty_text|tojson }};
   var EMPTY_CHIPS = {{ qa_empty_chips|tojson }};
   var chatMode = "{{ qa_chat_mode }}";   // retrieval / qa
@@ -457,6 +497,7 @@
 
   function closeModal() {
     if (modal.hidden) return;
+    if (historyPanel) historyPanel.hidden = true;
     modal.hidden = true;
     document.body.classList.remove('qa-modal-open');
     document.body.style.paddingRight = '';
@@ -482,11 +523,13 @@
     if (modal.hidden) return;
     if (e.key === 'Escape') {
       e.preventDefault();
+      if (historyPanel && !historyPanel.hidden) { closeHistory(); return; }
       closeModal();
       return;
     }
     if (e.key !== 'Tab') return;
-    var nodes = panel.querySelectorAll(
+    var focusScope = (historyPanel && !historyPanel.hidden) ? historyPanel : panel;
+    var nodes = focusScope.querySelectorAll(
       'button:not([disabled]), a[href], textarea, input, select, [tabindex]:not([tabindex="-1"])'
     );
     var list = Array.prototype.filter.call(nodes, function (el) {
@@ -494,7 +537,7 @@
     });
     if (!list.length) return;
     var first = list[0], last = list[list.length - 1];
-    if (!panel.contains(document.activeElement)) {
+    if (!focusScope.contains(document.activeElement)) {
       e.preventDefault();
       first.focus();
     } else if (e.shiftKey && document.activeElement === first) {
@@ -577,16 +620,27 @@
   bindChips(document);
 
   // 聊天发送：乐观上屏用户消息，AI 回答以 SSE 流式返回（见 app.js 的 nbChatPanel）
-  // 本轮结束（正常完成 / 停止 / 断连兜底）后都放出「清空记录」：
+  // 本轮结束（正常完成 / 停止 / 断连兜底）后都放出「删除会话」：
   // 页面是首屏无消息时这个按钮是隐藏的，不能只在 done 时放出，否则点停止后会卡住。
   function showSessionActions() {
-    var clear = document.getElementById('qa-clear');
-    if (clear) clear.hidden = false;
+    if (deleteBtn) deleteBtn.hidden = false;
+  }
+
+  function postJson(url) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      return res.json().catch(function () { return { ok: false }; }).then(function (data) {
+        if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || '请求失败');
+        return data;
+      });
+    });
   }
 
   var chatPanel = null;
 
-  // 无感清空成功后的界面复位：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP1」
+  // 界面复位（删除当前会话 / 新建会话后）：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP1」
   function makeEmptyEl() {
     var emptyEl = document.createElement('div');
     emptyEl.className = 'qa-empty';
@@ -622,10 +676,130 @@
     topK = 1;
     closeModeMenu();
     syncRagUi();
-    if (clearBtn) clearBtn.hidden = true;
+    if (deleteBtn) deleteBtn.hidden = true;
+    clearContext();
+    sentContext = '';
     if (window.nbCtxUpdate) window.nbCtxUpdate(null);   // 上下文用量回到「—」
     input.focus();
   }
+
+  // ---- 历史会话面板：分页 10 条，按最后会话时间从早到晚，支持查看与删除 ----
+  var historyPageNo = 1;
+  var historyPages = 1;
+  var historyLoading = false;
+
+  function closeHistory() {
+    if (!historyPanel || historyPanel.hidden) return;
+    historyPanel.hidden = true;
+    if (historyBtn) historyBtn.focus();
+  }
+
+  function renderHistory(data) {
+    historyPageNo = data.page || 1;
+    historyPages = data.pages || 1;
+    historyList.innerHTML = '';
+    var sessions = data.sessions || [];
+    if (!sessions.length) {
+      var empty = document.createElement('div');
+      empty.className = 'qa-history-empty muted';
+      empty.textContent = '暂无历史会话';
+      historyList.appendChild(empty);
+    } else {
+      sessions.forEach(function (s) {
+        var item = document.createElement('div');
+        item.className = 'qa-history-item' + (s.is_current ? ' is-current' : '');
+        var open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'qa-history-open';
+        open.title = s.is_current ? '当前会话' : '点击查看这场会话';
+        var title = document.createElement('span');
+        title.className = 'qa-history-title';
+        title.textContent = s.title || '未命名会话';
+        var meta = document.createElement('span');
+        meta.className = 'qa-history-meta';
+        meta.textContent = (s.is_current ? '当前会话 · ' : '')
+          + '最后会话 ' + (s.updated_at || '') + ' · ' + (s.message_count || 0) + ' 条消息';
+        open.appendChild(title);
+        open.appendChild(meta);
+        open.addEventListener('click', function () {
+          if (s.is_current) { closeHistory(); return; }
+          postJson(SESSIONS_URL + '/' + s.id + '/select').then(function () {
+            // 重载当前页面，由服务端渲染选中的历史会话并自动打开问答弹窗
+            window.location.href = location.pathname + location.search + '#summary-qa';
+          }).catch(function () {
+            window.alert('打开会话失败，请稍后重试');
+          });
+        });
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'btn small qa-history-del';
+        del.textContent = '删除';
+        del.title = '删除这条历史会话';
+        del.addEventListener('click', function () {
+          if (!window.confirm(HISTORY_DELETE_CONFIRM)) return;
+          del.disabled = true;
+          postJson(SESSIONS_URL + '/' + s.id + '/delete').then(function (res) {
+            if (res.deleted_current) {
+              closeHistory();
+              resetChatView();
+            }
+            if (window.nbToast) window.nbToast('ok', '会话已删除');
+            loadHistory(historyPageNo);
+          }).catch(function () {
+            del.disabled = false;
+            window.alert('删除会话失败，请稍后重试');
+          });
+        });
+        item.appendChild(open);
+        item.appendChild(del);
+        historyList.appendChild(item);
+      });
+    }
+    historySummary.textContent = '共 ' + (data.total || 0) + ' 个会话 · 每页 ' + (data.page_size || 10) + ' 条';
+    historyPage.textContent = historyPageNo + ' / ' + historyPages;
+    historyPrev.disabled = historyPageNo <= 1;
+    historyNext.disabled = historyPageNo >= historyPages;
+  }
+
+  function loadHistory(page) {
+    if (!historyPanel || historyLoading) return;
+    historyLoading = true;
+    historyList.innerHTML = '<div class="qa-history-empty muted">正在加载…</div>';
+    fetch(SESSIONS_URL + '?page=' + encodeURIComponent(page || 1), {
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      return res.json().catch(function () { return { ok: false }; }).then(function (data) {
+        if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || '加载失败');
+        return data;
+      });
+    }).then(function (data) {
+      renderHistory(data);
+    }).catch(function () {
+      historyList.innerHTML = '<div class="qa-history-empty muted">加载历史会话失败，请稍后重试</div>';
+      historySummary.textContent = '';
+      historyPage.textContent = '';
+      historyPrev.disabled = true;
+      historyNext.disabled = true;
+    }).then(function () {
+      historyLoading = false;
+    });
+  }
+
+  function openHistory() {
+    if (!historyPanel || !historyPanel.hidden) return;
+    historyPanel.hidden = false;
+    loadHistory(1);
+    if (historyClose) historyClose.focus();
+  }
+
+  if (historyBtn) historyBtn.addEventListener('click', openHistory);
+  if (historyClose) historyClose.addEventListener('click', closeHistory);
+  if (historyPrev) historyPrev.addEventListener('click', function () {
+    if (historyPageNo > 1) loadHistory(historyPageNo - 1);
+  });
+  if (historyNext) historyNext.addEventListener('click', function () {
+    if (historyPageNo < historyPages) loadHistory(historyPageNo + 1);
+  });
 
   document.addEventListener('DOMContentLoaded', function () {
     chatPanel = nbChatPanel({
@@ -655,8 +829,10 @@
         sentContext = '';
       },
       onBusy: function (busy) {
-        // 生成中禁用清空，避免服务端落库与删除竞态
-        if (clearBtn) clearBtn.disabled = busy;
+        // 生成中禁用会话操作，避免服务端落库与删除 / 切换竞态
+        [deleteBtn, newSessionBtn, historyBtn].forEach(function (btn) {
+          if (btn) btn.disabled = busy;
+        });
       },
       onDone: function () {
         sentContext = '';
@@ -667,28 +843,38 @@
       }
     });
 
-    if (clearBtn) {
-      clearBtn.addEventListener('click', function () {
-        if (clearBtn.disabled) return;
-        if (!window.confirm(CLEAR_CONFIRM)) return;
-        var label = clearBtn.textContent;
-        clearBtn.disabled = true;
-        clearBtn.textContent = '清空中…';
-        fetch({{ qa_clear_url|tojson }}, {
-          method: 'POST',
-          headers: { 'Accept': 'application/json' }
-        }).then(function (res) {
-          return res.json().catch(function () { return { ok: false }; }).then(function (data) {
-            if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || '清空失败');
-            return data;
-          });
-        }).then(function () {
+    // 删除当前会话：弹窗确认后物理删除当前会话及全部消息，界面回到空白会话
+    if (deleteBtn) {
+      deleteBtn.addEventListener('click', function () {
+        if (deleteBtn.disabled) return;
+        if (!window.confirm(DELETE_CONFIRM)) return;
+        var label = deleteBtn.textContent;
+        deleteBtn.disabled = true;
+        deleteBtn.textContent = '删除中…';
+        postJson(DELETE_URL).then(function () {
           resetChatView();
+          if (window.nbToast) window.nbToast('ok', '会话已删除');
         }).catch(function () {
-          window.alert('清空失败，请稍后重试');
+          window.alert('删除会话失败，请稍后重试');
         }).then(function () {
-          clearBtn.disabled = false;
-          clearBtn.textContent = label;
+          deleteBtn.disabled = false;
+          deleteBtn.textContent = label;
+        });
+      });
+    }
+
+    // 新建会话：不弹窗、不删除当前会话；服务端把当前指针置空，界面切到空白会话
+    if (newSessionBtn) {
+      newSessionBtn.addEventListener('click', function () {
+        if (newSessionBtn.disabled) return;
+        newSessionBtn.disabled = true;
+        postJson(SESSIONS_URL + '/new').then(function () {
+          resetChatView();
+          if (window.nbToast) window.nbToast('ok', '已新建会话');
+        }).catch(function () {
+          window.alert('新建会话失败，请稍后重试');
+        }).then(function () {
+          newSessionBtn.disabled = false;
         });
       });
     }
