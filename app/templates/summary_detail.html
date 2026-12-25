@@ -60,7 +60,7 @@
 </div>
 
 <div class="summary-layout{% if toc|length >= 2 %} has-toc{% endif %}">
-  <article class="card summary-article">
+  <article class="card summary-article" data-summary-id="{{ summary.id }}">
     <div class="md">{{ summary_html }}</div>
   </article>
   {% if toc|length >= 2 %}
@@ -167,6 +167,138 @@
     });
   });
   update();
+})();
+</script>
+
+<script>
+// 阅读位置只存当前浏览器的 localStorage：不上报服务器、不跨设备；
+// 下次打开自动回到上次章节内的位置，显式 URL 锚点（#章节）优先。
+(function () {
+  var article = document.querySelector('.summary-article[data-summary-id]');
+  if (!article) return;
+  var summaryId = article.getAttribute('data-summary-id');
+  if (!summaryId) return;
+  var KEY = 'nb:summary-progress:v1:' + summaryId;
+  var LINE = 96;
+  var SAVE_DELAY = 400;
+
+  function readSaved() {
+    try {
+      var raw = window.localStorage.getItem(KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      return data && typeof data === 'object' ? data : null;
+    } catch (_) { return null; }
+  }
+  function writeSaved(data) {
+    try { window.localStorage.setItem(KEY, JSON.stringify(data)); } catch (_) {}
+  }
+  function clamp(value, min, max) { return Math.max(min, Math.min(max, value)); }
+  function getScrollY() { return window.scrollY || window.pageYOffset || 0; }
+  function maxScroll() {
+    return Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  }
+  function headings() {
+    return Array.prototype.slice.call(
+      article.querySelectorAll('.md h1[id], .md h2[id], .md h3[id], .md h4[id]')
+    );
+  }
+  function docTop(el) { return el.getBoundingClientRect().top + getScrollY(); }
+  function sectionRange(list, index, max) {
+    var start = Math.max(0, docTop(list[index]) - LINE);
+    var end = index + 1 < list.length
+      ? Math.max(start + 1, docTop(list[index + 1]) - LINE)
+      : max;
+    if (end <= start) end = Math.min(max, start + 1);
+    return { start: start, end: end };
+  }
+  function snapshot() {
+    var max = maxScroll();
+    var y = clamp(getScrollY(), 0, max);
+    var ratio = max > 0 ? clamp(y / max, 0, 1) : 0;
+    var list = headings();
+    var anchor = '';
+    var section = ratio;
+    var title = '';
+    if (list.length) {
+      var atBottom = max > 0 && y >= max - 2;
+      var index = atBottom ? list.length - 1 : 0;
+      if (!atBottom) {
+        for (var i = 0; i < list.length; i++) {
+          if (docTop(list[i]) <= y + LINE) index = i;
+          else break;
+        }
+      }
+      var range = sectionRange(list, index, max);
+      anchor = list[index].id;
+      title = (list[index].textContent || '').replace(/\s+/g, ' ').trim();
+      section = atBottom
+        ? 1
+        : clamp((y - range.start) / Math.max(1, range.end - range.start), 0, 1);
+    }
+    return {
+      anchor: anchor,
+      section: Math.round(section * 10000) / 10000,
+      ratio: Math.round(ratio * 10000) / 10000,
+      percent: max > 0 ? Math.round(ratio * 100) : 0,
+      title: title,
+      updatedAt: Date.now()
+    };
+  }
+  function restore() {
+    // 从目录或外部链接带 #章节 进来时，以显式锚点为准，不抢滚动位置
+    if (location.hash && location.hash.length > 1) return;
+    var saved = readSaved();
+    if (!saved) return;
+    var max = maxScroll();
+    var target = null;
+    if (saved.anchor) {
+      var el = document.getElementById(saved.anchor);
+      if (el && article.contains(el)) {
+        var list = headings();
+        var index = list.indexOf(el);
+        if (index >= 0) {
+          var range = sectionRange(list, index, max);
+          var section = typeof saved.section === 'number'
+            ? clamp(saved.section, 0, 1) : 0;
+          target = range.start + section * (range.end - range.start);
+        }
+      }
+    }
+    if (target == null && typeof saved.ratio === 'number') {
+      target = clamp(saved.ratio, 0, 1) * max;
+    }
+    if (target == null) return;
+    window.scrollTo(0, clamp(target, 0, max));
+  }
+
+  var timer = null;
+  function saveNow() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    writeSaved(snapshot());
+  }
+  function scheduleSave() {
+    if (timer) return;
+    timer = setTimeout(saveNow, SAVE_DELAY);
+  }
+
+  var userMoved = false;
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(function (type) {
+    window.addEventListener(type, function () { userMoved = true; }, { passive: true });
+  });
+  restore();
+  // 字体、公式、图片在 load 后才完成布局；用户还没动过就再校准一次位置
+  window.addEventListener('load', function () {
+    if (!userMoved) restore();
+  });
+  window.addEventListener('scroll', scheduleSave, { passive: true });
+  window.addEventListener('pagehide', saveNow);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden') saveNow();
+  });
 })();
 </script>
 {% endblock %}

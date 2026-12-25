@@ -2357,6 +2357,8 @@ details.aicap { padding: 0; }
 .summary-article .md h3,
 .summary-article .md h4 { scroll-margin-top: 18px; }
 .summary-meta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.summary-progress { color: var(--primary); font-size: 13px; }
+.summary-progress:empty { display: none; }
 
 /* 知识总结目录：宽屏右侧吸附跟随，像文档站的大纲一样按 h1~h4 分级缩进；
    窄屏折叠到正文上方（DOM 里仍在正文后面，靠 order:-1 提到前面）。

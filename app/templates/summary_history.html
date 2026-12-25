@@ -5,13 +5,12 @@
 <div class="page-head">
   <div>
     <h1>浏览历史</h1>
-    <p class="muted">最近打开过的知识总结，一篇一条、按浏览时间倒序 · 共 {{ views|length }} 条</p>
+    <p class="muted">最近打开过的知识总结，一篇一条、按浏览时间倒序 · 共 {{ views|length }} 条 · 阅读进度仅保存在当前浏览器</p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/summaries">返回知识总结</a>
     {% if views %}
-    <form method="post" action="/summaries/history/clear"
-          onsubmit="return confirm('清空全部浏览历史？只删记录，不影响知识总结。')">
+    <form method="post" action="/summaries/history/clear" id="summary-history-clear">
       <button class="btn danger" type="submit">清空历史</button>
     </form>
     {% endif %}
@@ -20,12 +19,13 @@
 
 <ul class="qlist">
   {% for v in views %}
-  <li class="qitem">
+  <li class="qitem" data-summary-id="{{ v.id }}">
     {# 带上 back，详情页的「返回」直接回到历史列表 #}
     <a class="qitem-title" href="/summaries/{{ v.id }}?back=/summaries/history">{{ v.title|first_line }}</a>
     <div class="qitem-meta">
       <a class="muted" href="/summaries/categories/{{ v.module_id }}">{{ v.category_name }}</a>
       <span class="muted">浏览 {{ v.viewed_at[:16] }}</span>
+      <span class="summary-progress" data-progress-for="{{ v.id }}"></span>
     </div>
   </li>
   {% else %}
@@ -34,4 +34,48 @@
   </li>
   {% endfor %}
 </ul>
+
+<script>
+// 从当前浏览器的 localStorage 读取每篇总结的阅读位置，仅用于历史列表展示
+(function () {
+  var PREFIX = 'nb:summary-progress:v1:';
+  function readProgress(id) {
+    try {
+      var raw = window.localStorage.getItem(PREFIX + id);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      return data && typeof data === 'object' ? data : null;
+    } catch (_) { return null; }
+  }
+  var nodes = document.querySelectorAll('[data-progress-for]');
+  Array.prototype.forEach.call(nodes, function (node) {
+    var progress = readProgress(node.getAttribute('data-progress-for'));
+    if (!progress || typeof progress.percent !== 'number' || progress.percent <= 0) return;
+    var percent = Math.max(0, Math.min(100, Math.round(progress.percent)));
+    var text = '已读 ' + percent + '%';
+    var title = String(progress.title || '').trim();
+    if (title) {
+      if (title.length > 24) title = title.slice(0, 24) + '…';
+      text += ' · 上次看到「' + title + '」';
+    }
+    node.textContent = text;
+  });
+
+  var clearForm = document.getElementById('summary-history-clear');
+  if (clearForm) {
+    clearForm.addEventListener('submit', function (e) {
+      if (!window.confirm('清空全部浏览历史？只删记录，不影响知识总结。')) {
+        e.preventDefault();
+        return;
+      }
+      try {
+        for (var i = window.localStorage.length - 1; i >= 0; i--) {
+          var key = window.localStorage.key(i);
+          if (key && key.indexOf(PREFIX) === 0) window.localStorage.removeItem(key);
+        }
+      } catch (_) {}
+    });
+  }
+})();
+</script>
 {% endblock %}

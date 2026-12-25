@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -151,11 +152,38 @@ class SummaryHistoryRouteTest(unittest.TestCase):
         page = self.client.get("/summaries/history").text
         self.assertIn("浏览历史", page)
         self.assertIn("共 2 条", page)
+        self.assertIn("阅读进度仅保存在当前浏览器", page)
         self.assertIn(f'href="/summaries/{self.first}?back=/summaries/history"', page)
         self.assertIn(f'href="/summaries/{self.second}?back=/summaries/history"', page)
+        self.assertIn(f'data-progress-for="{self.first}"', page)
+        self.assertIn('id="summary-history-clear"', page)
+        self.assertIn("nb:summary-progress:v1:", page)
         self.assertIn("计算机网络", page)
         # 最近看的第一篇排在第二篇前面
         self.assertLess(page.index("HTTPS 笔记"), page.index("TCP 笔记"))
+
+    def test_detail_has_browser_local_reading_progress(self):
+        page = self.client.get(f"/summaries/{self.first}").text
+        self.assertIn(f'data-summary-id="{self.first}"', page)
+        self.assertIn("nb:summary-progress:v1:", page)
+        self.assertIn("window.localStorage.setItem(KEY", page)
+        self.assertIn("window.localStorage.getItem(KEY", page)
+        # 显式锚点优先，且位置只存本地、不上报服务器
+        self.assertIn("location.hash", page)
+        self.assertNotIn("/progress", page)
+        progress_script = re.findall(r"<script>(.*?)</script>", page, re.S)[-1]
+        self.assertNotIn("fetch(", progress_script)
+        self.assertNotIn("sendBeacon", progress_script)
+
+    def test_history_progress_display_and_clear_stay_local(self):
+        self.client.get(f"/summaries/{self.first}")
+        page = self.client.get("/summaries/history").text
+        script = re.findall(r"<script>(.*?)</script>", page, re.S)[-1]
+        self.assertIn("localStorage.getItem(PREFIX + id)", script)
+        self.assertIn("localStorage.removeItem(key)", script)
+        self.assertIn("清空全部浏览历史？", script)
+        self.assertNotIn("fetch(", script)
+        self.assertNotIn("sendBeacon", script)
 
     def test_home_entry_and_detail_back_to_history(self):
         home = self.client.get("/summaries").text
