@@ -18,6 +18,7 @@
     <button class="btn ai" type="button" id="qa-jump"
             {% if not qa_has_content %}disabled title="这个分类下还没有知识总结"{% else %}title="打开「AI 问答」弹窗，就这个分类下的全部总结提问"{% endif %}>问 AI</button>
     <a class="btn" href="/summaries">返回</a>
+    <a class="btn ai" href="/summaries/ai-import?category={{ current.id }}">AI 导入</a>
     <a class="btn primary" href="/summaries/new?category={{ current.id }}">新建总结</a>
   </div>
 </div>

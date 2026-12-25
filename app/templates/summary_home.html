@@ -14,6 +14,7 @@
     <button class="btn ai" type="button" id="qa-jump"
             {% if not qa_has_content %}disabled title="还没有知识总结"{% else %}title="打开「AI 问答」弹窗，就全部知识总结提问"{% endif %}>问 AI</button>
     {% include "_approval_inbox.html" %}
+    <a class="btn ai" href="/summaries/ai-import">AI 导入</a>
     <a class="btn primary" href="/summaries/new">新建总结</a>
   </div>
 </div>

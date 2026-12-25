@@ -36,6 +36,7 @@ from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
                                get_enabled_tool_names, get_max_steps,
                                save_agent_settings)
 from .ai.importer import parse_questions
+from .ai.summary_importer import parse_summary
 from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page,
                              page_as_text)
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
@@ -1973,6 +1974,121 @@ def summary_create(category_id: int = Form(...), title: str = Form(""),
             return page(request, "summary_form.html", categories=categories, summary=None,
                         selected_category=category_id, error=str(exc),
                         title=title, content=content, back=back)
+    return redirect(f"/summaries/{summary_id}?created=1")
+
+
+@app.get("/summaries/ai-import")
+def summary_ai_import_page(request: Request, category: int = 0, back: str = ""):
+    with db() as conn:
+        categories = load_categories(conn)
+    valid_ids = {c["id"] for c in categories}
+    selected = category if category in valid_ids else 0
+    default_back = f"/summaries/categories/{selected}" if selected else "/summaries"
+    back_url = safe_back(back, default_back)
+    return page(request, "summary_ai_import.html", categories=categories,
+                selected_category=selected, error="", text="", url="",
+                back=back_url)
+
+
+@app.post("/summaries/ai-import")
+async def summary_ai_import(request: Request):
+    """链接 / 文本 / 截图 → AI 整理成一篇知识总结初稿，先预览确认再保存。"""
+    form = await request.form()
+    text = (form.get("text") or "").strip()
+    url = (form.get("url") or "").strip()
+    raw_category = (form.get("category_id") or "").strip()
+    back = safe_back(form.get("back") or "", "/summaries")
+    uploads = [f for f in form.getlist("images") if getattr(f, "filename", "")]
+
+    with db() as conn:
+        categories = load_categories(conn)
+    valid_ids = {c["id"] for c in categories}
+    try:
+        selected_category = int(raw_category) if raw_category else 0
+    except (TypeError, ValueError):
+        selected_category = 0
+    if selected_category not in valid_ids:
+        selected_category = 0
+
+    def render_import(error: str):
+        return page(request, "summary_ai_import.html", categories=categories,
+                    selected_category=selected_category, error=error,
+                    text=text, url=url, back=back)
+
+    if not categories:
+        return render_import("还没有分类，请先回题库首页新建一个分类")
+    if not text and not url and not uploads:
+        return render_import("请粘贴文本、填写链接或上传图片")
+    if len(uploads) > MAX_IMAGES:
+        return render_import(f"一次最多上传 {MAX_IMAGES} 张图片")
+
+    # 图片先读入内存并校验；读取多 1 字节用于判断是否超限
+    images = []
+    for upload in uploads:
+        ext = Path(upload.filename or "").suffix.lower()
+        if ext not in IMAGE_EXTS:
+            return render_import(
+                f"不支持的图片格式：{ext or '无扩展名'}（仅支持 png / jpg / jpeg / webp）")
+        raw = await upload.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            return render_import(f"图片「{upload.filename}」超过 10MB，请压缩后再上传")
+        images.append((raw, ext, upload.filename or f"image-{len(images) + 1}{ext}"))
+
+    try:
+        parts = []
+        link_shots: list[tuple[bytes, str]] = []
+        if url:
+            link_page = await run_in_threadpool(fetch_page, url)
+            if link_page["images"]:
+                link_shots = await run_in_threadpool(
+                    fetch_images, link_page["images"], url)
+                if not link_shots and len(link_page["text"]) < MIN_URL_TEXT:
+                    raise AIError(
+                        f"这个链接的正文是 {len(link_page['images'])} 张图片，但图片没能下载下来；"
+                        f"请打开页面截图后用 Ctrl+V 粘贴")
+            parts.append(page_as_text(link_page))
+        if text:
+            parts.append(text)
+        shots = [(raw, ext) for raw, ext, _ in images] + link_shots
+        shots = shots[:MAX_IMAGES]
+        if shots:
+            vcfgs = resolve_configs("importer_vision")
+            parts.extend(await asyncio.gather(*[
+                run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
+                for raw, ext in shots
+            ]))
+        cfgs = resolve_configs("summary_importer")
+        draft, ai_warning = await run_in_threadpool(
+            parse_summary, "\n\n".join(parts),
+            [(c["id"], c["name"]) for c in categories],
+            cfgs, selected_category)
+    except AIError as exc:
+        return render_import(str(exc))
+
+    return page(request, "summary_ai_draft.html", categories=categories,
+                selected_category=draft["category_id"], title=draft["title"],
+                content=draft["content"], ai_warning=ai_warning, error="",
+                back=back,
+                import_url="/summaries/ai-import?" + urlencode({"back": back}))
+
+
+@app.post("/summaries/ai-import/save")
+def summary_ai_import_save(request: Request, category_id: int = Form(...),
+                           title: str = Form(""), content: str = Form(""),
+                           back: str = Form("")):
+    back = safe_back(back, "/summaries")
+    with db() as conn:
+        categories = load_categories(conn)
+        try:
+            summary_id = create_summary(conn, category_id, title, content, source="ai")
+        except SummaryError as exc:
+            valid_ids = {c["id"] for c in categories}
+            selected = category_id if category_id in valid_ids else (
+                categories[0]["id"] if categories else 0)
+            return page(request, "summary_ai_draft.html", categories=categories,
+                        selected_category=selected, title=title, content=content,
+                        ai_warning="", error=str(exc), back=back,
+                        import_url="/summaries/ai-import?" + urlencode({"back": back}))
     return redirect(f"/summaries/{summary_id}?created=1")
 
 

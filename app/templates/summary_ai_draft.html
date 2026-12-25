@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}确认 AI 知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/summaries">知识总结</a>
+  <span>/</span>
+  <a href="{{ import_url }}">AI 导入</a>
+  <span>/</span>
+  <span>确认并保存</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>确认并保存知识总结</h1>
+    <p class="muted">AI 已把素材整理成初稿，保存前可直接修改分类、标题和 Markdown 正文；保存后直接进入知识总结库。</p>
+  </div>
+  <a class="btn ghost" href="{{ back }}">返回</a>
+</div>
+
+{{ ui.toasts([('err', error)]) }}
+
+{% if ai_warning %}
+<div class="ai-note">{{ ai_warning }}</div>
+{% endif %}
+
+{% if categories %}
+<form class="stack summary-form" method="post" action="/summaries/ai-import/save">
+  <input type="hidden" name="back" value="{{ back }}">
+  <label>分类
+    <select name="category_id" required>
+      {% for c in categories %}
+      <option value="{{ c.id }}" {% if c.id == selected_category %}selected{% endif %}>{{ c.name }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>标题
+    <input type="text" name="title" value="{{ title }}" maxlength="2000" required
+           placeholder="例如：Redis 持久化：RDB 与 AOF 的取舍">
+  </label>
+  <label>正文
+    <textarea name="content" rows="16" data-md required
+              placeholder="支持 Markdown、代码块和表格">{{ content }}</textarea>
+  </label>
+  <div class="form-actions">
+    <span class="muted">保存后来源会标记为「AI 导入」，之后可随时编辑</span>
+    <div class="btn-group">
+      <a class="btn small ghost" href="{{ back }}">取消</a>
+      <button class="btn primary" type="submit">保存知识总结</button>
+    </div>
+  </div>
+</form>
+{% else %}
+<div class="empty-state">
+  <p class="muted">还没有分类，请先回题库首页新建一个分类。</p>
+</div>
+{% endif %}
+{% endblock %}
