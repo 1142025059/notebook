@@ -422,13 +422,13 @@ CREATE TABLE IF NOT EXISTS qa_sessions (
     name       TEXT NOT NULL,
     -- 知识总结 AI 问答：只有「检索 / 问答」模式（answer_enabled）首轮选定后整场
     -- 会话固定；检索策略与题目数量每轮可选，这里记最近一次选择作为刷新后的
-    -- 默认值（top_k 默认 TOP1）。每个范围可有多场会话，当前会话指向见
+    -- 默认值（top_k 默认 TOP5）。每个范围可有多场会话，当前会话指向见
     -- qa_summary_ask_state。
     -- retrieval_mode 为空表示未选（按全文/默认）；answer_enabled=0 是检索模式，
     -- =1 是问答模式。
     retrieval_mode TEXT NOT NULL DEFAULT '',
     answer_enabled INTEGER NOT NULL DEFAULT 1,
-    top_k INTEGER NOT NULL DEFAULT 1,
+    top_k INTEGER NOT NULL DEFAULT 5,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -910,7 +910,7 @@ def _migrate_rag(conn: sqlite3.Connection) -> None:
             )
         if "top_k" not in cols:
             conn.execute(
-                "ALTER TABLE qa_sessions ADD COLUMN top_k INTEGER NOT NULL DEFAULT 1"
+                "ALTER TABLE qa_sessions ADD COLUMN top_k INTEGER NOT NULL DEFAULT 5"
             )
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(qa_chat_messages)")}
     if cols and "recall" not in cols:

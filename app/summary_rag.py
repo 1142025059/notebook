@@ -48,17 +48,18 @@ QA_MODE_KEYS = {key for key, _ in QA_MODES}
 RETRIEVAL_STRATEGIES = [item for item in RETRIEVAL_MODES if item[0] in RAG_MODES]
 DEFAULT_RETRIEVAL_MODE = "hybrid"
 DEFAULT_QA_MODE = "full"
-# 前端可选的「检索题目数量」，默认 TOP1；接口侧统一夹在 1..MAX_TOP_K
+# 前端可选的「检索题目数量」，默认 TOP5；接口侧统一夹在 1..MAX_TOP_K
 TOP_K_CHOICES = (1, 3, 5)
 MAX_TOP_K = 10
+DEFAULT_TOP_K = 5
 
 
 def normalize_top_k(raw) -> int:
-    """把请求里的 top_k 夹到 1..MAX_TOP_K；非法值一律回到默认 TOP1。"""
+    """把请求里的 top_k 夹到 1..MAX_TOP_K；非法值一律回到默认 TOP5。"""
     try:
         value = int(raw)
     except (TypeError, ValueError):
-        return 1
+        return DEFAULT_TOP_K
     return max(1, min(MAX_TOP_K, value))
 
 MODEL_KEY = "bge-m3#cls-v4"
@@ -726,7 +727,7 @@ def _retrieve_from_units(units: list[dict], index: BM25Index, query: str, mode: 
 
 
 def retrieve_top(summary_id: int, content: str, query: str, mode: str,
-                 top_k: int = 1) -> list[dict]:
+                 top_k: int = DEFAULT_TOP_K) -> list[dict]:
     """单篇总结按指定策略召回 TOP-K 题目；返回按得分排序的完整结果（含正文）。
 
     结果按相关度从高到低排列，每项带 rank（从 1 开始）；题目不足 K 道时
@@ -746,7 +747,8 @@ def retrieve_top(summary_id: int, content: str, query: str, mode: str,
     )
 
 
-def retrieve_scope(corpus: list[dict], query: str, mode: str, top_k: int = 1,
+def retrieve_scope(corpus: list[dict], query: str, mode: str,
+                   top_k: int = DEFAULT_TOP_K,
                    scope_type: str = "category") -> list[dict]:
     """分类 / 全局范围按指定策略召回 TOP-K 题目。
 

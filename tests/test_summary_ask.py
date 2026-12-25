@@ -508,7 +508,7 @@ HTTP 明文传输，HTTPS 在 HTTP 与 TCP 之间加入 TLS 加密。
 
 
 class SummaryAskRagTest(unittest.TestCase):
-    """知识总结 AI 问答的 RAG 模式：4 种召回策略、TOP1 引用、首轮后锁定、关闭回答不调模型。"""
+    """知识总结 AI 问答的 RAG 模式：4 种召回策略、TOP-K 引用、首轮后锁定、关闭回答不调模型。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -545,7 +545,7 @@ class SummaryAskRagTest(unittest.TestCase):
                       side_effect=AssertionError("关闭回答不应解析模型配置")):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-rag",
-                "mode": "keyword", "answer": False, "thinking": True,
+                "mode": "keyword", "answer": False, "thinking": True, "top_k": 1,
             })
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["status", "recall", "done"])
@@ -814,7 +814,7 @@ class SummaryAskRagTest(unittest.TestCase):
                 patch("app.main.resolve_configs", return_value=[("http://fake", "k", "m")]):
             res = self.post({
                 "content": "TCP 三次握手过程", "turn_id": "t-ans",
-                "mode": "keyword", "answer": True, "thinking": True,
+                "mode": "keyword", "answer": True, "thinking": True, "top_k": 1,
             })
         events = parse_sse(res.text)
         self.assertEqual([k for k, _ in events], ["status", "recall", "delta", "done"])
@@ -989,7 +989,7 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn("bge-m3", events[1][1]["error"])
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "")
-        self.assertEqual(session["top_k"], 1)
+        self.assertEqual(session["top_k"], summary_rag.DEFAULT_TOP_K)
         with db.db() as conn:
             count = conn.execute(
                 "SELECT COUNT(*) AS c FROM qa_chat_messages WHERE session_id = ?",
@@ -997,8 +997,8 @@ class SummaryAskRagTest(unittest.TestCase):
             ).fetchone()["c"]
         self.assertEqual(count, 0)
 
-    def test_retrieval_mode_defaults_to_hybrid_top1(self):
-        """检索模式不选策略时默认混合召回、TOP1；只列题目入口，不调模型。"""
+    def test_retrieval_mode_defaults_to_hybrid_top5(self):
+        """检索模式不选策略时默认混合召回、TOP5；只列题目入口，不调模型。"""
         def fake_embed(texts):
             return np.asarray([[0.0, 1.0, 0.0] for _ in texts], dtype=np.float32)
 
@@ -1015,13 +1015,14 @@ class SummaryAskRagTest(unittest.TestCase):
         recall = events[1][1]
         self.assertEqual(recall["mode"], "hybrid")
         self.assertEqual(recall["mode_label"], "混合召回")
-        self.assertEqual(recall["top_k"], 1)
-        self.assertEqual(len(recall["items"]), 1)
+        self.assertEqual(recall["top_k"], 5)
+        # 知识总结只有 3 道题，TOP5 返回实际存在的 3 道
+        self.assertEqual(len(recall["items"]), 3)
         self.assertEqual(events[-1][1]["reply"], "")
         session = self.session()
         self.assertEqual(session["retrieval_mode"], "hybrid")
         self.assertEqual(session["answer_enabled"], 0)
-        self.assertEqual(session["top_k"], 1)
+        self.assertEqual(session["top_k"], 5)
 
     def test_top_k_returns_multiple_entries_and_opens_question_answer(self):
         """TOP-K 按相关度返回多道题；每道题是默认折叠的入口，点开有题目 + 对应回答。"""
@@ -1112,16 +1113,17 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(session["top_k"], 3)
 
     def test_page_defaults_and_controls_markup(self):
-        """未开始时默认：检索模式 + 混合召回 + TOP1；问答模式才显示深度思考。"""
+        """未开始时默认：检索模式 + 混合召回 + TOP5；问答模式才显示深度思考。"""
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "hybrid";', page)
-        self.assertIn('var topK = 1;', page)
+        self.assertIn('var DEFAULT_TOP_K = 5;', page)
+        self.assertIn('var topK = 5;', page)
         self.assertNotIn("ragLocked", page)
         self.assertIn('id="qa-chat-retrieval"', page)
         self.assertIn('id="qa-chat-qa"', page)
         self.assertIn('id="qa-topk-btn"', page)
-        self.assertIn("TOP1", page)
+        self.assertIn("TOP5", page)
         # 深度思考按钮默认隐藏（检索模式不调用模型）
         think_attr = page.split('id="qa-think"', 1)[1].split(">", 1)[0]
         self.assertIn("hidden", think_attr)
@@ -1137,6 +1139,13 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertNotIn("对话模式（检索 / 问答）首轮选定后固定", page)
         # 旧的「回答 开/关」开关已移除
         self.assertNotIn('id="qa-answer-btn"', page)
+
+    def test_normalize_top_k_defaults_to_five(self):
+        self.assertEqual(summary_rag.DEFAULT_TOP_K, 5)
+        self.assertEqual(summary_rag.normalize_top_k(None), 5)
+        self.assertEqual(summary_rag.normalize_top_k("bad"), 5)
+        self.assertEqual(summary_rag.normalize_top_k(3), 3)
+        self.assertEqual(summary_rag.normalize_top_k(99), summary_rag.MAX_TOP_K)
 
 
 if __name__ == "__main__":

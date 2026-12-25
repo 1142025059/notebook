@@ -182,7 +182,7 @@
               {% endfor %}
             </div>
           </div>
-          {# 检索题目数量：两种模式都能选，默认 TOP1 #}
+          {# 检索题目数量：两种模式都能选，默认 TOP5 #}
           <div class="rag-picker" id="qa-topk-picker">
             <button type="button" class="rag-pill" id="qa-topk-btn"
                     aria-haspopup="listbox" aria-expanded="false"
@@ -271,6 +271,7 @@
     qa: [{% for key, label in qa_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}]
   };
   var TOP_K_CHOICES = [{% for k in top_k_choices %}{{ k }}{% if not loop.last %}, {% endif %}{% endfor %}];
+  var DEFAULT_TOP_K = {{ qa_default_top_k }};
   var DELETE_CONFIRM = {{ qa_delete_confirm|tojson }};
   var HISTORY_DELETE_CONFIRM = {{ qa_history_delete_confirm|tojson }};
   var SESSIONS_URL = {{ qa_sessions_url|tojson }};
@@ -640,7 +641,7 @@
 
   var chatPanel = null;
 
-  // 界面复位（删除当前会话 / 新建会话后）：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP1」
+  // 界面复位（删除当前会话 / 新建会话后）：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP5」
   function makeEmptyEl() {
     var emptyEl = document.createElement('div');
     emptyEl.className = 'qa-empty';
@@ -673,7 +674,7 @@
     if (recallModal && !recallModal.hidden && recallClose) recallClose.click();
     chatMode = 'retrieval';
     ragMode = 'hybrid';
-    topK = 1;
+    topK = DEFAULT_TOP_K;
     closeModeMenu();
     syncRagUi();
     if (deleteBtn) deleteBtn.hidden = true;

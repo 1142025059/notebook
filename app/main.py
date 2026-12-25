@@ -3938,7 +3938,7 @@ class QuizSendIn(BaseModel):
     mode: str = "full"
     answer: bool = True
     chat_mode: str = ""
-    top_k: int = 0   # 0 / 缺省 = 未指定（按会话上次的数量；没有则 TOP1）
+    top_k: int = 0   # 0 / 缺省 = 未指定（按会话上次的数量；没有则默认 TOP5）
 
 
 def _sse_event(event: str, data: dict) -> str:
@@ -4886,9 +4886,9 @@ def _get_or_create_summary_ask_session(conn, summary) -> int:
         return row["id"]
     ts = now()
     cur = conn.execute(
-        "INSERT INTO qa_sessions (summary_id, name, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?)",
-        (summary["id"], summary["title"], ts, ts),
+        "INSERT INTO qa_sessions (summary_id, name, top_k, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (summary["id"], summary["title"], summary_rag.DEFAULT_TOP_K, ts, ts),
     )
     return cur.lastrowid
 
@@ -4898,21 +4898,21 @@ def _create_scope_ask_session(conn, scope_type: str, scope_id: int,
     ts = now()
     if scope_type == SCOPE_SUMMARY:
         cur = conn.execute(
-            "INSERT INTO qa_sessions (summary_id, name, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?)",
-            (scope_id, scope_name, ts, ts),
+            "INSERT INTO qa_sessions (summary_id, name, top_k, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (scope_id, scope_name, summary_rag.DEFAULT_TOP_K, ts, ts),
         )
     elif scope_type == SCOPE_CATEGORY:
         cur = conn.execute(
-            "INSERT INTO qa_sessions (scope_type, scope_category_id, name, "
-            "created_at, updated_at) VALUES ('category', ?, ?, ?, ?)",
-            (scope_id, f"{scope_name} · AI 问答", ts, ts),
+            "INSERT INTO qa_sessions (scope_type, scope_category_id, name, top_k, "
+            "created_at, updated_at) VALUES ('category', ?, ?, ?, ?, ?)",
+            (scope_id, f"{scope_name} · AI 问答", summary_rag.DEFAULT_TOP_K, ts, ts),
         )
     else:
         cur = conn.execute(
-            "INSERT INTO qa_sessions (scope_type, name, created_at, updated_at) "
-            "VALUES ('global', ?, ?, ?)",
-            (f"{scope_name} · AI 问答", ts, ts),
+            "INSERT INTO qa_sessions (scope_type, name, top_k, created_at, updated_at) "
+            "VALUES ('global', ?, ?, ?, ?)",
+            (f"{scope_name} · AI 问答", summary_rag.DEFAULT_TOP_K, ts, ts),
         )
     return cur.lastrowid
 
@@ -4987,11 +4987,11 @@ def _summary_ask_page_state(conn, session) -> dict:
                            else summary_rag.DEFAULT_RETRIEVAL_MODE)
         qa_top_k = summary_rag.normalize_top_k(session["top_k"])
     else:
-        # 未开始时默认：检索模式 + 混合召回 + TOP1
+        # 未开始时默认：检索模式 + 混合召回 + TOP5
         qa_chat_mode = "retrieval"
         qa_mode = summary_rag.DEFAULT_RETRIEVAL_MODE
         qa_answer = False
-        qa_top_k = 1
+        qa_top_k = summary_rag.DEFAULT_TOP_K
     usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
              if session else None)
     context_window = get_context_window("summary_ask")
@@ -5005,6 +5005,7 @@ def _summary_ask_page_state(conn, session) -> dict:
         "retrieval_strategies": summary_rag.RETRIEVAL_STRATEGIES,
         "qa_strategies": summary_rag.QA_MODES,
         "top_k_choices": summary_rag.TOP_K_CHOICES,
+        "qa_default_top_k": summary_rag.DEFAULT_TOP_K,
         "qa_chat_mode": qa_chat_mode,
         "qa_mode": qa_mode,
         "qa_mode_label": summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
@@ -5145,7 +5146,7 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
         elif has_history and session_row is not None:
             top_k = summary_rag.normalize_top_k(session_row["top_k"])
         else:
-            top_k = 1
+            top_k = summary_rag.DEFAULT_TOP_K
         # 深度思考由问答框旁的按钮按轮决定；检索模式不调用模型，思考失效
         thinking = bool(body.thinking) and supports_thinking("summary_ask") and answer
         # 对话模式与策略都按轮生效：记下这轮的选择，刷新页面时作为默认显示
@@ -5171,9 +5172,9 @@ def _summary_ask_scope_send(scope_type: str, scope_id: int,
             "SELECT 1 FROM qa_chat_messages WHERE session_id = ? LIMIT 1", (session_id,)
         ).fetchone() is None:
             conn.execute(
-                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1, top_k = 1 "
+                "UPDATE qa_sessions SET retrieval_mode = '', answer_enabled = 1, top_k = ? "
                 "WHERE id = ?",
-                (session_id,),
+                (summary_rag.DEFAULT_TOP_K, session_id),
             )
 
     history_with_user = list(history)
