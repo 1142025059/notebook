@@ -239,11 +239,47 @@ class SummaryHistoryRouteTest(unittest.TestCase):
         self.assertIn('id="chunks-jump"', page)
         self.assertIn("查看分块", page)
         self.assertIn('id="chunk-modal"', page)
-        self.assertIn(f'var CHUNKS_URL = "/summaries/{self.first}/chunks";', page)
+        self.assertIn(f'data-chunk-summary-id="{self.first}"', page)
+        self.assertIn("'/summaries/' + encodeURIComponent(id) + '/chunks'", page)
 
         missing = self.client.get("/summaries/999999/chunks")
         self.assertEqual(missing.status_code, 404)
         self.assertFalse(missing.json()["ok"])
+
+    def test_chunks_management_page_lists_all_docs_strategy_and_recall(self):
+        content = ("# HTTPS\n\n## 加密\n\n### 题目一\n\n正文一\n\n"
+                   "### 题目二\n\n正文二\n")
+        with db.db() as conn:
+            self.assertTrue(update_summary(
+                conn, self.first, self.category_id, "HTTPS 笔记", content))
+
+        home = self.client.get("/summaries").text
+        self.assertIn('href="/summaries/chunks"', home)
+        self.assertIn("分块管理", home)
+
+        res = self.client.get("/summaries/chunks")
+        self.assertEqual(res.status_code, 200)
+        page = res.text
+        self.assertIn("分块管理", page)
+        self.assertIn("不调用 LLM", page)
+        self.assertIn("HTTPS 笔记", page)
+        self.assertIn("TCP 笔记", page)
+        self.assertIn("计算机网络", page)
+        self.assertIn("按 ### 标题切分", page)
+        self.assertIn("按空行段落合并（约 700 字/块）", page)
+        self.assertIn(f'data-chunk-summary-id="{self.first}"', page)
+        self.assertIn(f'data-chunk-summary-id="{self.second}"', page)
+        self.assertIn('id="chunk-modal"', page)
+        for label in ("向量召回", "BM25 关键词", "混合召回", "默认检索策略"):
+            self.assertIn(label, page)
+        self.assertIn("未入块", page)
+
+        filtered = self.client.get("/summaries/chunks?q=TCP").text
+        self.assertIn("TCP 笔记", filtered)
+        self.assertNotIn("HTTPS 笔记", filtered)
+
+        empty = self.client.get("/summaries/chunks?q=不存在的分类").text
+        self.assertIn("没有找到与", empty)
 
     def test_deleted_summary_drops_out_of_history(self):
         self.client.get(f"/summaries/{self.first}")

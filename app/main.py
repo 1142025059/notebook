@@ -1956,6 +1956,78 @@ def summary_history_clear():
     return redirect("/summaries/history")
 
 
+@app.get("/summaries/chunks")
+def summary_chunks_page(request: Request, q: str = ""):
+    """分块管理：总览全部知识总结使用的分块策略、分块结果与召回支持信息。
+
+    与单篇弹窗、题目召回共用 summary_rag.parse_units / split_rule，不另存一份切块结果。
+    """
+    keyword = (q or "").strip()
+    keyword_lower = keyword.lower()
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT s.id, s.title, s.content, s.updated_at, m.name AS category_name "
+            "FROM knowledge_summaries s LEFT JOIN modules m ON m.id = s.module_id "
+            "ORDER BY s.updated_at DESC, s.id DESC"
+        ).fetchall()
+    items = []
+    for row in rows:
+        category_name = row["category_name"] or "未分类"
+        if keyword_lower and (
+            keyword_lower not in (row["title"] or "").lower()
+            and keyword_lower not in category_name.lower()
+        ):
+            continue
+        content = row["content"] or ""
+        units = summary_rag.parse_units(content)
+        rule = summary_rag.split_rule(content)
+        chunk_chars = sum(len(unit["content"]) for unit in units)
+        items.append({
+            "id": row["id"],
+            "title": row["title"],
+            "category_name": category_name,
+            "updated_at": row["updated_at"] or "",
+            "rule": rule,
+            "chunk_count": len(units),
+            "content_chars": len(content),
+            "chunk_chars": chunk_chars,
+            "lost_chars": max(0, len(content) - chunk_chars),
+        })
+    title_heading = sum(
+        1 for item in items
+        if item["rule"]["mode"] == "heading" and item["rule"]["level"] == 3
+    )
+    h2_heading = sum(
+        1 for item in items
+        if item["rule"]["mode"] == "heading" and item["rule"]["level"] == 2
+    )
+    paragraph_docs = sum(1 for item in items if item["rule"]["mode"] == "paragraph")
+    return page(
+        request,
+        "summary_chunks.html",
+        items=items,
+        q=keyword,
+        total_docs=len(items),
+        total_chunks=sum(item["chunk_count"] for item in items),
+        total_content_chars=sum(item["content_chars"] for item in items),
+        total_chunk_chars=sum(item["chunk_chars"] for item in items),
+        total_lost_chars=sum(item["lost_chars"] for item in items),
+        h3_docs=title_heading,
+        h2_docs=h2_heading,
+        paragraph_docs=paragraph_docs,
+        heading_docs=title_heading + h2_heading,
+        recall_strategies=summary_rag.RETRIEVAL_STRATEGIES,
+        recall_short_labels=[
+            {"vector": "向量", "keyword": "BM25", "hybrid": "混合"}.get(key, label)
+            for key, label in summary_rag.RETRIEVAL_STRATEGIES
+        ],
+        default_recall_label=summary_rag.MODE_LABELS.get(
+            summary_rag.DEFAULT_RETRIEVAL_MODE, summary_rag.DEFAULT_RETRIEVAL_MODE),
+        default_qa_label=summary_rag.MODE_LABELS.get(
+            summary_rag.DEFAULT_QA_MODE, summary_rag.DEFAULT_QA_MODE),
+    )
+
+
 @app.get("/summaries/new")
 def summary_new_page(request: Request, category: int = 0):
     with db() as conn:

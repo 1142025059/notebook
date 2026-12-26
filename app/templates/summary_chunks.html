@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+
+{% block title %}分块管理 · 知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="head-main">
+      <h1>分块管理</h1>
+      <a class="btn small" href="/summaries">返回知识总结</a>
+    </div>
+    <p class="muted">查看全部知识总结的分块策略、分块结果与召回支持情况 · 分块由程序按 Markdown 结构生成，不调用 LLM。</p>
+  </div>
+  <div class="head-actions">
+    <form class="chunk-search" method="get" action="/summaries/chunks">
+      <input type="search" name="q" value="{{ q }}" placeholder="搜索标题或分类">
+      <button class="btn small" type="submit">搜索</button>
+      {% if q %}<a class="btn small" href="/summaries/chunks">清除</a>{% endif %}
+    </form>
+  </div>
+</div>
+
+<div class="chunk-overview">
+  <div class="chunk-stat"><span class="muted">文档</span><b>{{ total_docs }}</b></div>
+  <div class="chunk-stat"><span class="muted">分块总数</span><b>{{ total_chunks }}</b></div>
+  <div class="chunk-stat"><span class="muted">按 ### 切分</span><b>{{ h3_docs }}</b></div>
+  <div class="chunk-stat"><span class="muted">按 ## 切分</span><b>{{ h2_docs }}</b></div>
+  <div class="chunk-stat"><span class="muted">段落兜底</span><b>{{ paragraph_docs }}</b></div>
+  <div class="chunk-stat"><span class="muted">原文字数 / 分块合计</span><b>{{ total_content_chars }} / {{ total_chunk_chars }}</b></div>
+</div>
+
+<p class="chunk-note muted">
+  召回支持（全部文档一致）：
+  {% for key, label in recall_strategies %}<span class="chunk-mode">{{ label }}</span>{% endfor %}
+  · 默认检索策略：<b>{{ default_recall_label }}</b> · 默认 AI 问答：<b>{{ default_qa_label }}</b>（也可选不召回）。
+  分块管理用于核对切分粒度；点击「查看分块」可展开每块的标题、所属章节、字数和正文原文。
+</p>
+
+{% if items %}
+<div class="chunk-table-wrap">
+  <table class="chunk-table">
+    <thead>
+      <tr>
+        <th>文档</th>
+        <th>分类</th>
+        <th>分块策略</th>
+        <th class="num">分块数</th>
+        <th class="num">原文 / 分块字数</th>
+        <th>召回支持</th>
+        <th class="num">操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr data-summary-id="{{ item.id }}">
+        <td class="chunk-doc-cell">
+          <a class="chunk-doc-title" href="/summaries/{{ item.id }}">{{ item.title|first_line }}</a>
+          <div class="muted chunk-doc-time">更新 {{ item.updated_at[:16] }}</div>
+        </td>
+        <td><span class="muted">{{ item.category_name }}</span></td>
+        <td>
+          <span class="chunk-rule {% if item.rule.mode == 'paragraph' %}chunk-rule-paragraph{% else %}chunk-rule-heading{% endif %}">{{ item.rule.label }}</span>
+        </td>
+        <td class="num"><b>{{ item.chunk_count }}</b></td>
+        <td class="num chunk-char-cell">
+          <div>{{ item.content_chars }} / {{ item.chunk_chars }}</div>
+          {% if item.lost_chars > 0 %}
+          <div class="chunk-loss" title="标题行、章节标题、导语等没有计入任何块的 content 正文">未入块 {{ item.lost_chars }} 字</div>
+          {% endif %}
+        </td>
+        <td>
+          <span class="chunk-recall" title="支持{% for key, label in recall_strategies %}{{ label }}{% if not loop.last %}、{% endif %}{% endfor %}">
+            {% for label in recall_short_labels %}{{ label }}{% if not loop.last %} · {% endif %}{% endfor %}
+          </span>
+        </td>
+        <td class="num">
+          <button class="btn small" type="button" data-chunk-summary-id="{{ item.id }}">查看分块</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="qlist">
+  <div class="empty">
+    {% if q %}
+    <p>没有找到与「{{ q }}」匹配的知识总结。<a href="/summaries/chunks">清除搜索</a></p>
+    {% else %}
+    <p>还没有知识总结。添加内容后，这里会显示每篇文档的切分策略和分块结果。</p>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+{% include "_chunk_modal.html" %}
+{% endblock %}

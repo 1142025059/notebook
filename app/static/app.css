@@ -3790,3 +3790,104 @@ body.lightbox-open { overflow: hidden; }
   .usage-chart { height: 88px; }
   .price-table input { width: 76px; }
 }
+/* ============================================================
+   分块管理：总览所有知识总结的切块策略、数量与召回支持
+   ============================================================ */
+.chunk-search { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.chunk-search input {
+  width: 210px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.chunk-search input:focus { outline: none; border-color: var(--primary-border); }
+.chunk-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.chunk-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.chunk-stat span { font-size: 12px; }
+.chunk-stat b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.chunk-note { margin: 0 0 12px; font-size: 12.5px; line-height: 1.9; }
+.chunk-mode {
+  display: inline-block;
+  margin: 2px 4px 2px 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ai-border);
+  background: var(--ai-soft);
+  color: var(--ai);
+  font-size: 11.5px;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.chunk-table-wrap {
+  overflow-x: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.chunk-table { width: 100%; min-width: 960px; border-collapse: collapse; font-size: 13px; }
+.chunk-table th {
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--surface-sunken);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+.chunk-table td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.chunk-table tbody tr:last-child td { border-bottom: none; }
+.chunk-table tbody tr:hover { background: var(--bg); }
+.chunk-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chunk-doc-cell { min-width: 220px; max-width: 360px; }
+.chunk-doc-title {
+  display: block;
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.chunk-doc-title:hover { color: var(--primary); }
+.chunk-doc-time { margin-top: 3px; font-size: 12px; }
+.chunk-rule {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.chunk-rule-heading { background: var(--primary-soft); color: var(--primary); border: 1px solid var(--primary-border); }
+.chunk-rule-paragraph { background: var(--mid-soft); color: var(--mid); border: 1px solid transparent; }
+.chunk-char-cell { line-height: 1.5; }
+.chunk-loss { margin-top: 2px; font-size: 11.5px; color: var(--mid); }
+.chunk-recall {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid var(--ai-border);
+  border-radius: 6px;
+  background: var(--ai-soft);
+  color: var(--ai);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .chunk-search input { width: 150px; }
+  .chunk-table { min-width: 860px; }
+}
