@@ -234,6 +234,81 @@ class SummaryAiImportRouteTest(unittest.TestCase):
         self.assertIn("图片没能下载下来", resp.text)
         self.assertIn("Ctrl+V", resp.text)
 
+    def test_faithful_mode_is_default_on_form_and_rewrite_is_optional(self):
+        form = self.client.get("/summaries/ai-import").text
+        self.assertIn('name="mode" value="faithful" checked', form)
+        self.assertIn('name="mode" value="rewrite"', form)
+        self.assertIn("忠实原文导入", form)
+        self.assertIn("AI 生成总结", form)
+        form_rewrite = self.client.get("/summaries/ai-import?mode=rewrite").text
+        self.assertIn('name="mode" value="rewrite" checked', form_rewrite)
+
+    def test_faithful_text_import_keeps_original_verbatim_without_calling_model(self):
+        text = "# 原文标题\n\n## 小节\n\n原文**加粗**内容，不改写。"
+        with patch.object(main, "resolve_configs", lambda capability: []), \
+             patch.object(main, "parse_summary",
+                          side_effect=AssertionError("忠实原文不应调用整理模型")):
+            resp = self.client.post("/summaries/ai-import", data={
+                "mode": "faithful", "text": text, "url": "",
+                "category_id": "", "back": "/summaries",
+            })
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("已按原文忠实导入", resp.text)
+        self.assertIn("原文**加粗**内容，不改写。", resp.text)
+        self.assertIn('name="mode" value="faithful"', resp.text)
+        self.assertIn("未配置", resp.text)   # 没配置模型时提示默认分类，但仍导入成功
+        self.assertIn('value="原文标题"', resp.text)
+
+        save = self.client.post("/summaries/ai-import/save", data={
+            "category_id": str(self.category_id), "title": "原文标题",
+            "content": text, "back": "/summaries", "mode": "faithful",
+        }, follow_redirects=False)
+        self.assertEqual(save.status_code, 303)
+        with db.db() as conn:
+            row = conn.execute("SELECT * FROM knowledge_summaries").fetchone()
+        self.assertEqual(row["source"], "ai")
+        self.assertEqual(row["content"], text)
+
+    def test_faithful_link_import_localizes_images_and_honors_fixed_category(self):
+        import io as _io
+        from PIL import Image
+        import app.ai.article_importer as article_importer
+
+        buf = _io.BytesIO()
+        Image.new("RGB", (120, 80), "red").save(buf, "PNG")
+        html = (
+            "<html><head><title>示例文章 | 示例站</title>"
+            "<meta property='og:title' content='原文标题'></head><body>"
+            "<article class='markdown-body'><h1>原文标题</h1>"
+            "<p>第一段原文</p><h2>小节一</h2><p>第二段原文</p>"
+            "<p><img src='https://cdn.example.com/pic.png' alt='示意图'></p>"
+            "</article></body></html>"
+        )
+        assets = Path(self.tmp.name) / "article-assets"
+        with patch.object(article_importer, "ASSETS_DIR", assets), \
+             patch.object(article_importer.iu, "_fetch", lambda url: html), \
+             patch.object(article_importer.iu, "_throttle", lambda host: None), \
+             patch.object(article_importer, "_fetch_image_bytes",
+                          lambda key, referer="": (buf.getvalue(), "image/png")), \
+             patch.object(main, "resolve_configs",
+                          side_effect=AssertionError("指定分类后不应调用模型")), \
+             patch.object(main, "parse_summary",
+                          side_effect=AssertionError("忠实原文不应调用整理模型")):
+            resp = self.client.post("/summaries/ai-import", data={
+                "mode": "faithful", "url": "https://example.com/posts/demo.html",
+                "text": "", "category_id": str(self.other_id), "back": "/summaries",
+            })
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("已按原文忠实导入", resp.text)
+        self.assertIn("原文标题", resp.text)
+        self.assertIn("第一段原文", resp.text)
+        self.assertIn("第二段原文", resp.text)
+        self.assertIn("/static/article-assets/example-com-posts-demo/01.webp", resp.text)
+        self.assertIn('value="原文标题"', resp.text)
+        self.assertIn(f'value="{self.other_id}" selected', resp.text)
+        saved = list((assets / "example-com-posts-demo").glob("*.webp"))
+        self.assertEqual(len(saved), 1)
+
     def test_save_validation_error_rerenders_draft(self):
         resp = self.client.post("/summaries/ai-import/save", data={
             "category_id": str(self.category_id), "title": "保留标题",

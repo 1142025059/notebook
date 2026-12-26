@@ -10,8 +10,13 @@ import json
 import re
 
 from .context import estimate_tokens
-from .llm import (AIError, ReasoningDelta, chat_messages_stream,
+from .llm import (AIError, ReasoningDelta, chat_messages, chat_messages_stream,
                   extract_json_object, load_active_prompt)
+
+CLASSIFY_PROMPT = (
+    "你是知识分类助手。请从用户给出的「现有分类列表」里选出最贴切的一个分类。"
+    '只输出一个 JSON 对象，格式：{"category": "分类名"}，不要输出任何其他内容。'
+)
 
 MAX_INPUT_CHARS = 60000      # 与 importer_url 的正文上限对齐
 BASE_MAX_TOKENS = 8192       # 输出预算下限
@@ -182,3 +187,52 @@ def parse_summary(text: str, categories: list[tuple[int, str]],
     category_id = _match_category(str(data.get("category") or ""), categories,
                                   fixed_category_id)
     return {"category_id": category_id, "title": title, "content": content}, warning
+
+
+def classify_category(title: str, content: str, categories: list[tuple[int, str]],
+                      cfgs: list[tuple[str, str, str]] | None) -> int:
+    """只让模型挑一个分类，不改动正文（忠实原文导入用）。"""
+    if not categories:
+        raise AIError("没有可用分类，无法导入知识总结")
+    excerpt = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", content or "")
+    excerpt = re.sub(r"\n{2,}", "\n", excerpt).strip()[:1200]
+    user = ("现有分类列表：" + json.dumps([name for _, name in categories], ensure_ascii=False)
+            + "\n\n标题：" + (title or "") + "\n\n正文节选：\n" + excerpt)
+    raw = chat_messages(
+        [
+            {"role": "system", "content": CLASSIFY_PROMPT},
+            {"role": "user", "content": user},
+        ],
+        cfgs,
+        timeout=60,
+        capability="summary_importer",
+    )
+    given = ""
+    try:
+        given = str(extract_json_object(raw).get("category") or "")
+    except AIError:
+        given = raw.strip().strip('"\'')
+    return _match_category(given, categories, 0)
+
+
+def choose_category(title: str, content: str, categories: list[tuple[int, str]],
+                    cfgs: list[tuple[str, str, str]] | None = None,
+                    fixed_category_id: int = 0) -> tuple[int, str]:
+    """忠实原文导入挑分类：指定了分类直接用；否则让模型挑，模型不可用时回退第一个分类。
+
+    返回 (category_id, 提示)。忠实原文导入本身不依赖模型，分类挑不了不能阻塞导入。
+    """
+    if not categories:
+        raise AIError("没有可用分类，无法导入知识总结")
+    by_id = {cid: name for cid, name in categories}
+    if fixed_category_id and fixed_category_id in by_id:
+        return fixed_category_id, ""
+    if not cfgs:
+        return categories[0][0], (
+            f"未配置「知识总结 AI 导入」模型，无法自动挑选分类，"
+            f"已默认归入「{categories[0][1]}」，保存前可修改")
+    try:
+        return classify_category(title, content, categories, cfgs), ""
+    except AIError as exc:
+        return categories[0][0], (
+            f"自动选择分类失败（{exc}），已默认归入「{categories[0][1]}」，保存前可修改")

@@ -12,7 +12,7 @@
 <div class="page-head">
   <div>
     <h1>AI 导入知识总结</h1>
-    <p class="muted">链接、文本、截图任选其一或组合，AI 整理成一篇结构化 Markdown 知识总结并挑好分类，进预览页微调后保存。</p>
+    <p class="muted">链接、文本、截图任选其一或组合：默认按原文忠实导入（保留原始顺序、目录层级与图片，图片下载到本地），也可切换为 AI 整理成结构化总结；进预览页检查后保存。</p>
   </div>
   <a class="btn" href="{{ back }}">返回</a>
 </div>
@@ -23,6 +23,29 @@
 {% if categories %}
 <form class="ai-form" method="post" action="/summaries/ai-import" enctype="multipart/form-data">
   <input type="hidden" name="back" value="{{ back }}">
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">导入方式</h2>
+      <span class="panel-note">同一份素材两种处理方式，默认忠实原文</span>
+    </div>
+    <div class="mode-options">
+      <label class="mode-option">
+        <input type="radio" name="mode" value="faithful" {% if mode != 'rewrite' %}checked{% endif %}>
+        <span>
+          <strong>忠实原文导入</strong>
+          <small>按原文顺序、标题层级、目录和图片原样转为 Markdown，不改写不删减；链接里的正文图片下载到本地保存，不需要配置模型</small>
+        </span>
+      </label>
+      <label class="mode-option">
+        <input type="radio" name="mode" value="rewrite" {% if mode == 'rewrite' %}checked{% endif %}>
+        <span>
+          <strong>AI 生成总结</strong>
+          <small>由模型提炼、改写成分节的复习笔记，适合零散笔记或截图识别；内容会比原文短，可能改写表述</small>
+        </span>
+      </label>
+    </div>
+  </section>
+
   <section class="panel">
     <div class="panel-head">
       <h2 class="panel-title">输入内容</h2>
@@ -52,7 +75,7 @@
                placeholder="https://example.com/article/…">
       </div>
       <p class="src-note">
-        支持牛客、知乎、掘金、CSDN、公众号等公开页面，服务端抓正文后交给 AI 整理。正文本身就是截图的帖子会自动下载图片做文字识别，最多 5 张、与上传图片合计；需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。同一链接 10 分钟内重复解析会复用上次抓到的结果，不会重复请求对方站点。
+        支持牛客、知乎、掘金、CSDN、公众号等公开页面。忠实原文模式会按原页面结构转换正文，标题层级、目录、代码块、表格和图片顺序都与原文一致，正文图片下载到本地；AI 整理模式会出现截图的帖子会自动下载图片做文字识别（最多 5 张）。需要登录或纯靠 JS 渲染的页面可能抓不到，改用下面粘贴正文即可。
       </p>
     </div>
 
@@ -66,10 +89,10 @@
           </svg>
           原始文本
         </span>
-        <span class="src-hint">笔记、面经、文章节选都行，AI 会整理成结构化总结</span>
+        <span class="src-hint">忠实原文模式下原样保留；AI 整理模式下改写成结构化总结</span>
       </div>
       <textarea name="text" rows="8"
-                placeholder="粘贴笔记、文章正文或任意技术素材，AI 会整理成分节的 Markdown 知识总结">{{ text }}</textarea>
+                placeholder="粘贴笔记、文章正文或任意技术素材">{{ text }}</textarea>
     </div>
 
     <div class="src">
@@ -100,7 +123,7 @@
       <input class="visually-hidden" id="image-input" type="file" name="images" multiple
              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp">
       <div class="paste-thumbs" id="paste-thumbs" hidden></div>
-      <p class="src-note" id="paste-hint">解析失败后图片需要重新附加；每张图额外消耗一次视觉模型调用（链接里的图片也算在内）。</p>
+      <p class="src-note" id="paste-hint">解析失败后图片需要重新附加；忠实原文模式会把上传的图片按顺序原样嵌入正文（不识别文字），AI 整理模式每张图额外消耗一次视觉模型调用（链接里的图片也算在内）。</p>
     </div>
   </section>
 
@@ -128,10 +151,10 @@
     </div>
     <div class="ai-submit">
       <span class="ai-summary" id="ai-summary">尚未提供内容</span>
-      <button class="btn ai ai-submit-btn" type="submit">AI 生成总结</button>
+      <button class="btn ai ai-submit-btn" type="submit">开始导入</button>
     </div>
   </div>
-  <p class="ai-foot">有链接会先抓网页正文，有图片会先做文字识别；模型服务在 <a href="/ai-config">AI 配置</a> 页按能力配置。</p>
+  <p class="ai-foot">忠实原文模式只做规则转换、不调用模型（自动选分类时会用一次模型，未配置就默认归入第一个分类）；AI 整理模式会调用 <a href="/ai-config">AI 配置</a> 页里「知识总结 AI 导入」能力配置的模型。</p>
 </form>
 
 <script>
@@ -157,6 +180,19 @@
   var summary = document.getElementById('ai-summary');
   var urlInput = form.querySelector('input[name="url"]');
   var textArea = form.querySelector('textarea[name="text"]');
+  var modeInputs = Array.prototype.slice.call(form.querySelectorAll('input[name="mode"]'));
+
+  function currentMode() {
+    var checked = modeInputs.filter(function (el) { return el.checked; })[0];
+    return checked ? checked.value : 'faithful';
+  }
+  function syncMode() {
+    var faithful = currentMode() === 'faithful';
+    btn.textContent = faithful ? '开始导入' : 'AI 生成总结';
+    btn.title = faithful ? '按原文忠实导入，不调模型改写' : '调用模型整理成结构化总结';
+  }
+  modeInputs.forEach(function (el) { el.addEventListener('change', syncMode); });
+  syncMode();
 
   // 与后端 importer_vision 的 IMAGE_EXTS / MAX_IMAGE_BYTES / MAX_IMAGES 保持一致
   var ALLOWED = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
@@ -305,14 +341,21 @@
 
   form.addEventListener('submit', function () {
     if (btn.disabled) return;   // 防重复提交
+    var faithful = currentMode() === 'faithful';
     btn.disabled = true;
-    btn.textContent = '整理中…';
+    btn.textContent = faithful ? '导入中…' : '整理中…';
     status.classList.add('on');
     // 按实际给的输入拼出处理步骤，让等待期间知道自己提交了什么
     var steps = [];
-    if (urlInput.value.trim()) steps.push('抓取链接正文/图片');
-    if (picked.length) steps.push('识别上传的图片');
-    steps.push('整理知识总结');
+    if (faithful) {
+      if (urlInput.value.trim()) steps.push('抓取原文并下载图片');
+      if (picked.length) steps.push('保存上传的图片');
+      steps.push('按原文生成 Markdown');
+    } else {
+      if (urlInput.value.trim()) steps.push('抓取链接正文/图片');
+      if (picked.length) steps.push('识别上传的图片');
+      steps.push('整理知识总结');
+    }
     var what = steps.join(' → ');
     var start = Date.now();
     var tick = function () {

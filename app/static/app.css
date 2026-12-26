@@ -2393,6 +2393,20 @@ details.aicap { padding: 0; }
 .approval-batch-actions form { display: contents; }
 
 /* ---------- 知识总结 ---------- */
+/* AI 导入：导入方式单选（忠实原文 / AI 生成总结） */
+.mode-options { display: grid; gap: 10px; }
+.mode-option {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); cursor: pointer; transition: border-color .15s ease, background .15s ease;
+}
+.mode-option:hover { border-color: var(--muted); }
+.mode-option:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); }
+.mode-option input { margin-top: 3px; accent-color: var(--primary); }
+.mode-option span { display: flex; flex-direction: column; gap: 3px; }
+.mode-option strong { font-size: 14px; }
+.mode-option small { color: var(--muted); font-size: 12.5px; line-height: 1.55; }
+
 .summary-form textarea { min-height: 360px; }
 .summary-article { padding: 18px 20px; }
 .summary-article .md { font-size: 15px; }

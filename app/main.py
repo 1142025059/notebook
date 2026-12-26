@@ -36,7 +36,8 @@ from .ai.tool_settings import (MAX_STEPS_LIMIT, MIN_STEPS, clamp_steps,
                                get_enabled_tool_names, get_max_steps,
                                save_agent_settings)
 from .ai.importer import parse_questions
-from .ai.summary_importer import parse_summary
+from .ai.article_importer import build_faithful_summary
+from .ai.summary_importer import choose_category, parse_summary
 from .ai.importer_url import (MIN_TEXT as MIN_URL_TEXT, fetch_images, fetch_page,
                              page_as_text)
 from .ai.importer_vision import IMAGE_EXTS, MAX_IMAGE_BYTES, MAX_IMAGES, transcribe_image
@@ -1982,7 +1983,8 @@ def summary_create(category_id: int = Form(...), title: str = Form(""),
 
 
 @app.get("/summaries/ai-import")
-def summary_ai_import_page(request: Request, category: int = 0, back: str = ""):
+def summary_ai_import_page(request: Request, category: int = 0, back: str = "",
+                           mode: str = "faithful"):
     with db() as conn:
         categories = load_categories(conn)
     valid_ids = {c["id"] for c in categories}
@@ -1991,16 +1993,22 @@ def summary_ai_import_page(request: Request, category: int = 0, back: str = ""):
     back_url = safe_back(back, default_back)
     return page(request, "summary_ai_import.html", categories=categories,
                 selected_category=selected, error="", text="", url="",
-                back=back_url)
+                back=back_url, mode="rewrite" if mode == "rewrite" else "faithful")
 
 
 @app.post("/summaries/ai-import")
 async def summary_ai_import(request: Request):
-    """链接 / 文本 / 截图 → AI 整理成一篇知识总结初稿，先预览确认再保存。"""
+    """链接 / 文本 / 截图 → 知识总结初稿，先预览确认再保存。
+
+    mode=faithful：按原文忠实导入（不调模型改写，保留顺序、目录、图片并落盘）；
+    mode=rewrite（或未传）：沿用 AI 整理成结构化总结。
+    """
     form = await request.form()
     text = (form.get("text") or "").strip()
     url = (form.get("url") or "").strip()
     raw_category = (form.get("category_id") or "").strip()
+    mode = (form.get("mode") or "").strip()
+    mode = "faithful" if mode == "faithful" else "rewrite"
     back = safe_back(form.get("back") or "", "/summaries")
     uploads = [f for f in form.getlist("images") if getattr(f, "filename", "")]
 
@@ -2017,7 +2025,7 @@ async def summary_ai_import(request: Request):
     def render_import(error: str):
         return page(request, "summary_ai_import.html", categories=categories,
                     selected_category=selected_category, error=error,
-                    text=text, url=url, back=back)
+                    text=text, url=url, back=back, mode=mode)
 
     if not categories:
         return render_import("还没有分类，请先回题库首页新建一个分类")
@@ -2039,48 +2047,67 @@ async def summary_ai_import(request: Request):
         images.append((raw, ext, upload.filename or f"image-{len(images) + 1}{ext}"))
 
     try:
-        parts = []
-        link_shots: list[tuple[bytes, str]] = []
-        if url:
-            link_page = await run_in_threadpool(fetch_page, url)
-            if link_page["images"]:
-                link_shots = await run_in_threadpool(
-                    fetch_images, link_page["images"], url)
-                if not link_shots and len(link_page["text"]) < MIN_URL_TEXT:
-                    raise AIError(
-                        f"这个链接的正文是 {len(link_page['images'])} 张图片，但图片没能下载下来；"
-                        f"请打开页面截图后用 Ctrl+V 粘贴")
-            parts.append(page_as_text(link_page))
-        if text:
-            parts.append(text)
-        shots = [(raw, ext) for raw, ext, _ in images] + link_shots
-        shots = shots[:MAX_IMAGES]
-        if shots:
-            vcfgs = resolve_configs("importer_vision")
-            parts.extend(await asyncio.gather(*[
-                run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
-                for raw, ext in shots
-            ]))
-        cfgs = resolve_configs("summary_importer")
-        draft, ai_warning = await run_in_threadpool(
-            parse_summary, "\n\n".join(parts),
-            [(c["id"], c["name"]) for c in categories],
-            cfgs, selected_category)
+        if mode == "faithful":
+            # 忠实原文：规则转换 + 图片本地化，不调模型改写正文
+            built = await run_in_threadpool(
+                build_faithful_summary, url, text,
+                [(raw, ext, name) for raw, ext, name in images])
+            cat_cfgs: list = []
+            if not selected_category:
+                try:
+                    cat_cfgs = resolve_configs("summary_importer")
+                except AIError:
+                    cat_cfgs = []
+            category_id, cat_warning = await run_in_threadpool(
+                choose_category, built["title"], built["content"],
+                [(c["id"], c["name"]) for c in categories], cat_cfgs, selected_category)
+            ai_warning = "；".join(w for w in (built.get("warning") or "", cat_warning) if w)
+            draft = {"category_id": category_id, "title": built["title"],
+                     "content": built["content"]}
+        else:
+            parts = []
+            link_shots: list[tuple[bytes, str]] = []
+            if url:
+                link_page = await run_in_threadpool(fetch_page, url)
+                if link_page["images"]:
+                    link_shots = await run_in_threadpool(
+                        fetch_images, link_page["images"], url)
+                    if not link_shots and len(link_page["text"]) < MIN_URL_TEXT:
+                        raise AIError(
+                            f"这个链接的正文是 {len(link_page['images'])} 张图片，但图片没能下载下来；"
+                            f"请打开页面截图后用 Ctrl+V 粘贴")
+                parts.append(page_as_text(link_page))
+            if text:
+                parts.append(text)
+            shots = [(raw, ext) for raw, ext, _ in images] + link_shots
+            shots = shots[:MAX_IMAGES]
+            if shots:
+                vcfgs = resolve_configs("importer_vision")
+                parts.extend(await asyncio.gather(*[
+                    run_in_threadpool(transcribe_image, raw, ext, cfgs=vcfgs)
+                    for raw, ext in shots
+                ]))
+            cfgs = resolve_configs("summary_importer")
+            draft, ai_warning = await run_in_threadpool(
+                parse_summary, "\n\n".join(parts),
+                [(c["id"], c["name"]) for c in categories],
+                cfgs, selected_category)
     except AIError as exc:
         return render_import(str(exc))
 
     return page(request, "summary_ai_draft.html", categories=categories,
                 selected_category=draft["category_id"], title=draft["title"],
                 content=draft["content"], ai_warning=ai_warning, error="",
-                back=back,
+                back=back, mode=mode,
                 import_url="/summaries/ai-import?" + urlencode({"back": back}))
 
 
 @app.post("/summaries/ai-import/save")
 def summary_ai_import_save(request: Request, category_id: int = Form(...),
                            title: str = Form(""), content: str = Form(""),
-                           back: str = Form("")):
+                           back: str = Form(""), mode: str = Form("")):
     back = safe_back(back, "/summaries")
+    mode = "faithful" if mode == "faithful" else "rewrite"
     with db() as conn:
         categories = load_categories(conn)
         try:
@@ -2091,7 +2118,7 @@ def summary_ai_import_save(request: Request, category_id: int = Form(...),
                 categories[0]["id"] if categories else 0)
             return page(request, "summary_ai_draft.html", categories=categories,
                         selected_category=selected, title=title, content=content,
-                        ai_warning="", error=str(exc), back=back,
+                        ai_warning="", error=str(exc), back=back, mode=mode,
                         import_url="/summaries/ai-import?" + urlencode({"back": back}))
     return redirect(f"/summaries/{summary_id}?created=1")
 

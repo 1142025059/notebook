@@ -14,7 +14,10 @@
 <div class="page-head">
   <div>
     <h1>确认并保存知识总结</h1>
-    <p class="muted">AI 已把素材整理成初稿，保存前可直接修改分类、标题和 Markdown 正文；保存后直接进入知识总结库。</p>
+    <p class="muted">
+      {% if mode == 'faithful' %}已按原文忠实导入：内容、顺序、标题层级、目录与图片均保留原文（图片已保存到本地），保存前可直接检查修改分类、标题和 Markdown 正文。
+      {% else %}AI 已把素材整理成初稿，保存前可直接修改分类、标题和 Markdown 正文；保存后直接进入知识总结库。{% endif %}
+    </p>
   </div>
   <a class="btn ghost" href="{{ back }}">返回</a>
 </div>
@@ -28,6 +31,7 @@
 {% if categories %}
 <form class="stack summary-form" method="post" action="/summaries/ai-import/save">
   <input type="hidden" name="back" value="{{ back }}">
+  <input type="hidden" name="mode" value="{{ mode or 'rewrite' }}">
   <label>分类
     <select name="category_id" required>
       {% for c in categories %}

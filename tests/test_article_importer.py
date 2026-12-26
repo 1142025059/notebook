@@ -1,0 +1,261 @@
+"""知识总结「忠实原文导入」：HTML→Markdown 结构保留、图片本地化与文本/截图导入。"""
+
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+
+from app.ai import article_importer as ai
+
+URL = "https://example.com/posts/demo.html"
+
+
+def png_bytes(color="red", size=(120, 80)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "PNG")
+    return buf.getvalue()
+
+
+ARTICLE_HTML = """<!doctype html>
+<html><head>
+<title>示例文章 | 示例站</title>
+<meta property="og:title" content="示例文章：忠实导入">
+<meta property="og:site_name" content="示例站">
+<meta name="author" content="张三">
+<meta property="article:published_time" content="2026-09-29T00:00:00.000Z">
+</head><body>
+<nav><a href="/">首页导航</a></nav>
+<header class="site-header"><a href="/login">登录</a></header>
+<article class="markdown-body">
+  <h1 id="top"><a class="header-anchor" href="#top"><span>示例文章：忠实导入</span></a></h1>
+  <p>第一段，含 <strong>加粗</strong>、<em>斜体</em>、<code>inline_code()</code>、<del>删除</del> 和 <a href="/posts/other.html">站内链接</a>。
+  <p>第二段没有闭合标签
+  <h2 id="toc">目录</h2>
+  <ul>
+    <li><a href="/posts/ch1.html">第一章 基础</a>
+      <ul>
+        <li><a href="#sec-1-1">1.1 小节</a></li>
+      </ul>
+    </li>
+    <li><a href="/posts/ch2.html">第二章 进阶</a></li>
+  </ul>
+  <h2>1. 原理</h2>
+  <p>原文段落一。</p>
+  <p>原文段落二，带图片：</p>
+  <figure>
+    <img data-src="https://cdn.example.com/a.png" alt="img">
+    <figcaption>img</figcaption>
+  </figure>
+  <p><img src="https://cdn.example.com/b.png" alt="流程图"></p>
+  <p><img src="https://cdn.example.com/b.png" alt="重复图"></p>
+  <p><img src="https://cdn.example.com/fail.png" alt="下载失败图"></p>
+  <p><img src="https://cdn.example.com/avatar.png" width="24" height="24" alt="头像"></p>
+  <p><a href="https://other.example.com/ref"><img src="https://cdn.example.com/c.png" alt="带链接的图"></a></p>
+  <h3>1.1 小节</h3>
+  <blockquote><p>引用第一行</p><p>引用第二行</p></blockquote>
+  <pre><code class="language-python">print("hello")
+print("```")
+</code></pre>
+  <table>
+    <thead><tr><th>名称</th><th>说明</th></tr></thead>
+    <tbody><tr><td>a|b</td><td><strong>加粗</strong>说明</td></tr></tbody>
+  </table>
+  <ol start="3"><li>第三项</li><li>第四项</li></ol>
+  <h1>文内另一个一级标题</h1>
+  <hr>
+  <div class="comment-list"><p>这是一条评论，不应导入</p></div>
+  <div class="share-bar">分享到微博</div>
+</article>
+<footer>页脚</footer>
+</body></html>
+"""
+
+
+class ExtractArticleTest(unittest.TestCase):
+    def test_structure_order_toc_images_and_metadata_are_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "article-assets"
+            fetched = []
+
+            def fake_fetch(key, referer=""):
+                fetched.append(key)
+                if key.endswith("a.png"):
+                    return png_bytes("red"), "image/png"
+                if key.endswith("b.png"):
+                    return png_bytes("green"), "image/png"
+                if key.endswith("c.png"):
+                    return png_bytes("blue"), "image/png"
+                return None      # fail.png 下载失败
+
+            with patch.object(ai.iu, "_fetch", lambda url: ARTICLE_HTML), \
+                 patch.object(ai.iu, "_throttle", lambda host: None), \
+                 patch.object(ai, "_fetch_image_bytes", fake_fetch):
+                result = ai.build_faithful_summary(url=URL, assets_dir=assets)
+
+            md = result["content"]
+            self.assertEqual(result["title"], "示例文章：忠实导入")
+            self.assertEqual(result["warning"], "有 1 张图片下载失败，正文中保留了原图链接")
+
+            # 顶部：标题 + 来源信息 + 分隔线
+            self.assertTrue(md.startswith(
+                "# 示例文章：忠实导入\n\n"
+                "> 来源：示例站  \n"
+                "> 作者：张三  \n"
+                "> 发布时间：2026-09-29  \n"
+                f"> 原文链接：{URL}\n\n---"))
+
+            # 标题：正文里与标题相同的 h1 被去掉，另一个 h1 降为 h2；h2/h3 顺序不变
+            headings = [line for line in md.split("\n") if line.startswith("#")]
+            self.assertEqual(headings, [
+                "# 示例文章：忠实导入",
+                "## 目录", "## 1. 原理", "### 1.1 小节", "## 文内另一个一级标题",
+            ])
+            self.assertEqual(md.count("# 示例文章：忠实导入"), 1)
+
+            # 段落、行内格式、链接按原文顺序
+            self.assertIn("第一段，含 **加粗**、*斜体*、`inline_code()`、~~删除~~ 和 "
+                          "[站内链接](https://example.com/posts/other.html)。", md)
+            self.assertIn("第二段没有闭合标签", md)
+            self.assertLess(md.index("第二段没有闭合标签"), md.index("## 目录"))
+            self.assertLess(md.index("原文段落一。"), md.index("原文段落二"))
+
+            # 目录：嵌套列表与链接（相对链接转绝对）
+            self.assertIn("- [第一章 基础](https://example.com/posts/ch1.html)\n"
+                          "  - [1.1 小节](https://example.com/posts/demo.html#sec-1-1)\n"
+                          "- [第二章 进阶](https://example.com/posts/ch2.html)", md)
+
+            # 图片：本地化、按顺序编号、重复图片复用同一文件、小图标/评论/分享/导航不进入正文
+            slug = ai.slug_for_url(URL)
+            folder = assets / slug
+            files = sorted(p.name for p in folder.iterdir())
+            self.assertEqual(files, ["01.webp", "02.webp", "03.webp"])
+            self.assertIn(f"![图1](/static/article-assets/{slug}/01.webp)", md)
+            self.assertIn(f"![流程图](/static/article-assets/{slug}/02.webp)", md)
+            self.assertIn(f"![重复图](/static/article-assets/{slug}/02.webp)", md)
+            self.assertIn("![下载失败图](https://cdn.example.com/fail.png)", md)
+            self.assertIn(f"[![带链接的图](/static/article-assets/{slug}/03.webp)]"
+                          "(https://other.example.com/ref)", md)
+            self.assertEqual(md.count("/01.webp"), 1)
+            self.assertEqual(md.count("/02.webp"), 2)
+            self.assertNotIn("avatar", md)
+            self.assertNotIn("首页导航", md)
+            self.assertNotIn("登录", md)
+            self.assertNotIn("这是一条评论", md)
+            self.assertNotIn("分享到微博", md)
+            self.assertNotIn("页脚", md)
+            # 无意义的 figcaption（"img"）不重复输出
+            self.assertNotIn("\nimg\n", md)
+            # 图片落盘为 webp
+            with Image.open(folder / "01.webp") as im:
+                self.assertEqual(im.format, "WEBP")
+            self.assertNotIn("https://cdn.example.com/fail.png", [k for k in fetched if k is None])
+
+            # 引用 / 代码块（内容含 ``` 时用更长围栏）/ 表格 / 有序列表起始序号 / 分隔线
+            self.assertIn("> 引用第一行\n>\n> 引用第二行", md)
+            self.assertIn('````python\nprint("hello")\nprint("```")\n````', md)
+            self.assertIn("| 名称 | 说明 |\n| --- | --- |\n| a\\|b | **加粗**说明 |", md)
+            self.assertIn("3. 第三项\n4. 第四项", md)
+            self.assertIn("\n---\n", md)
+
+    def test_title_falls_back_to_og_then_h1_then_clean_title_tag(self):
+        html = "<html><head><title>只有标题标签_某站点</title></head><body><div class='content'><p>" + "正文" * 60 + "</p></div></body></html>"
+        with patch.object(ai.iu, "_fetch", lambda url: html), \
+             patch.object(ai.iu, "_throttle", lambda host: None):
+            art = ai.extract_article(html, URL)
+        self.assertEqual(art["title"], "只有标题标签")
+
+        html2 = "<html><head><title>页面名 - 某站点</title></head><body><article><h1>文章真正标题</h1><p>" + "正文" * 60 + "</p></article></body></html>"
+        with patch.object(ai.iu, "_fetch", lambda url: html2), \
+             patch.object(ai.iu, "_throttle", lambda host: None):
+            art2 = ai.extract_article(html2, URL)
+        self.assertEqual(art2["title"], "文章真正标题")
+
+    def test_page_without_content_raises_readable_error(self):
+        html = "<html><body><script>var a=1;</script><div>太短</div></body></html>"
+        with patch.object(ai.iu, "_fetch", lambda url: html), \
+             patch.object(ai.iu, "_throttle", lambda host: None):
+            with self.assertRaises(ai.AIError) as ctx:
+                ai.build_faithful_summary(url=URL, assets_dir=Path(tempfile.gettempdir()))
+        self.assertIn("没能从这个链接里提取到正文", str(ctx.exception))
+
+    def test_slug_for_url_is_ascii_safe_and_falls_back_to_hash(self):
+        self.assertEqual(ai.slug_for_url("https://www.example.com/a/b/post.html"),
+                         "example-com-a-b-post")
+        self.assertTrue(ai.slug_for_url("https://example.com/中文路径").startswith("example-com"))
+        self.assertTrue(ai.slug_for_url("https://example.com/").startswith("example-com"))
+
+
+class FaithfulTextAndUploadTest(unittest.TestCase):
+    def test_text_is_kept_verbatim_and_title_from_h1(self):
+        text = "# 我的 Redis 笔记\n\n## RDB\n\n原文**加粗**内容，\n- 列表一\n- 列表二"
+        draft = ai.build_faithful_summary(text=text, assets_dir=Path(tempfile.gettempdir()))
+        self.assertEqual(draft["title"], "我的 Redis 笔记")
+        self.assertEqual(draft["content"], text)
+        self.assertEqual(draft["warning"], "")
+
+    def test_plain_text_gets_title_heading_and_keeps_body(self):
+        text = "第一行就是标题\n\n正文内容保持不变"
+        draft = ai.build_faithful_summary(text=text)
+        self.assertEqual(draft["title"], "第一行就是标题")
+        self.assertEqual(draft["content"], "# 第一行就是标题\n\n" + text)
+
+    def test_uploaded_images_are_saved_in_order_as_webp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "article-assets"
+            drafts = ai.build_faithful_summary(
+                text="# 截图笔记\n\n手写内容",
+                uploads=[(png_bytes("red"), ".png", "1.png"),
+                         (png_bytes("blue"), ".png", "2.png")],
+                assets_dir=assets)
+            slug = ai.slug_for_text("截图笔记", "# 截图笔记\n\n手写内容")
+            self.assertEqual(drafts["title"], "截图笔记")
+            self.assertIn("手写内容", drafts["content"])
+            self.assertIn(f"![图1](/static/article-assets/{slug}/01.webp)", drafts["content"])
+            self.assertIn(f"![图2](/static/article-assets/{slug}/02.webp)", drafts["content"])
+            self.assertLess(drafts["content"].index("手写内容"),
+                            drafts["content"].index("01.webp"))
+            files = sorted(p.name for p in (assets / slug).iterdir())
+            self.assertEqual(files, ["01.webp", "02.webp"])
+
+    def test_upload_without_text_uses_fallback_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            draft = ai.build_faithful_summary(
+                uploads=[(png_bytes("green"), ".png", "only.png")],
+                assets_dir=Path(tmp) / "article-assets")
+            self.assertEqual(draft["title"], "未命名知识总结")
+            self.assertIn("![图1](/static/article-assets/notes-", draft["content"])
+
+
+class ChooseCategoryTest(unittest.TestCase):
+    CATS = [(1, "MySQL"), (2, "Redis")]
+
+    def test_fixed_category_wins_without_calling_model(self):
+        from app.ai import summary_importer as si
+        with patch.object(si, "classify_category",
+                          side_effect=AssertionError("不应调用模型")):
+            cid, warn = si.choose_category("任意", "正文", self.CATS, None, 2)
+        self.assertEqual((cid, warn), (2, ""))
+
+    def test_no_model_falls_back_to_first_category_with_warning(self):
+        from app.ai import summary_importer as si
+        cid, warn = si.choose_category("任意", "正文", self.CATS, [], 0)
+        self.assertEqual(cid, 1)
+        self.assertIn("未配置", warn)
+        self.assertIn("MySQL", warn)
+
+    def test_model_classifies_and_failure_falls_back(self):
+        from app.ai import summary_importer as si
+        with patch.object(si, "chat_messages",
+                          lambda *a, **kw: '{"category": "Redis"}'):
+            self.assertEqual(si.classify_category("Redis 持久化", "AOF", self.CATS, [("b", "k", "m")]), 2)
+        with patch.object(si, "chat_messages", side_effect=ai.AIError("连不上")):
+            cid, warn = si.choose_category("任意", "正文", self.CATS, [("b", "k", "m")], 0)
+        self.assertEqual(cid, 1)
+        self.assertIn("自动选择分类失败", warn)
+
+
+if __name__ == "__main__":
+    unittest.main()

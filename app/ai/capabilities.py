@@ -22,7 +22,8 @@ CAPABILITIES = [
         "key": "summary_importer",
         "name": "知识总结 AI 导入",
         "kind": "LLM 调用",
-        "desc": "把链接正文、粘贴文本或截图转录整理成一篇结构化 Markdown 知识总结，并从现有分类中挑选归属。",
+        "desc": "知识总结 AI 导入：AI 整理模式下把链接正文、粘贴文本或截图转录整理成一篇结构化 Markdown 知识总结；"
+                "忠实原文模式不改写正文，仅在自动选择分类时调用（未配置时默认归入第一个分类）。",
     },
     {
         "key": "importer_vision",
