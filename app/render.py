@@ -126,10 +126,24 @@ def detach_list_blocks(text: str | None) -> str:
     return "\n".join(out)
 
 
+# 图片展示尺寸约定：正文里写 ![alt](url#w=50px) / ![alt](url#w=30pct) 时，
+# 渲染成 <img> 去掉片段并补 style="width:..."（忠实原文导入用来还原原页面里被缩小的图标）
+_IMG_WIDTH_RE = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]*?)#w=(\d+(?:\.\d+)?)(px|pct)(")')
+
+
+def _apply_img_widths(html_text: str) -> str:
+    def repl(match: re.Match) -> str:
+        unit = "%" if match.group(4) == "pct" else "px"
+        width = f"{match.group(3)}{unit}"
+        return f'{match.group(1)}{match.group(2)}{match.group(5)} style="width:{width};max-width:100%"'
+
+    return _IMG_WIDTH_RE.sub(repl, html_text)
+
+
 def render_md(text: str | None) -> Markup:
     """把 Markdown 渲染成 HTML（编辑器预览与最终展示共用这一个函数）。"""
     with _render_lock:
-        return Markup(_md.render(detach_list_blocks(text)))
+        return Markup(_apply_img_widths(_md.render(detach_list_blocks(text))))
 
 
 # 目录只抓正文里的标题；Markdown 渲染关闭了原始 HTML，标题内只有 <code>/<em>/<a> 这类行内标签

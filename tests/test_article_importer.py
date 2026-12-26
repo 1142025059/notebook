@@ -188,6 +188,83 @@ class ExtractArticleTest(unittest.TestCase):
         self.assertTrue(ai.slug_for_url("https://example.com/").startswith("example-com"))
 
 
+class InlineStyleAndImageSizeTest(unittest.TestCase):
+    def _convert(self, body_html: str, image_map=None, title="样式测试文章"):
+        html = (
+            "<html><head><title>样式测试文章</title></head><body>"
+            f"<article class='markdown-body'><h1>{title}</h1>{body_html}"
+            "</article></body></html>"
+        )
+        with patch.object(ai.iu, "_fetch", lambda url: html), \
+             patch.object(ai.iu, "_throttle", lambda host: None), \
+             patch.object(ai, "_fetch_image_bytes",
+                          lambda key, referer="": (png_bytes("red"), "image/png")):
+            page = ai.fetch_article("https://example.com/posts/style.html")
+        return page["markdown"]
+
+    def test_style_bold_italic_strike_are_preserved(self):
+        md = self._convert(
+            "<p>🎈我们还在文末增加了读者<span style='font-weight: bold;'>互动环节</span>，"
+            "还有<span style='font-style: italic;'>斜体</span>和"
+            "<span style='text-decoration: line-through;'>删除</span>，"
+            "<span style='font-weight:bold;'>外层<span style='font-weight:bold;'>内层</span></span>，"
+            "<span style='font-weight: 600;'>半粗</span>，<span style='font-weight: 400;'>正常</span>。</p>"
+            "<p><a style='font-weight: bold;' href='/x'>加粗链接</a></p>"
+            "<p style='font-weight: bold;'>整段加粗的说明</p>"
+            "<h2><span style='font-weight: bold;'>标题里的粗体不重复标记</span></h2>"
+        )
+        self.assertIn("🎈我们还在文末增加了读者**互动环节**，", md)
+        self.assertIn("*斜体*", md)
+        self.assertIn("~~删除~~", md)
+        self.assertIn("**外层内层**", md)
+        self.assertIn("**半粗**", md)
+        self.assertIn("正常", md)
+        self.assertNotIn("**正常**", md)
+        self.assertNotIn("****", md)
+        self.assertIn("**[加粗链接](https://example.com/x)**", md)
+        self.assertIn("**整段加粗的说明**", md)
+        self.assertIn("## 标题里的粗体不重复标记", md)
+        self.assertNotIn("## **", md)
+
+    def test_small_flex_row_icon_keeps_width_and_stays_inline(self):
+        md = self._convert(
+            "<section style='display: flex;flex-flow: row;'>"
+            "  <section style='display: inline-block;width: auto;'>"
+            "    <section style='transform: rotateZ(15deg);'>"
+            "      <section style='text-align: center;'>"
+            "        <section style='display: inline-block;width: 50px;height: auto;'>"
+            "          <img data-src='https://cdn.example.com/star.gif' style='width: 100%;'>"
+            "        </section>"
+            "      </section>"
+            "    </section>"
+            "  </section>"
+            "  <section style='display: inline-block;width: auto;'>"
+            "    <section><p style='margin: 0px;'><span>点亮</span><span style='background-color: yellow;'>“☆”星标</span><span>，不错过推送内容~</span></p></section>"
+            "  </section>"
+            "</section>"
+        )
+        line = [l for l in md.split("\n") if "点亮" in l][0]
+        self.assertIn("/static/article-assets/example-com-posts-style/01.webp#w=50px) 点亮", line)
+        self.assertIn("“☆”星标，不错过推送内容~", line)
+
+    def test_image_width_is_rendered_as_style_and_stripped_from_src(self):
+        from app.render import render_md
+        html = str(render_md("![图1](/static/article-assets/a/01.webp#w=50px) 点亮\n\n"
+                             "![图2](/static/article-assets/a/02.webp#w=30pct)\n"))
+        self.assertIn('<img src="/static/article-assets/a/01.webp" style="width:50px;max-width:100%"', html)
+        self.assertIn('<img src="/static/article-assets/a/02.webp" style="width:30%;max-width:100%"', html)
+        self.assertNotIn("#w=", html)
+
+    def test_normal_large_image_has_no_width_fragment(self):
+        md = self._convert(
+            "<section style='width: 100%;'>"
+            "<img src='https://cdn.example.com/big.png' style='max-width: 100%;width: 100%;'>"
+            "</section>"
+        )
+        self.assertIn("![图1](/static/article-assets/example-com-posts-style/01.webp)", md)
+        self.assertNotIn("#w=", md)
+
+
 class ImageFrameTest(unittest.TestCase):
     def _animated_gif_with_blank_first_frame(self) -> bytes:
         from PIL import ImageDraw

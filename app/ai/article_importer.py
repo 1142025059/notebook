@@ -68,6 +68,17 @@ _IMAGE_EXT_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|bmp|avif)$", re.I)
 _IMAGE_BASENAME_NOISE = ("avatar", "logo", "icon", "emoji", "badge", "qrcode",
                          "favicon", "sprite")
 _FENCE_LINE_RE = re.compile(r"^\s*(```+|~~~+)")
+# 行内样式里的加粗 / 斜体 / 删除线（公众号等富文本编辑器常把加粗写成 font-weight: bold 的 span）
+_STYLE_BOLD_RE = re.compile(r"font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b", re.I)
+_STYLE_ITALIC_RE = re.compile(r"font-style\s*:\s*(?:italic|oblique)\b", re.I)
+_STYLE_STRIKE_RE = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
+_EMPHASIS_MARKERS = {"bold": "**", "italic": "*", "strike": "~~"}
+# 版面里被刻意缩小的图的展示宽度（px / 百分比）；max-width / min-width 不算
+_WIDTH_PX_RE = re.compile(r"(?<![a-z-])width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*px\b", re.I)
+_WIDTH_PCT_RE = re.compile(r"(?<![a-z-])width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*%", re.I)
+# flex 行里出现这些块级标签就不合并成一行（单层 <p> 允许，公众号常把行内文字包在带 margin:0 的 p 里）
+_FLEX_FORBIDDEN = {"h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table",
+                   "pre", "blockquote", "hr", "figure", "dl", "form", "iframe", "video"}
 
 
 # ---------- 容错更好的 HTML 树：自动闭合常见省略结束标签 ----------
@@ -542,14 +553,47 @@ def _store_images(keys: list[str], slug: str, page_url: str,
 
 # ---------- HTML → Markdown ----------
 
-def _wrap_emphasis(inner: str, marker: str) -> str:
+def _style_flags(node) -> set[str]:
+    style = node.attrs.get("style") or ""
+    flags: set[str] = set()
+    if _STYLE_BOLD_RE.search(style):
+        flags.add("bold")
+    if _STYLE_ITALIC_RE.search(style):
+        flags.add("italic")
+    if _STYLE_STRIKE_RE.search(style):
+        flags.add("strike")
+    return flags
+
+
+def _wrap_flags(inner: str, flags) -> str:
+    """给一段行内 Markdown 套上强调标记（加粗/斜体/删除线）。"""
+    if not flags or not inner or not inner.strip():
+        return inner
+    core = inner.strip()
+    # 纯图片不加粗（**![](..)** 不是合法强调）
+    if re.fullmatch(r"(?:!\[[^\]]*\]\([^)]*\)\s*)+", core):
+        return inner
     lead = " " if inner[:1].isspace() else ""
     trail = " " if inner[-1:].isspace() else ""
-    core = inner.strip()
-    if not core:
-        return inner
     core = re.sub(r"\s*\n\s*", " ", core)
-    return lead + marker + core + marker + trail
+    for name in ("strike", "italic", "bold"):
+        if name in flags:
+            marker = _EMPHASIS_MARKERS[name]
+            core = f"{marker}{core}{marker}"
+    return lead + core + trail
+
+
+def _is_flex_row(node) -> bool:
+    style = (node.attrs.get("style") or "").lower().replace(" ", "")
+    if "display:flex" not in style and "display:inline-flex" not in style:
+        return False
+    if "flex-direction:column" in style or "flex-flow:column" in style:
+        return False
+    return True
+
+
+def _fmt_num(value: float) -> str:
+    return str(int(value)) if float(value).is_integer() else f"{value:.1f}".rstrip("0").rstrip(".")
 
 
 def _fence_for(code: str) -> str:
@@ -565,9 +609,20 @@ class _MarkdownConverter:
         self.image_map = image_map
         self.title = title
         self.image_seq = 0
+        self._fmt: set[str] = set()          # 当前继承中的强调样式（bold/italic/strike）
+        self._parent: dict[int, iu._Node] = {}
 
     # --- 入口
     def render(self, container) -> str:
+        self._parent = {}
+
+        def remember(nd):
+            for ch in nd.children:
+                if isinstance(ch, iu._Node):
+                    self._parent[id(ch)] = nd
+                    remember(ch)
+
+        remember(container)
         body = self._blocks(container)
         body = self._fix_body_headings(body)
         return _normalize_markdown(body)
@@ -605,21 +660,33 @@ class _MarkdownConverter:
                 if isinstance(ch, iu._Node) and ch.tag == "img":
                     return self._image_md(ch)
             return ""
-        if tag in ("strong", "b"):
-            return _wrap_emphasis(self._inline_children(node), "**")
-        if tag in ("em", "i"):
-            return _wrap_emphasis(self._inline_children(node), "*")
-        if tag in ("del", "s", "strike"):
-            return _wrap_emphasis(self._inline_children(node), "~~")
         if tag == "code":
             return self._inline_code(node)
-        if tag == "a":
-            return self._inline_link(node)
-        if tag == "q":
-            inner = self._inline_children(node).strip()
-            return f"“{inner}”" if inner else ""
-        # span / font / sub / sup / mark / kbd 等：只保留里面的文字
-        return self._inline_children(node)
+        tag_flags: set[str] = set()
+        if tag in ("strong", "b"):
+            tag_flags.add("bold")
+        elif tag in ("em", "i"):
+            tag_flags.add("italic")
+        elif tag in ("del", "s", "strike"):
+            tag_flags.add("strike")
+        flags = tag_flags | _style_flags(node)
+        added = flags - self._fmt
+        prev = self._fmt
+        self._fmt = prev | flags
+        try:
+            if tag == "a":
+                inner = self._inline_link(node)
+            elif tag == "q":
+                core = self._inline_children(node).strip()
+                inner = f"“{core}”" if core else ""
+            else:
+                # span / font / sub / sup / mark / kbd / section 等：只保留里面的文字
+                inner = self._inline_children(node)
+        finally:
+            self._fmt = prev
+        if added and inner.strip():
+            return _wrap_flags(inner, added)
+        return inner
 
     def _inline_link(self, node) -> str:
         href_raw = (node.attrs.get("href") or "").strip()
@@ -688,10 +755,120 @@ class _MarkdownConverter:
         if alt.lower() in ("", "img", "image", "picture"):
             alt = f"图{self.image_seq}"
         alt = alt.replace("[", "(").replace("]", ")")
+        # 原页面把图刻意缩小显示（如 50px 的小图标）：用 #w= 片段带上展示宽度，
+        # 渲染时由 render.py 还原成 style="width:..."，不改变图片文件本身
+        width = self._display_width(node)
+        if width and "#" not in src:
+            src = f"{src}#w={width}"
         return f"\n![{alt}]({src})\n"
+
+    def _display_width(self, node) -> str:
+        """沿祖先找原页面给这张图设定的展示宽度；明显缩小的（<480px 且 <90%）才返回。
+
+        返回 "50px" / "30pct" 这类标记，正常大图返回空串。
+        """
+        cur = node
+        for _ in range(10):
+            if cur is None:
+                break
+            style = cur.attrs.get("style") or ""
+            match = _WIDTH_PX_RE.search(style)
+            if match:
+                px = float(match.group(1))
+                if 0 < px < 480:
+                    return _fmt_num(px) + "px"
+                if px >= 480:
+                    return ""
+            match = _WIDTH_PCT_RE.search(style)
+            if match:
+                pct = float(match.group(1))
+                if 0 < pct < 90:
+                    return _fmt_num(pct) + "pct"
+            if cur.tag == "img":
+                try:
+                    attr_w = float(cur.attrs.get("width") or 0)
+                except (TypeError, ValueError):
+                    attr_w = 0
+                if 0 < attr_w < 150:
+                    return _fmt_num(attr_w) + "px"
+            cur = self._parent.get(id(cur))
+        return ""
+
+    def _block_wrappable(self, segment: str) -> bool:
+        for line in segment.split("\n"):
+            stripped = line.lstrip()
+            if not stripped:
+                continue
+            if stripped.startswith(("#", "- ", "* ", "+ ", ">", "|", "```", "~~~", "![")):
+                return False
+            if re.match(r"^\d+\.\s", stripped):
+                return False
+        return True
+
+    def _wrap_flags_block(self, text: str, flags) -> str:
+        """块级容器带强调样式时按段落（逐行）套标记，标题/列表/表格/图片等结构块不动。"""
+        if not flags or not text.strip():
+            return text
+        out = []
+        for segment in text.split("\n\n"):
+            core = segment.strip("\n")
+            if not core.strip() or not self._block_wrappable(core):
+                out.append(segment)
+                continue
+            lines = [_wrap_flags(line, flags) if line.strip() else line
+                     for line in core.split("\n")]
+            out.append("\n".join(lines))
+        return "\n\n".join(out)
+
+    def _flex_row_should_flatten(self, node) -> bool:
+        """判断是不是「横向 flex 排列的小图标 + 短文字」（如公众号的点亮星标引导行）。"""
+        if not _is_flex_row(node):
+            return False
+        state = {"has_img": False, "text_len": 0, "paragraphs": 0}
+
+        def scan(nd, depth: int = 0) -> bool:
+            if depth > 6:
+                return False
+            for ch in nd.children:
+                if isinstance(ch, str):
+                    state["text_len"] += len(ch.strip())
+                    continue
+                if ch.tag in SKIP_TAGS or _is_noise(ch):
+                    continue
+                if ch.tag == "img":
+                    state["has_img"] = True
+                    continue
+                if ch.tag in _FLEX_FORBIDDEN:
+                    return False
+                if ch.tag == "p":
+                    state["paragraphs"] += 1
+                    if state["paragraphs"] > 1:
+                        return False
+                if not scan(ch, depth + 1):
+                    return False
+            return True
+
+        if not scan(node):
+            return False
+        return state["has_img"] and state["text_len"] <= 160
+
+    def _render_flex_row(self, node) -> str:
+        parts: list[str] = []
+        for ch in node.children:
+            if isinstance(ch, str):
+                text = self._clean_inline(self._text(ch))
+            else:
+                text = self._clean_inline(self._inline_node(ch))
+            if text:
+                parts.append(text)
+        return " ".join(parts)
 
     # --- 块级
     def _blocks(self, node, tight_lists: bool = False) -> str:
+        flags = _style_flags(node)
+        added = flags - self._fmt
+        prev = self._fmt
+        self._fmt = prev | flags
         blocks: list[str] = []
         buf: list[str] = []
 
@@ -701,38 +878,60 @@ class _MarkdownConverter:
             if text:
                 blocks.append(text)
 
-        for child in node.children:
-            if isinstance(child, str):
-                if child.strip() or buf:
-                    buf.append(self._text(child))
-                continue
-            if child.tag in SKIP_TAGS or _is_noise(child):
-                continue
-            if child.tag in INLINE_TAGS:
-                buf.append(self._inline_node(child))
-                continue
+        try:
+            for child in node.children:
+                if isinstance(child, str):
+                    if child.strip() or buf:
+                        buf.append(self._text(child))
+                    continue
+                if child.tag in SKIP_TAGS or _is_noise(child):
+                    continue
+                if child.tag in INLINE_TAGS:
+                    buf.append(self._inline_node(child))
+                    continue
+                flush()
+                block = self._block(child)
+                if block and block.strip():
+                    block = block.strip("\n")
+                    # 列表项里的嵌套列表紧贴上一块（不空行），保持紧凑列表结构
+                    if tight_lists and child.tag in ("ul", "ol") and blocks:
+                        blocks[-1] = blocks[-1].rstrip() + "\n" + block
+                    else:
+                        blocks.append(block)
             flush()
-            block = self._block(child)
-            if block and block.strip():
-                block = block.strip("\n")
-                # 列表项里的嵌套列表紧贴上一块（不空行），保持紧凑列表结构
-                if tight_lists and child.tag in ("ul", "ol") and blocks:
-                    blocks[-1] = blocks[-1].rstrip() + "\n" + block
-                else:
-                    blocks.append(block)
-        flush()
-        return "\n\n".join(b for b in blocks if b.strip())
+        finally:
+            self._fmt = prev
+        result = "\n\n".join(b for b in blocks if b.strip())
+        if added:
+            result = self._wrap_flags_block(result, added)
+        return result
 
     def _block(self, node) -> str:
         tag = node.tag
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-            text = self._clean_inline(self._inline_children(node))
+            # 标题本身已加粗：屏蔽掉内部 span 的 bold 样式，避免标题里出现 **
+            prev = self._fmt
+            self._fmt = prev | {"bold"} | _style_flags(node)
+            try:
+                text = self._clean_inline(self._inline_children(node))
+            finally:
+                self._fmt = prev
             text = text.replace("\n", " ")
             if not text:
                 return ""
             return "#" * int(tag[1]) + " " + text
         if tag == "p":
-            return self._clean_inline(self._inline_children(node))
+            flags = _style_flags(node)
+            added = flags - self._fmt
+            prev = self._fmt
+            self._fmt = prev | flags
+            try:
+                text = self._clean_inline(self._inline_children(node))
+            finally:
+                self._fmt = prev
+            if added and text:
+                text = self._wrap_flags_block(text, added)
+            return text
         if tag == "hr":
             return "---"
         if tag == "pre":
@@ -752,10 +951,18 @@ class _MarkdownConverter:
         if tag == "dl":
             return self._dl(node)
         if tag == "summary":
-            text = self._clean_inline(self._inline_children(node))
+            prev = self._fmt
+            self._fmt = prev | {"bold"}
+            try:
+                text = self._clean_inline(self._inline_children(node))
+            finally:
+                self._fmt = prev
             return f"**{text}**" if text else ""
         if tag in ("img", "picture") or tag in INLINE_TAGS:
             return self._clean_inline(self._inline_node(node))
+        # 横向 flex 行里的「小图 + 短文字」保持同一行，不拆成两段
+        if self._flex_row_should_flatten(node):
+            return self._render_flex_row(node)
         # div / section / article / details / main / header 等容器
         return self._blocks(node)
 
@@ -840,7 +1047,17 @@ class _MarkdownConverter:
                 if not isinstance(ch, iu._Node):
                     continue
                 if ch.tag in ("td", "th"):
-                    text = self._clean_inline(self._inline_children(ch)).replace("\n", " ")
+                    prev = self._fmt
+                    # 表头本来就加粗：屏蔽内部 bold 样式，不额外加 **；单元格自身 style 加粗才加
+                    extra = set() if ch.tag == "th" else _style_flags(ch)
+                    self._fmt = prev | ({"bold"} if ch.tag == "th" else set()) | _style_flags(ch)
+                    try:
+                        text = self._clean_inline(self._inline_children(ch)).replace("\n", " ")
+                    finally:
+                        self._fmt = prev
+                    added = extra - prev
+                    if added and text:
+                        text = _wrap_flags(text, added).strip()
                     cells.append(text.replace("|", r"\|"))
                 elif ch.tag not in ("table",):
                     cells.extend(cells_of(ch))
