@@ -199,16 +199,20 @@ class ImageFrameTest(unittest.TestCase):
                    disposal=2, loop=0, duration=50)
         return buf.getvalue()
 
-    def test_animated_gif_skips_transparent_first_frame(self):
+    def test_animated_gif_is_kept_as_animated_webp(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             name = ai._save_image(self._animated_gif_with_blank_first_frame(),
                                   "image/gif", folder, "01")
             self.assertEqual(name, "01.webp")
             with Image.open(folder / "01.webp") as im:
-                self.assertEqual(im.mode, "RGBA")
-                self.assertGreater(im.getchannel("A").getextrema()[1], 200)
-                self.assertLess(im.getchannel("A").getextrema()[0], 200)
+                self.assertTrue(getattr(im, "is_animated", False))
+                self.assertEqual(im.n_frames, 2)
+                visible = 0
+                for idx in range(im.n_frames):
+                    im.seek(idx)
+                    visible = max(visible, ai._visible_pixels(im.convert("RGBA")))
+                self.assertGreater(visible, 100)
 
     def test_fully_transparent_placeholder_is_skipped(self):
         buf = io.BytesIO()

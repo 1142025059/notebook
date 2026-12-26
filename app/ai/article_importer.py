@@ -35,6 +35,8 @@ MAX_CONTENT_CHARS = 1_000_000      # 与 summaries.MAX_SUMMARY_CONTENT 对齐
 MAX_IMAGES_PER_ARTICLE = 400       # 单篇文章最多下载的图片数（超过的保留原图链接）
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_TOTAL_BYTES = 300 * 1024 * 1024
+MAX_ANIM_FRAMES = 120              # 动图最多保留的帧数
+MAX_ANIM_PIXELS = 80_000_000       # 动图全帧像素预算（约 320MB 内存），超过退回静帧
 IMAGE_WORKERS = 6
 IMAGE_TIMEOUT = 20
 WEBP_QUALITY = 82
@@ -401,12 +403,49 @@ def _pick_frame(im):
     return best
 
 
+def _save_animated_webp(im, folder: Path, stem: str) -> str | None:
+    """把动图原样存成循环动画 webp（保留全部帧、每帧时长和循环次数）。
+
+    返回文件名；整张动图全是空白帧返回 None（占位图，调用方跳过）；
+    保存失败返回空串（调用方退回静帧）。
+    """
+    total = getattr(im, "n_frames", 1) or 1
+    count = min(total, MAX_ANIM_FRAMES)
+    frames = []
+    durations = []
+    best_visible = 0
+    total_px = im.size[0] * im.size[1]
+    for idx in range(count):
+        try:
+            im.seek(idx)
+        except EOFError:
+            break
+        frame = im.convert("RGBA")
+        frames.append(frame)
+        durations.append(max(20, int(im.info.get("duration") or 100)))
+        best_visible = max(best_visible, _visible_pixels(frame))
+    if not frames or best_visible < max(1, int(total_px * 0.005)):
+        return None
+    try:
+        path = folder / f"{stem}.webp"
+        loop = int(im.info.get("loop") or 0)
+        frames[0].save(path, "WEBP", save_all=True, append_images=frames[1:],
+                       duration=durations, loop=loop, quality=WEBP_QUALITY,
+                       method=4, minimize_size=True)
+        return path.name
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _save_image(data: bytes, ctype: str, folder: Path, stem: str,
                 fallback_ext: str = "") -> str | None:
-    """把图片统一转成 webp 存到 folder/<stem>.webp。
+    """把图片转成 webp 存到 folder/<stem>.webp。
 
-    动图取可见内容最多的一帧（避免全透明的首帧占位图变成空白图片，也能拿到完整画面）；
-    svg 原样存。返回文件名；纯空白占位图返回 None（调用方跳过该图）；
+    - 动图：保留为循环动画 webp（帧、时长、循环次数与原图一致）；
+      全透明的首帧占位图不会变成空白图片，整张全空白的占位图直接跳过；
+    - 静图：取自身，空白占位图跳过；
+    - svg：原样存。
+    返回文件名；纯空白占位图返回 None（调用方跳过该图）；
     无法落盘返回空串（调用方保留原图链接）。
     """
     head = data[:512].lstrip()[:200].lower()
@@ -416,6 +455,14 @@ def _save_image(data: bytes, ctype: str, folder: Path, stem: str,
         return path.name
     try:
         with Image.open(io.BytesIO(data)) as im:
+            frames = getattr(im, "n_frames", 1) or 1
+            if (frames > 1 and frames <= MAX_ANIM_FRAMES
+                    and frames * im.size[0] * im.size[1] <= MAX_ANIM_PIXELS):
+                animated = _save_animated_webp(im, folder, stem)
+                if animated is None:
+                    return None
+                if animated:
+                    return animated
             frame = _pick_frame(im)
         if frame is None:
             return None
