@@ -235,20 +235,22 @@
   </section>
 </div>
 
-{# 选中正文后右键弹出的选择菜单：问 AI（新会话）/ 问 AI；两者都自动设为问答模式 + 不召回 + 深度思考 #}
+{# 选中正文后右键弹出的选择菜单：问 AI（新会话）/ 问 AI / 添加批注；问 AI 两项都自动设为问答模式 + 不召回 + 深度思考 #}
 <div class="qa-ctx-menu" id="qa-ctx-menu" role="menu" aria-label="选中内容操作" hidden>
   <button type="button" class="qa-ctx-item" id="qa-ctx-new" role="menuitem"
           title="新建一个空白会话，并引用选中的内容提问（问答模式 · 不召回 · 深度思考）">问 AI（新会话）</button>
   <button type="button" class="qa-ctx-item" id="qa-ctx-current" role="menuitem"
           title="在当前会话里引用选中的内容提问（问答模式 · 不召回 · 深度思考）">问 AI</button>
+  <div class="qa-ctx-sep" role="separator"></div>
+  <button type="button" class="qa-ctx-item" id="qa-ctx-annot" role="menuitem"
+          title="给选中的内容添加一条批注">添加批注</button>
 </div>
 
 <script>
 
 // AI 问答弹窗：右下角固定入口 + 顶部「问 AI」都能打开；在正文里选中文字后
-// 右键先弹出选择菜单（问 AI（新会话）/ 问 AI），选中后以选中内容为上下文打开
-// 弹窗，并自动设为「问答模式 + 不召回 + 深度思考」，引用显示在输入框上方随问
-// 题一起发送。
+// 右键先弹出选择菜单（问 AI（新会话）/ 问 AI / 添加批注），选中后引用内容打开
+// 弹窗并自动设为「问答模式 + 不召回 + 深度思考」，或者给选中内容添加批注。
 (function () {
   var modal = document.getElementById('summary-qa');
   var fab = document.getElementById('qa-fab');
@@ -275,6 +277,7 @@
   var ctxMenu = document.getElementById('qa-ctx-menu');
   var ctxNewBtn = document.getElementById('qa-ctx-new');
   var ctxCurrentBtn = document.getElementById('qa-ctx-current');
+  var ctxAnnotBtn = document.getElementById('qa-ctx-annot');
 
   // ---- 对话模式（检索 / 问答）、策略、数量、深度思考每轮都可自由调整 ----
   // 检索模式只允许三种 RAG 策略（向量 / BM25 / 混合，默认混合），不调用模型；
@@ -455,6 +458,7 @@
   var lastFocus = null;
   var lastSelection = '';
   var lastSelectionAt = 0;
+  var lastAnnotPayload = null;
   var rightDownAt = 0;
 
   document.body.classList.add('has-qa-fab');
@@ -570,6 +574,13 @@
     }
   });
 
+  // 记下当前正文选区的批注定位信息（正文纯文本偏移 + 原文）；
+  // 批注模块只在知识总结详情页加载，其他页面返回 null。
+  function captureAnnotPayload() {
+    if (!window.nbSummaryAnnot || !window.nbSummaryAnnot.captureSelection) return null;
+    try { return window.nbSummaryAnnot.captureSelection(); } catch (_) { return null; }
+  }
+
   // 记住正文里最近一次有效选区：右键时即使选区刚被浏览器收起，也能接着用
   document.addEventListener('selectionchange', function () {
     var sel = window.getSelection();
@@ -581,6 +592,7 @@
     if (!el || !el.closest('.summary-article')) return;
     lastSelection = text;
     lastSelectionAt = Date.now();
+    lastAnnotPayload = captureAnnotPayload();
   });
 
   // 右键按下时先记下当前选区：个别浏览器会在弹出菜单前把选区收起
@@ -598,10 +610,12 @@
     if (!el || !article.contains(el)) return;
     lastSelection = text;
     lastSelectionAt = Date.now();
+    lastAnnotPayload = captureAnnotPayload();
   }, true);
 
-  // ---- 选中文字右键：先弹出选择菜单（问 AI（新会话）/ 问 AI），再按所选动作打开弹窗 ----
+  // ---- 选中文字右键：先弹出选择菜单（问 AI（新会话）/ 问 AI / 添加批注），再按所选动作执行 ----
   var ctxMenuText = '';
+  var ctxAnnotPayload = null;
   var newSessionPending = false;
   var chatBusy = false;
 
@@ -609,11 +623,13 @@
     if (!ctxMenu || ctxMenu.hidden) return;
     ctxMenu.hidden = true;
     ctxMenuText = '';
+    ctxAnnotPayload = null;
   }
 
-  function openCtxMenu(x, y, text) {
+  function openCtxMenu(x, y, text, annotPayload) {
     if (!ctxMenu) return;
     ctxMenuText = text;
+    ctxAnnotPayload = annotPayload || null;
     ctxMenu.hidden = false;
     // 先显示再量尺寸：贴着鼠标放，靠近视口右/下边缘时往里收，不超出屏幕
     var rect = ctxMenu.getBoundingClientRect();
@@ -665,6 +681,18 @@
       askWithSelection(text, false);
     });
   }
+  if (ctxAnnotBtn) {
+    ctxAnnotBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      var payload = ctxAnnotPayload;
+      closeCtxMenu();
+      if (!window.nbSummaryAnnot || !window.nbSummaryAnnot.openNew) {
+        window.alert('当前页面不支持批注');
+        return;
+      }
+      window.nbSummaryAnnot.openNew(payload);
+    });
+  }
   // 点击菜单外、滚动、缩放窗口或失焦时收起菜单
   document.addEventListener('mousedown', function (e) {
     if (!ctxMenu || ctxMenu.hidden) return;
@@ -688,18 +716,25 @@
     if (!target || !article.contains(target)) { closeCtxMenu(); return; }
     var sel = window.getSelection();
     var text = sel && !sel.isCollapsed ? sel.toString().trim() : '';
+    var annotPayload = null;
     if (text) {
       var node = sel.anchorNode;
       var el = node && (node.nodeType === 1 ? node : node.parentElement);
       if (!el || !article.contains(el)) { closeCtxMenu(); return; }
+      annotPayload = captureAnnotPayload();
+      if (!annotPayload && lastAnnotPayload && lastAnnotPayload.quote === text) {
+        annotPayload = lastAnnotPayload;
+      }
     } else if (lastSelection && rightDownAt && lastSelectionAt >= rightDownAt - 100) {
       text = lastSelection;   // 选区在右键瞬间被浏览器收起了，用刚才记下的那份
+      annotPayload = lastAnnotPayload && lastAnnotPayload.quote === text
+        ? lastAnnotPayload : null;
     } else {
       closeCtxMenu();
       return;
     }
     e.preventDefault();
-    openCtxMenu(e.clientX, e.clientY, text);
+    openCtxMenu(e.clientX, e.clientY, text, annotPayload);
   });
 
   // 从带 #summary-qa 锚点的链接进入时直接打开问答弹窗（普通表单提交的兼容路径）

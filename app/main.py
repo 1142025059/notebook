@@ -94,9 +94,12 @@ from .imports import (BatchError, approve_all_pending, approve_batch, approve_it
                       delete_item, get_batch_detail, list_batches,
                       list_pending_batches, reject_batch, save_item)
 from .summaries import (SummaryError, clear_summary_views, create_summary,
-                        get_summary, list_recent_summary_views, list_summaries,
+                        create_summary_annotation, delete_summary_annotation,
+                        get_summary, list_recent_summary_views,
+                        list_summaries, list_summary_annotations,
                         load_summary_categories, next_summary, prev_summary,
-                        record_summary_view, update_summary)
+                        record_summary_view, update_summary,
+                        update_summary_annotation)
 from .knowledge import (
     KnowledgeError,
     MAX_FILE_BYTES,
@@ -2217,6 +2220,17 @@ def summary_crawl_save(request: Request, category_id: int = Form(...),
     return redirect(f"/summaries/{summary_id}?created=1")
 
 
+class SummaryAnnotationIn(BaseModel):
+    start_offset: int = 0
+    end_offset: int = 0
+    quote: str = ""
+    note: str = ""
+
+
+class SummaryAnnotationUpdateIn(BaseModel):
+    note: str = ""
+
+
 @app.get("/summaries/{summary_id}")
 def summary_detail_page(request: Request, summary_id: int, back: str = ""):
     with db() as conn:
@@ -2228,6 +2242,7 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         # 「AI 问答」按需建会话：没问过就没有记录，页面照常能读
         qa_state = _summary_ask_page_state(
             conn, get_summary_ask_session(conn, summary_id))
+        annotations = [dict(row) for row in list_summary_annotations(conn, summary_id)]
         trash = trash_service.state(conn)
         # 「上一个 / 下一个」按列表页顺序取同分类的相邻两篇，没有就不显示按钮
         nxt = next_summary(conn, summary_id, summary["module_id"])
@@ -2257,7 +2272,57 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                                 "文中的关键设计权衡是什么？",
                                 "有哪些容易踩坑的地方？"],
                 qa_has_content=True,
+                annotations=annotations,
                 **qa_state)
+
+
+@app.get("/summaries/{summary_id}/annotations")
+def summary_annotations_list(summary_id: int):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        rows = [dict(row) for row in list_summary_annotations(conn, summary_id)]
+    return {"ok": True, "annotations": rows}
+
+
+@app.post("/summaries/{summary_id}/annotations")
+def summary_annotation_create(summary_id: int, body: SummaryAnnotationIn):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        try:
+            annotation = create_summary_annotation(
+                conn, summary_id, body.start_offset, body.end_offset,
+                body.quote, body.note)
+        except SummaryError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return {"ok": True, "annotation": annotation}
+
+
+@app.post("/summaries/{summary_id}/annotations/{annotation_id}/update")
+def summary_annotation_update(summary_id: int, annotation_id: int,
+                              body: SummaryAnnotationUpdateIn):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        try:
+            annotation = update_summary_annotation(
+                conn, summary_id, annotation_id, body.note)
+        except SummaryError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        if annotation is None:
+            return JSONResponse({"ok": False, "error": "批注不存在"}, status_code=404)
+    return {"ok": True, "annotation": annotation}
+
+
+@app.post("/summaries/{summary_id}/annotations/{annotation_id}/delete")
+def summary_annotation_delete(summary_id: int, annotation_id: int):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        if not delete_summary_annotation(conn, summary_id, annotation_id):
+            return JSONResponse({"ok": False, "error": "批注不存在"}, status_code=404)
+    return {"ok": True}
 
 
 @app.get("/summaries/{summary_id}/chunks")

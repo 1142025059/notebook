@@ -2769,6 +2769,101 @@ body.has-qa-fab .toast-host { bottom: 84px; }
 }
 .qa-ctx-item:hover,
 .qa-ctx-item:focus-visible { background: var(--ai-soft); color: var(--ai); outline: none; }
+.qa-ctx-sep { height: 1px; margin: 3px 4px; background: var(--border); }
+
+/* 知识总结批注：正文高亮块 + 添加 / 编辑批注弹窗 */
+.annot-mark {
+  background: #fff1b8;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+  transition: background .12s ease;
+}
+.annot-mark:hover { background: #ffe58f; }
+.annot-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.annot-modal[hidden] { display: none; }
+.annot-modal-backdrop { position: absolute; inset: 0; background: rgba(15, 23, 42, .42); }
+.annot-modal-panel {
+  position: relative;
+  width: min(520px, 100%);
+  max-height: calc(100vh - 32px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.annot-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px 12px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.annot-modal-head .section-title { margin: 0; font-size: 16px; }
+.annot-modal-body { padding: 14px 18px 4px; overflow-y: auto; }
+.annot-quote {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  max-height: 130px;
+  overflow-y: auto;
+  background: var(--surface-sunken);
+  border-left: 3px solid var(--ai);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.annot-note-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.annot-note {
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  padding: 9px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.6;
+  outline: none;
+}
+.annot-note:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.annot-error { margin: 8px 0 0; color: var(--bad); font-size: 12px; }
+.annot-modal-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 18px 14px;
+}
+.annot-modal-foot .spacer { flex: 1; }
+body.annot-modal-open { overflow: hidden; }
 body.qa-modal-open { overflow: hidden; }
 
 .qa-empty { margin: auto 0; padding: 8px 2px; }

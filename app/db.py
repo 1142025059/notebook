@@ -62,6 +62,22 @@ CREATE TABLE IF NOT EXISTS knowledge_summaries (
 );
 CREATE INDEX IF NOT EXISTS idx_summaries_module ON knowledge_summaries(module_id);
 
+-- 知识总结批注：选中正文的一段文字并写说明；start_offset / end_offset 是相对
+-- 渲染后 .md 正文纯文本（DOM textContent，JS 字符下标）的起止偏移，quote 存
+-- 选中原文用来校验 / 兜底重定位（正文改动后偏移对不上时按原文重新查找）。
+CREATE TABLE IF NOT EXISTS summary_annotations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    summary_id   INTEGER NOT NULL REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
+    start_offset INTEGER NOT NULL DEFAULT 0,
+    end_offset   INTEGER NOT NULL DEFAULT 0,
+    quote        TEXT NOT NULL DEFAULT '',
+    note         TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summary_annotations_summary
+    ON summary_annotations(summary_id, start_offset, id);
+
 -- 图库：顶层固定三类（scene/character/item），每类内部按名称建分类。
 CREATE TABLE IF NOT EXISTS gallery_categories (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

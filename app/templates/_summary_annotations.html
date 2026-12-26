@@ -1,0 +1,340 @@
+{# 知识总结批注：正文选中文字右键「添加批注」；保存后高亮原文，点击高亮可查看 / 编辑 / 删除 #}
+<div class="annot-modal" id="annot-modal" hidden>
+  <div class="annot-modal-backdrop" data-annot-close></div>
+  <section class="annot-modal-panel" role="dialog" aria-modal="true"
+           aria-labelledby="annot-modal-title" tabindex="-1">
+    <header class="annot-modal-head">
+      <h3 class="section-title" id="annot-modal-title">添加批注</h3>
+      <button type="button" class="qa-modal-close" id="annot-close"
+              aria-label="关闭批注" title="关闭（Esc）">×</button>
+    </header>
+    <div class="annot-modal-body">
+      <blockquote class="annot-quote" id="annot-quote"></blockquote>
+      <label class="annot-note-label" for="annot-note">批注内容</label>
+      <textarea class="annot-note" id="annot-note" rows="4" maxlength="5000"
+                placeholder="写下你的批注…"></textarea>
+      <p class="annot-error" id="annot-error" hidden></p>
+    </div>
+    <footer class="annot-modal-foot">
+      <button type="button" class="btn danger" id="annot-delete" hidden>删除批注</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn" id="annot-cancel">取消</button>
+      <button type="button" class="btn primary" id="annot-save">保存</button>
+    </footer>
+  </section>
+</div>
+
+<script>
+(function () {
+  var article = document.querySelector('.summary-article[data-summary-id]');
+  if (!article) return;
+  var md = article.querySelector('.md') || article;
+  var summaryId = article.getAttribute('data-summary-id');
+  var BASE_URL = '/summaries/' + summaryId + '/annotations';
+  var MAX_QUOTE = 5000;
+  var annotations = {{ annotations|tojson }};
+
+  var modal = document.getElementById('annot-modal');
+  var titleEl = document.getElementById('annot-modal-title');
+  var quoteEl = document.getElementById('annot-quote');
+  var noteEl = document.getElementById('annot-note');
+  var errorEl = document.getElementById('annot-error');
+  var deleteBtn = document.getElementById('annot-delete');
+  var saveBtn = document.getElementById('annot-save');
+  var cancelBtn = document.getElementById('annot-cancel');
+  var closeBtn = document.getElementById('annot-close');
+
+  // state: null / { mode: 'add', payload } / { mode: 'edit', id, quote, note }
+  var state = null;
+  var saving = false;
+
+  function showError(msg) {
+    errorEl.textContent = msg || '';
+    errorEl.hidden = !msg;
+  }
+
+  function openModal(next) {
+    state = next;
+    showError('');
+    saving = false;
+    titleEl.textContent = next.mode === 'edit' ? '编辑批注' : '添加批注';
+    quoteEl.textContent = next.quote || '';
+    noteEl.value = next.note || '';
+    deleteBtn.hidden = next.mode !== 'edit';
+    saveBtn.textContent = next.mode === 'edit' ? '保存修改' : '保存';
+    saveBtn.disabled = false;
+    deleteBtn.disabled = false;
+    modal.hidden = false;
+    document.body.classList.add('annot-modal-open');
+    setTimeout(function () {
+      noteEl.focus();
+      noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length);
+    }, 0);
+  }
+
+  function closeModal() {
+    if (modal.hidden) return;
+    modal.hidden = true;
+    document.body.classList.remove('annot-modal-open');
+    state = null;
+    saving = false;
+  }
+
+  // 选区到 .md 正文纯文本开头的字符偏移；和 Range.toString() 同一口径，和前端切片一致
+  function offsetAt(container, offset) {
+    var range = document.createRange();
+    range.selectNodeContents(md);
+    try { range.setEnd(container, offset); } catch (_) { return -1; }
+    return range.toString().length;
+  }
+
+  // 抓取当前正文选区，返回后端存库需要的 { start_offset, end_offset, quote }；
+  // 去掉选区首尾空白并同步收短偏移，保证 quote 和 [start_offset, end_offset) 对得上。
+  function captureSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    var range = sel.getRangeAt(0);
+    if (!range || !md.contains(range.startContainer) || !md.contains(range.endContainer)) return null;
+    var raw = sel.toString();
+    if (!raw.trim()) return null;
+    var start = offsetAt(range.startContainer, range.startOffset);
+    if (start < 0) return null;
+    var lead = raw.length - raw.replace(/^\s+/, '').length;
+    var tail = raw.length - raw.replace(/\s+$/, '').length;
+    var quote = raw.slice(lead, raw.length - tail);
+    if (!quote) return null;
+    return { start_offset: start + lead, end_offset: start + lead + quote.length, quote: quote };
+  }
+
+  // 正文渲染后只有文字节点和标签；高亮通过拆分文字节点包 <mark> 实现，不改 DOM 文本内容
+  function unwrapMarks() {
+    var marks = Array.prototype.slice.call(md.querySelectorAll('mark.annot-mark'));
+    if (!marks.length) return;
+    marks.forEach(function (mark) {
+      var parent = mark.parentNode;
+      if (!parent) return;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+    });
+    md.normalize();
+  }
+
+  // 偏移对不上（正文曾被编辑）时按原文 quote 找最接近原偏移的一处兜底重定位
+  function resolveAnnotations(fullText) {
+    var out = [];
+    annotations.forEach(function (a) {
+      var quote = a.quote || '';
+      if (!quote) return;
+      var start = Number(a.start_offset);
+      var end = Number(a.end_offset);
+      if (!(start >= 0 && end > start && fullText.slice(start, end) === quote)) {
+        var found = -1;
+        var best = -1;
+        var from = 0;
+        while (from <= fullText.length) {
+          var idx = fullText.indexOf(quote, from);
+          if (idx === -1) break;
+          var dist = Math.abs(idx - start);
+          if (best < 0 || dist < best) { best = dist; found = idx; }
+          from = idx + 1;
+        }
+        if (found < 0) return;
+        start = found;
+        end = found + quote.length;
+      }
+      out.push({ id: a.id, start: start, end: end, note: a.note || '' });
+    });
+    return out;
+  }
+
+  function applyMarks(resolved) {
+    if (!resolved.length) return;
+    var walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT, null);
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    var cursor = 0;
+    nodes.forEach(function (node) {
+      var text = node.nodeValue || '';
+      var len = text.length;
+      var nodeStart = cursor;
+      var nodeEnd = cursor + len;
+      cursor = nodeEnd;
+      if (!len) return;
+      var hasMark = resolved.some(function (ann) {
+        return ann.start < nodeEnd && ann.end > nodeStart;
+      });
+      if (!hasMark) return;
+      // 只在本节点内切分：节点内每个切点都来自批注边界，区间内要么整段高亮要么不高亮
+      var cuts = [nodeStart, nodeEnd];
+      resolved.forEach(function (ann) {
+        if (ann.start > nodeStart && ann.start < nodeEnd) cuts.push(ann.start);
+        if (ann.end > nodeStart && ann.end < nodeEnd) cuts.push(ann.end);
+      });
+      cuts = cuts.filter(function (v, i, arr) { return arr.indexOf(v) === i; })
+                 .sort(function (a, b) { return a - b; });
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < cuts.length - 1; i++) {
+        var a = cuts[i];
+        var b = cuts[i + 1];
+        if (b <= a) continue;
+        var slice = text.slice(a - nodeStart, b - nodeStart);
+        var active = resolved.filter(function (ann) {
+          return ann.start <= a && ann.end >= b;
+        });
+        if (active.length) {
+          var mark = document.createElement('mark');
+          mark.className = 'annot-mark';
+          mark.setAttribute('data-annot-id', String(active[0].id));
+          mark.setAttribute('data-annot-ids', active.map(function (x) { return x.id; }).join(','));
+          var tip = active.map(function (x) { return x.note; })
+                          .filter(Boolean).join(' / ');
+          if (tip) mark.title = tip + '（点击查看 / 编辑批注）';
+          mark.textContent = slice;
+          frag.appendChild(mark);
+        } else {
+          frag.appendChild(document.createTextNode(slice));
+        }
+      }
+      if (node.parentNode) node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function renderHighlights() {
+    unwrapMarks();
+    var fullText = md.textContent || '';
+    applyMarks(resolveAnnotations(fullText));
+  }
+
+  function openNew(payload) {
+    if (!payload || !payload.quote) {
+      window.alert('无法定位选中的内容，请重新选择文字后再试');
+      return;
+    }
+    if (payload.quote.length > MAX_QUOTE) {
+      window.alert('选中的内容过长（最多 ' + MAX_QUOTE + ' 字），请缩短选区后再试');
+      return;
+    }
+    openModal({ mode: 'add', payload: payload, quote: payload.quote, note: '' });
+  }
+
+  function openEdit(ann) {
+    openModal({ mode: 'edit', id: ann.id, quote: ann.quote || '', note: ann.note || '' });
+  }
+
+  function apiPost(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(body || {})
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || '请求失败，请稍后重试');
+        }
+        return data;
+      });
+    });
+  }
+
+  function saveAnnotation() {
+    if (saving || !state) return;
+    var note = noteEl.value.trim();
+    if (!note) {
+      showError('请填写批注内容');
+      noteEl.focus();
+      return;
+    }
+    showError('');
+    saving = true;
+    saveBtn.disabled = true;
+    deleteBtn.disabled = true;
+    var wasAdd = state.mode === 'add';
+    var editId = state.id;
+    var payload = state.payload;
+    var req = wasAdd
+      ? apiPost(BASE_URL, {
+          start_offset: payload.start_offset,
+          end_offset: payload.end_offset,
+          quote: payload.quote,
+          note: note
+        })
+      : apiPost(BASE_URL + '/' + editId + '/update', { note: note });
+    req.then(function (data) {
+      if (data.annotation) {
+        if (wasAdd) annotations.push(data.annotation);
+        else annotations = annotations.map(function (a) {
+          return Number(a.id) === Number(editId) ? data.annotation : a;
+        });
+      }
+      saving = false;
+      closeModal();
+      renderHighlights();
+      if (window.nbToast) window.nbToast('ok', '批注已保存');
+    }).catch(function (err) {
+      saving = false;
+      saveBtn.disabled = false;
+      deleteBtn.disabled = false;
+      showError((err && err.message) || '保存失败，请稍后重试');
+    });
+  }
+
+  function removeAnnotation() {
+    if (saving || !state || state.mode !== 'edit') return;
+    if (!window.confirm('删除这条批注？')) return;
+    showError('');
+    saving = true;
+    saveBtn.disabled = true;
+    deleteBtn.disabled = true;
+    var editId = state.id;
+    apiPost(BASE_URL + '/' + editId + '/delete', {}).then(function () {
+      annotations = annotations.filter(function (a) {
+        return Number(a.id) !== Number(editId);
+      });
+      saving = false;
+      closeModal();
+      renderHighlights();
+      if (window.nbToast) window.nbToast('ok', '批注已删除');
+    }).catch(function (err) {
+      saving = false;
+      saveBtn.disabled = false;
+      deleteBtn.disabled = false;
+      showError((err && err.message) || '删除失败，请稍后重试');
+    });
+  }
+
+  // 点击正文里的高亮块打开编辑弹窗（链接文字优先保持正常跳转）
+  md.addEventListener('click', function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    if (target.closest('a')) return;
+    var mark = target.closest('mark.annot-mark');
+    if (!mark) return;
+    var id = Number(mark.getAttribute('data-annot-id'));
+    var ann = annotations.filter(function (a) { return Number(a.id) === id; })[0];
+    if (ann) openEdit(ann);
+  });
+
+  saveBtn.addEventListener('click', saveAnnotation);
+  deleteBtn.addEventListener('click', removeAnnotation);
+  cancelBtn.addEventListener('click', closeModal);
+  closeBtn.addEventListener('click', closeModal);
+  modal.addEventListener('mousedown', function (e) {
+    if (e.target === modal || (e.target.classList && e.target.classList.contains('annot-modal-backdrop'))) {
+      closeModal();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (modal.hidden || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeModal();
+  }, true);
+
+  window.nbSummaryAnnot = {
+    captureSelection: captureSelection,
+    openNew: openNew
+  };
+
+  renderHighlights();
+})();
+</script>

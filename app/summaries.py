@@ -10,7 +10,7 @@ from .questions import get_category
 from .render import clean_empty_headings
 
 MAX_SUMMARY_TITLE = 2000
-MAX_SUMMARY_CONTENT = 100000
+MAX_SUMMARY_CONTENT = 1_000_000  # 与 imports.MAX_CONTENT 对齐，允许完整长章节单篇保存
 
 
 class SummaryError(ValueError):
@@ -180,6 +180,88 @@ def update_summary(conn, summary_id: int, module_id: int,
 
 def delete_summary(conn, summary_id: int) -> bool:
     cur = conn.execute("DELETE FROM knowledge_summaries WHERE id = ?", (summary_id,))
+    return cur.rowcount > 0
+
+
+# ---------- 批注：给正文里选中一段文字写说明 ----------
+
+MAX_ANNOTATION_QUOTE = 5000
+MAX_ANNOTATION_NOTE = 5000
+
+
+def _normalize_annotation_note(note: str) -> str:
+    note = (note or "").strip()
+    if not note:
+        raise SummaryError("批注内容不能为空")
+    if len(note) > MAX_ANNOTATION_NOTE:
+        raise SummaryError(f"批注内容不能超过 {MAX_ANNOTATION_NOTE} 个字符")
+    return note
+
+
+def list_summary_annotations(conn, summary_id: int) -> list:
+    return conn.execute(
+        """
+        SELECT id, summary_id, start_offset, end_offset, quote, note,
+               created_at, updated_at
+        FROM summary_annotations
+        WHERE summary_id = ?
+        ORDER BY start_offset ASC, id ASC
+        """,
+        (summary_id,),
+    ).fetchall()
+
+
+def get_summary_annotation(conn, summary_id: int, annotation_id: int):
+    return conn.execute(
+        "SELECT * FROM summary_annotations WHERE id = ? AND summary_id = ?",
+        (annotation_id, summary_id),
+    ).fetchone()
+
+
+def create_summary_annotation(conn, summary_id: int, start_offset: int,
+                              end_offset: int, quote: str, note: str) -> dict:
+    quote = (quote or "").strip()
+    if not quote:
+        raise SummaryError("选中的内容不能为空")
+    if len(quote) > MAX_ANNOTATION_QUOTE:
+        raise SummaryError(f"选中的内容不能超过 {MAX_ANNOTATION_QUOTE} 个字符")
+    note = _normalize_annotation_note(note)
+    try:
+        start = int(start_offset)
+        end = int(end_offset)
+    except (TypeError, ValueError):
+        raise SummaryError("批注位置无效")
+    if start < 0 or end <= start:
+        raise SummaryError("批注位置无效")
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO summary_annotations "
+        "(summary_id, start_offset, end_offset, quote, note, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (summary_id, start, end, quote, note, ts, ts),
+    )
+    row = get_summary_annotation(conn, summary_id, cur.lastrowid)
+    return dict(row)
+
+
+def update_summary_annotation(conn, summary_id: int, annotation_id: int,
+                              note: str):
+    if get_summary_annotation(conn, summary_id, annotation_id) is None:
+        return None
+    note = _normalize_annotation_note(note)
+    conn.execute(
+        "UPDATE summary_annotations SET note = ?, updated_at = ? "
+        "WHERE id = ? AND summary_id = ?",
+        (note, now(), annotation_id, summary_id),
+    )
+    return dict(get_summary_annotation(conn, summary_id, annotation_id))
+
+
+def delete_summary_annotation(conn, summary_id: int, annotation_id: int) -> bool:
+    cur = conn.execute(
+        "DELETE FROM summary_annotations WHERE id = ? AND summary_id = ?",
+        (annotation_id, summary_id),
+    )
     return cur.rowcount > 0
 
 
