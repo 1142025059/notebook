@@ -78,6 +78,20 @@ CREATE TABLE IF NOT EXISTS summary_annotations (
 CREATE INDEX IF NOT EXISTS idx_summary_annotations_summary
     ON summary_annotations(summary_id, start_offset, id);
 
+-- 知识总结段落分割：选中正文的一段文字着色标识（浅绿色），不携带任何说明内容，
+-- 独立于批注；offset 口径与 summary_annotations 相同，后续可在本表扩展用途。
+CREATE TABLE IF NOT EXISTS summary_segments (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    summary_id   INTEGER NOT NULL REFERENCES knowledge_summaries(id) ON DELETE CASCADE,
+    start_offset INTEGER NOT NULL DEFAULT 0,
+    end_offset   INTEGER NOT NULL DEFAULT 0,
+    quote        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_summary_segments_summary
+    ON summary_segments(summary_id, start_offset, id);
+
 -- 图库：顶层固定三类（scene/character/item），每类内部按名称建分类。
 CREATE TABLE IF NOT EXISTS gallery_categories (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

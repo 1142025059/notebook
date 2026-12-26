@@ -1,0 +1,224 @@
+{# 知识总结段落分割：正文选中文字右键「段落分割」，仅用浅绿色高亮选中内容（独立于批注） #}
+<script>
+(function () {
+  var article = document.querySelector('.summary-article[data-summary-id]');
+  if (!article) return;
+  var md = article.querySelector('.md') || article;
+  var summaryId = article.getAttribute('data-summary-id');
+  var BASE_URL = '/summaries/' + summaryId + '/segments';
+  var MAX_QUOTE = 5000;
+  var segments = {{ segments|tojson }};
+
+  // 选区到 .md 正文纯文本开头的字符偏移；和批注同口径，与 JS 字符串切片一致
+  function offsetAt(container, offset) {
+    var range = document.createRange();
+    range.selectNodeContents(md);
+    try { range.setEnd(container, offset); } catch (_) { return -1; }
+    return range.toString().length;
+  }
+
+  // 抓取当前正文选区，返回后端存库需要的 { start_offset, end_offset, quote }
+  function captureSelection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    var range = sel.getRangeAt(0);
+    if (!range || !md.contains(range.startContainer) || !md.contains(range.endContainer)) return null;
+    var raw = sel.toString();
+    if (!raw.trim()) return null;
+    var start = offsetAt(range.startContainer, range.startOffset);
+    if (start < 0) return null;
+    var lead = raw.length - raw.replace(/^\s+/, '').length;
+    var tail = raw.length - raw.replace(/\s+$/, '').length;
+    var quote = raw.slice(lead, raw.length - tail);
+    if (!quote) return null;
+    return { start_offset: start + lead, end_offset: start + lead + quote.length, quote: quote };
+  }
+
+  // 只拆 / 包 segment-mark，不影响正文文字内容和黄色的批注高亮
+  function unwrapSegments() {
+    var marks = Array.prototype.slice.call(md.querySelectorAll('mark.segment-mark'));
+    if (!marks.length) return;
+    marks.forEach(function (mark) {
+      var parent = mark.parentNode;
+      if (!parent) return;
+      while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+      parent.removeChild(mark);
+    });
+    md.normalize();
+  }
+
+  // 正文改过导致偏移对不上时，按原文 quote 找最接近原偏移的一处兜底重定位
+  function resolveSegments(fullText) {
+    var out = [];
+    segments.forEach(function (seg) {
+      var quote = seg.quote || '';
+      if (!quote) return;
+      var start = Number(seg.start_offset);
+      var end = Number(seg.end_offset);
+      if (!(start >= 0 && end > start && fullText.slice(start, end) === quote)) {
+        var found = -1;
+        var best = -1;
+        var from = 0;
+        while (from <= fullText.length) {
+          var idx = fullText.indexOf(quote, from);
+          if (idx === -1) break;
+          var dist = Math.abs(idx - start);
+          if (best < 0 || dist < best) { best = dist; found = idx; }
+          from = idx + 1;
+        }
+        if (found < 0) return;
+        start = found;
+        end = found + quote.length;
+      }
+      out.push({ id: seg.id, start: start, end: end });
+    });
+    return out;
+  }
+
+  function applySegments(resolved) {
+    if (!resolved.length) return;
+    var walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT, null);
+    var nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    var cursor = 0;
+    nodes.forEach(function (node) {
+      var text = node.nodeValue || '';
+      var len = text.length;
+      var nodeStart = cursor;
+      var nodeEnd = cursor + len;
+      cursor = nodeEnd;
+      if (!len) return;
+      var hasSeg = resolved.some(function (seg) {
+        return seg.start < nodeEnd && seg.end > nodeStart;
+      });
+      if (!hasSeg) return;
+      var cuts = [nodeStart, nodeEnd];
+      resolved.forEach(function (seg) {
+        if (seg.start > nodeStart && seg.start < nodeEnd) cuts.push(seg.start);
+        if (seg.end > nodeStart && seg.end < nodeEnd) cuts.push(seg.end);
+      });
+      cuts = cuts.filter(function (v, i, arr) { return arr.indexOf(v) === i; })
+                 .sort(function (a, b) { return a - b; });
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < cuts.length - 1; i++) {
+        var a = cuts[i];
+        var b = cuts[i + 1];
+        if (b <= a) continue;
+        var slice = text.slice(a - nodeStart, b - nodeStart);
+        var active = resolved.filter(function (seg) {
+          return seg.start <= a && seg.end >= b;
+        });
+        if (active.length) {
+          var mark = document.createElement('mark');
+          mark.className = 'segment-mark';
+          mark.setAttribute('data-segment-id', String(active[0].id));
+          mark.setAttribute('data-segment-ids', active.map(function (x) { return x.id; }).join(','));
+          mark.title = '段落分割（点击可取消）';
+          mark.textContent = slice;
+          frag.appendChild(mark);
+        } else {
+          frag.appendChild(document.createTextNode(slice));
+        }
+      }
+      if (node.parentNode) node.parentNode.replaceChild(frag, node);
+    });
+  }
+
+  function renderSegments() {
+    unwrapSegments();
+    var fullText = md.textContent || '';
+    applySegments(resolveSegments(fullText));
+  }
+
+  function toast(kind, text) {
+    if (window.nbToast) window.nbToast(kind, text);
+    else window.alert(text);
+  }
+
+  function createSegment(payload) {
+    return fetch(BASE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || '请求失败，请稍后重试');
+        }
+        return data;
+      });
+    });
+  }
+
+  // 右键「段落分割」：不需要填写任何内容，直接保存选区并渲染浅绿色高亮
+  function addSegment(payload) {
+    if (!payload || !payload.quote) {
+      toast('err', '无法定位选中的内容，请重新选择文字后再试');
+      return;
+    }
+    if (payload.quote.length > MAX_QUOTE) {
+      toast('err', '选中的内容过长（最多 ' + MAX_QUOTE + ' 字），请缩短选区后再试');
+      return;
+    }
+    createSegment({
+      start_offset: payload.start_offset,
+      end_offset: payload.end_offset,
+      quote: payload.quote
+    }).then(function (data) {
+      var seg = data.segment;
+      if (seg && !segments.some(function (s) { return Number(s.id) === Number(seg.id); })) {
+        segments.push(seg);
+      }
+      renderSegments();
+      if (data.existed) toast('ok', '这段内容已经标记过段落分割');
+      else toast('ok', '已标记为段落分割');
+    }).catch(function (err) {
+      toast('err', (err && err.message) || '段落分割失败，请稍后重试');
+    });
+  }
+
+  function removeSegment(id) {
+    return fetch(BASE_URL + '/' + id + '/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: '{}'
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || !data || !data.ok) {
+          throw new Error((data && data.error) || '请求失败，请稍后重试');
+        }
+        return data;
+      });
+    });
+  }
+
+  // 点击绿色高亮块：简单确认后取消这段段落分割（不弹批注内容框）
+  md.addEventListener('click', function (e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+    if (target.closest('a')) return;
+    var mark = target.closest('mark.segment-mark');
+    if (!mark) return;
+    // 重叠时若更近的一层是批注，交给批注的点击处理
+    var annotMark = target.closest('mark.annot-mark');
+    if (annotMark && mark.contains(annotMark)) return;
+    var id = Number(mark.getAttribute('data-segment-id'));
+    if (!segments.some(function (s) { return Number(s.id) === id; })) return;
+    if (!window.confirm('取消这段段落分割？')) return;
+    removeSegment(id).then(function () {
+      segments = segments.filter(function (s) { return Number(s.id) !== id; });
+      renderSegments();
+      toast('ok', '已取消段落分割');
+    }).catch(function (err) {
+      toast('err', (err && err.message) || '取消段落分割失败，请稍后重试');
+    });
+  });
+
+  window.nbSummarySegment = {
+    captureSelection: captureSelection,
+    add: addSegment
+  };
+
+  renderSegments();
+})();
+</script>

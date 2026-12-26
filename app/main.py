@@ -85,6 +85,7 @@ from .api import router as api_router
 from . import gallery as gallery_service
 from . import mcp_admin
 from . import promptgen as promptgen_service
+from . import segments as segment_service
 from . import similarity as similarity_service
 from . import summary_rag
 from . import trash as trash_service
@@ -2231,6 +2232,12 @@ class SummaryAnnotationUpdateIn(BaseModel):
     note: str = ""
 
 
+class SummarySegmentIn(BaseModel):
+    start_offset: int = 0
+    end_offset: int = 0
+    quote: str = ""
+
+
 @app.get("/summaries/{summary_id}")
 def summary_detail_page(request: Request, summary_id: int, back: str = ""):
     with db() as conn:
@@ -2243,6 +2250,7 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
         qa_state = _summary_ask_page_state(
             conn, get_summary_ask_session(conn, summary_id))
         annotations = [dict(row) for row in list_summary_annotations(conn, summary_id)]
+        segments = [dict(row) for row in segment_service.list_summary_segments(conn, summary_id)]
         trash = trash_service.state(conn)
         # 「上一个 / 下一个」按列表页顺序取同分类的相邻两篇，没有就不显示按钮
         nxt = next_summary(conn, summary_id, summary["module_id"])
@@ -2273,6 +2281,7 @@ def summary_detail_page(request: Request, summary_id: int, back: str = ""):
                                 "有哪些容易踩坑的地方？"],
                 qa_has_content=True,
                 annotations=annotations,
+                segments=segments,
                 **qa_state)
 
 
@@ -2322,6 +2331,38 @@ def summary_annotation_delete(summary_id: int, annotation_id: int):
             return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
         if not delete_summary_annotation(conn, summary_id, annotation_id):
             return JSONResponse({"ok": False, "error": "批注不存在"}, status_code=404)
+    return {"ok": True}
+
+
+@app.get("/summaries/{summary_id}/segments")
+def summary_segments_list(summary_id: int):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        rows = [dict(row) for row in segment_service.list_summary_segments(conn, summary_id)]
+    return {"ok": True, "segments": rows}
+
+
+@app.post("/summaries/{summary_id}/segments")
+def summary_segment_create(summary_id: int, body: SummarySegmentIn):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        try:
+            segment, existed = segment_service.create_summary_segment(
+                conn, summary_id, body.start_offset, body.end_offset, body.quote)
+        except segment_service.SegmentError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    return {"ok": True, "segment": segment, "existed": existed}
+
+
+@app.post("/summaries/{summary_id}/segments/{segment_id}/delete")
+def summary_segment_delete(summary_id: int, segment_id: int):
+    with db() as conn:
+        if get_summary(conn, summary_id) is None:
+            return JSONResponse({"ok": False, "error": "知识总结不存在"}, status_code=404)
+        if not segment_service.delete_summary_segment(conn, summary_id, segment_id):
+            return JSONResponse({"ok": False, "error": "段落分割不存在"}, status_code=404)
     return {"ok": True}
 
 

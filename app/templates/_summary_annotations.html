@@ -309,6 +309,9 @@
     if (target.closest('a')) return;
     var mark = target.closest('mark.annot-mark');
     if (!mark) return;
+    // 嵌套重叠时若最近一层是浅绿色的段落分割，不抢它的点击
+    var segmentMark = target.closest('mark.segment-mark');
+    if (segmentMark && mark.contains(segmentMark)) return;
     var id = Number(mark.getAttribute('data-annot-id'));
     var ann = annotations.filter(function (a) { return Number(a.id) === id; })[0];
     if (ann) openEdit(ann);

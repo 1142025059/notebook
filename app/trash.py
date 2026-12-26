@@ -219,6 +219,9 @@ def _summary_payload(conn, summary_id: int) -> dict:
         "annotations": _rows(
             conn, "SELECT * FROM summary_annotations WHERE summary_id = ? ORDER BY id",
             (summary_id,)),
+        "segments": _rows(
+            conn, "SELECT * FROM summary_segments WHERE summary_id = ? ORDER BY id",
+            (summary_id,)),
     }
     if session is not None:
         payload["qa_messages"] = _rows(
@@ -391,4 +394,6 @@ def _restore_summary(conn, payload: dict) -> tuple[int, bool]:
         )
     for item in payload.get("annotations") or []:
         _insert(conn, "summary_annotations", item, {"summary_id": summary_id})
+    for item in payload.get("segments") or []:
+        _insert(conn, "summary_segments", item, {"summary_id": summary_id})
     return summary_id, fallback

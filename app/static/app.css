@@ -2783,6 +2783,18 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   transition: background .12s ease;
 }
 .annot-mark:hover { background: #ffe58f; }
+/* 段落分割：独立于批注，仅用浅绿色高亮选中内容 */
+.segment-mark {
+  background: #d5f5df;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0 1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+  transition: background .12s ease;
+}
+.segment-mark:hover { background: #b8ecc9; }
 .annot-modal {
   position: fixed;
   inset: 0;
