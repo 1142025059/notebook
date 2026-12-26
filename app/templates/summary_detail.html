@@ -23,8 +23,8 @@
       {% if summary.source == 'mcp' %}
       <span class="badge badge-summary">MCP 入库</span>
       {{ ui.provenance(summary.agent, summary.model, '提交') }}
-      {% elif summary.source == 'ai' %}
-      <span class="badge badge-summary">AI 导入</span>
+      {% elif summary.source in ('crawl', 'ai') %}
+      <span class="badge badge-summary">内容爬取</span>
       {% elif summary.source %}
       <span class="badge">手动录入</span>
       {% endif %}

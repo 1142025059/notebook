@@ -162,7 +162,7 @@ def detach_list_blocks(text: str | None) -> str:
 
 
 # 图片展示尺寸约定：正文里写 ![alt](url#w=50px) / ![alt](url#w=30pct) / ![alt](url#w=50px~r=15deg) 时，
-# 渲染成 <img> 去掉片段并补 style="width:...;transform:rotate(...)"（忠实原文导入用来还原原页面里被缩小的图标）
+# 渲染成 <img> 去掉片段并补 style="width:...;transform:rotate(...)"（内容爬取用来还原原页面里被缩小的图标）
 _IMG_WIDTH_RE = re.compile(
     r'(<img\b[^>]*?\bsrc=")([^"]*?)#w=(\d+(?:\.\d+)?)(px|pct)(?:~r=(-?\d+(?:\.\d+)?)deg)?(")')
 _FIGURE_P_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>")

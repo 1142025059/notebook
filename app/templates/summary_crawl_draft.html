@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% import "_macros.html" as ui %}
 
-{% block title %}确认 AI 知识总结 · Notebook{% endblock %}
+{% block title %}确认并保存知识总结 · Notebook{% endblock %}
 {% block content %}
 <div class="breadcrumb">
   <a href="/summaries">知识总结</a>
   <span>/</span>
-  <a href="{{ import_url }}">AI 导入</a>
+  <a href="{{ crawl_url }}">内容爬取</a>
   <span>/</span>
   <span>确认并保存</span>
 </div>
@@ -14,24 +14,20 @@
 <div class="page-head">
   <div>
     <h1>确认并保存知识总结</h1>
-    <p class="muted">
-      {% if mode == 'faithful' %}已按原文忠实导入：内容、顺序、标题层级、目录与图片均保留原文（图片已保存到本地），保存前可直接检查修改分类、标题和 Markdown 正文。
-      {% else %}AI 已把素材整理成初稿，保存前可直接修改分类、标题和 Markdown 正文；保存后直接进入知识总结库。{% endif %}
-    </p>
+    <p class="muted">已按原文爬取：内容、顺序、标题层级、目录与图片均保留原文（图片已保存到本地），保存前可直接检查修改分类、标题和 Markdown 正文。</p>
   </div>
   <a class="btn ghost" href="{{ back }}">返回</a>
 </div>
 
 {{ ui.toasts([('err', error)]) }}
 
-{% if ai_warning %}
-<div class="ai-note">{{ ai_warning }}</div>
+{% if warning %}
+<div class="ai-note">{{ warning }}</div>
 {% endif %}
 
 {% if categories %}
-<form class="stack summary-form" method="post" action="/summaries/ai-import/save">
+<form class="stack summary-form" method="post" action="/summaries/crawl/save">
   <input type="hidden" name="back" value="{{ back }}">
-  <input type="hidden" name="mode" value="{{ mode or 'rewrite' }}">
   <label>分类
     <select name="category_id" required>
       {% for c in categories %}
@@ -48,7 +44,7 @@
               placeholder="支持 Markdown、代码块和表格">{{ content }}</textarea>
   </label>
   <div class="form-actions">
-    <span class="muted">保存后来源会标记为「AI 导入」，之后可随时编辑</span>
+    <span class="muted">保存后来源会标记为「内容爬取」，之后可随时编辑</span>
     <div class="btn-group">
       <a class="btn small ghost" href="{{ back }}">取消</a>
       <button class="btn primary" type="submit">保存知识总结</button>
@@ -57,7 +53,7 @@
 </form>
 {% else %}
 <div class="empty-state">
-  <p class="muted">还没有分类，请先回题库首页新建一个分类。</p>
+  <p class="muted">还没有分类，请先回知识总结首页新建一个分类。</p>
 </div>
 {% endif %}
 {% endblock %}

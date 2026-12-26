@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}内容爬取 · 知识总结 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/summaries">知识总结</a>
+  <span>/</span>
+  <span>内容爬取</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>内容爬取</h1>
+    <p class="muted">输入文章链接，按原文结构爬取为知识总结：保留标题层级、目录、正文顺序与图片（图片下载到本地），不改写、不调用模型；进入预览页检查后再保存。</p>
+  </div>
+  <a class="btn" href="{{ back }}">返回</a>
+</div>
+
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('err', error)]) }}
+
+{% if categories %}
+<form class="ai-form" method="post" action="/summaries/crawl">
+  <input type="hidden" name="back" value="{{ back }}">
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">文章链接</h2>
+      <span class="panel-note">只支持传入公开网页链接</span>
+    </div>
+    <div class="src">
+      <div class="src-head">
+        <span class="src-name">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"></path>
+            <path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"></path>
+          </svg>
+          文章链接
+        </span>
+        <span class="src-hint">支持牛客、知乎、掘金、CSDN、公众号等公开页面</span>
+      </div>
+      <div class="input-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M3.6 9h16.8M3.6 15h16.8"></path>
+          <path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"></path>
+        </svg>
+        <input type="url" name="url" value="{{ url }}" required
+               placeholder="https://example.com/article/…">
+      </div>
+      <p class="src-note">
+        会按原页面结构转换正文：标题层级、段落、目录、代码块、表格、行内格式和图片顺序都与原文一致，正文图片按顺序下载到本地保存。需要登录或纯靠 JS 渲染的页面可能抓不到正文。
+      </p>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">归档设置</h2>
+      <span class="panel-note">爬取后还能在预览页修改分类、标题和正文</span>
+    </div>
+    <div class="field">
+      <label for="summary-category">归档分类</label>
+      <select id="summary-category" name="category_id" required>
+        <option value="" {% if not selected_category %}selected{% endif %} disabled>请选择归档分类</option>
+        {% for c in categories %}
+        <option value="{{ c.id }}" {% if c.id == selected_category %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+  </section>
+
+  <div class="ai-actions">
+    <div class="ai-status" id="crawl-status">
+      <span class="spin"></span>
+      <span id="crawl-status-text">已发送爬取请求，正在处理… 已等待 0 秒</span>
+    </div>
+    <div class="ai-submit">
+      <span class="ai-summary">本次将爬取：1 个链接</span>
+      <button class="btn ai ai-submit-btn" type="submit">开始爬取</button>
+    </div>
+  </div>
+  <p class="ai-foot">内容爬取只做规则解析和图片本地化，不调用模型、不改写原文；保存前可检查并修改分类、标题和正文。</p>
+</form>
+
+<script>
+// 表单整页提交：提交瞬间进入「爬取中」状态（按钮禁用 + 转圈计时行），响应回来后浏览器跳走
+(function () {
+  var form = document.querySelector('.ai-form');
+  var btn = form.querySelector('button[type="submit"]');
+  var status = document.getElementById('crawl-status');
+  var statusText = document.getElementById('crawl-status-text');
+  form.addEventListener('submit', function () {
+    if (btn.disabled) return;   // 防重复提交
+    btn.disabled = true;
+    btn.textContent = '爬取中…';
+    status.classList.add('on');
+    var start = Date.now();
+    var tick = function () {
+      statusText.textContent = '正在抓取原文并下载图片… 已等待 ' +
+        Math.floor((Date.now() - start) / 1000) + ' 秒';
+    };
+    tick();
+    setInterval(tick, 1000);
+  });
+})();
+</script>
+{% else %}
+<div class="empty-state">
+  <p class="muted">还没有分类，请先回知识总结首页新建一个分类。</p>
+</div>
+{% endif %}
+{% endblock %}

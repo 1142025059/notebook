@@ -1,4 +1,4 @@
-"""知识总结「忠实原文导入」：HTML→Markdown 结构保留、图片本地化与文本/截图导入。"""
+"""知识总结「内容爬取」：HTML→Markdown 结构保留、图片本地化与只接受链接的约束。"""
 
 import io
 import tempfile
@@ -93,7 +93,7 @@ class ExtractArticleTest(unittest.TestCase):
             with patch.object(ai.iu, "_fetch", lambda url: ARTICLE_HTML), \
                  patch.object(ai.iu, "_throttle", lambda host: None), \
                  patch.object(ai, "_fetch_image_bytes", fake_fetch):
-                result = ai.build_faithful_summary(url=URL, assets_dir=assets)
+                result = ai.crawl_summary(URL, assets_dir=assets)
 
             md = result["content"]
             self.assertEqual(result["title"], "示例文章：忠实导入")
@@ -178,7 +178,7 @@ class ExtractArticleTest(unittest.TestCase):
         with patch.object(ai.iu, "_fetch", lambda url: html), \
              patch.object(ai.iu, "_throttle", lambda host: None):
             with self.assertRaises(ai.AIError) as ctx:
-                ai.build_faithful_summary(url=URL, assets_dir=Path(tempfile.gettempdir()))
+                ai.crawl_summary(URL, assets_dir=Path(tempfile.gettempdir()))
         self.assertIn("没能从这个链接里提取到正文", str(ctx.exception))
 
     def test_slug_for_url_is_ascii_safe_and_falls_back_to_hash(self):
@@ -336,8 +336,8 @@ class ImageFrameTest(unittest.TestCase):
                               lambda key, referer="": (buf.getvalue(), "image/png")
                               if key.endswith("blank.png")
                               else (png_bytes("navy"), "image/png")):
-                result = ai.build_faithful_summary(
-                    url="https://example.com/posts/blank.html", assets_dir=assets)
+                result = ai.crawl_summary(
+                    "https://example.com/posts/blank.html", assets_dir=assets)
             md = result["content"]
             self.assertNotIn("blank.png", md)
             self.assertNotIn("![占位]", md)
@@ -348,73 +348,19 @@ class ImageFrameTest(unittest.TestCase):
             self.assertIn(f"![真图](/static/article-assets/{slug}/01.webp)", md)
 
 
-class FaithfulTextAndUploadTest(unittest.TestCase):
-    def test_text_is_kept_verbatim_and_title_from_h1(self):
-        text = "# 我的 Redis 笔记\n\n## RDB\n\n原文**加粗**内容，\n- 列表一\n- 列表二"
-        draft = ai.build_faithful_summary(text=text, assets_dir=Path(tempfile.gettempdir()))
-        self.assertEqual(draft["title"], "我的 Redis 笔记")
-        self.assertEqual(draft["content"], text)
-        self.assertEqual(draft["warning"], "")
+class CrawlOnlyUrlTest(unittest.TestCase):
+    def test_missing_url_raises_readable_error(self):
+        for value in ("", "   ", None):
+            with self.assertRaises(ai.AIError) as ctx:
+                ai.crawl_summary(value)
+            self.assertIn("请填写要爬取的文章链接", str(ctx.exception))
 
-    def test_plain_text_gets_title_heading_and_keeps_body(self):
-        text = "第一行就是标题\n\n正文内容保持不变"
-        draft = ai.build_faithful_summary(text=text)
-        self.assertEqual(draft["title"], "第一行就是标题")
-        self.assertEqual(draft["content"], "# 第一行就是标题\n\n" + text)
-
-    def test_uploaded_images_are_saved_in_order_as_webp(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            assets = Path(tmp) / "article-assets"
-            drafts = ai.build_faithful_summary(
-                text="# 截图笔记\n\n手写内容",
-                uploads=[(png_bytes("red"), ".png", "1.png"),
-                         (png_bytes("blue"), ".png", "2.png")],
-                assets_dir=assets)
-            slug = ai.slug_for_text("截图笔记", "# 截图笔记\n\n手写内容")
-            self.assertEqual(drafts["title"], "截图笔记")
-            self.assertIn("手写内容", drafts["content"])
-            self.assertIn(f"![图1](/static/article-assets/{slug}/01.webp)", drafts["content"])
-            self.assertIn(f"![图2](/static/article-assets/{slug}/02.webp)", drafts["content"])
-            self.assertLess(drafts["content"].index("手写内容"),
-                            drafts["content"].index("01.webp"))
-            files = sorted(p.name for p in (assets / slug).iterdir())
-            self.assertEqual(files, ["01.webp", "02.webp"])
-
-    def test_upload_without_text_uses_fallback_title(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            draft = ai.build_faithful_summary(
-                uploads=[(png_bytes("green"), ".png", "only.png")],
-                assets_dir=Path(tmp) / "article-assets")
-            self.assertEqual(draft["title"], "未命名知识总结")
-            self.assertIn("![图1](/static/article-assets/notes-", draft["content"])
-
-
-class ChooseCategoryTest(unittest.TestCase):
-    CATS = [(1, "MySQL"), (2, "Redis")]
-
-    def test_fixed_category_wins_without_calling_model(self):
-        from app.ai import summary_importer as si
-        with patch.object(si, "classify_category",
-                          side_effect=AssertionError("不应调用模型")):
-            cid, warn = si.choose_category("任意", "正文", self.CATS, None, 2)
-        self.assertEqual((cid, warn), (2, ""))
-
-    def test_no_model_falls_back_to_first_category_with_warning(self):
-        from app.ai import summary_importer as si
-        cid, warn = si.choose_category("任意", "正文", self.CATS, [], 0)
-        self.assertEqual(cid, 1)
-        self.assertIn("未配置", warn)
-        self.assertIn("MySQL", warn)
-
-    def test_model_classifies_and_failure_falls_back(self):
-        from app.ai import summary_importer as si
-        with patch.object(si, "chat_messages",
-                          lambda *a, **kw: '{"category": "Redis"}'):
-            self.assertEqual(si.classify_category("Redis 持久化", "AOF", self.CATS, [("b", "k", "m")]), 2)
-        with patch.object(si, "chat_messages", side_effect=ai.AIError("连不上")):
-            cid, warn = si.choose_category("任意", "正文", self.CATS, [("b", "k", "m")], 0)
-        self.assertEqual(cid, 1)
-        self.assertIn("自动选择分类失败", warn)
+    def test_only_url_argument_is_supported(self):
+        import inspect
+        params = list(inspect.signature(ai.crawl_summary).parameters)
+        self.assertEqual(params, ["url", "assets_dir"])
+        with self.assertRaises(TypeError):
+            ai.crawl_summary(text="粘贴文本不再支持")
 
 
 if __name__ == "__main__":

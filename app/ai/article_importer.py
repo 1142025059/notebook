@@ -1,15 +1,9 @@
-"""知识总结「忠实原文导入」：把网页文章按原文转成 Markdown，并把正文图片存到本地。
+"""知识总结「内容爬取」：输入文章链接，把网页正文按原文结构转成 Markdown，并把正文图片存到本地。
 
-和 AI 整理（summary_importer）的分工：
-- AI 整理：模型提炼、改写成分节总结，输出通常比原文短；
-- 忠实原文（本模块）：不调模型改写，标题层级、段落、列表、表格、代码块、
-  引用、链接和原页面里的目录都按文档顺序原样转成 Markdown；正文图片按顺序
-  下载、统一转成 webp 存到 app/static/article-assets/<slug>/NN.webp，正文里
-  替换为本地地址（下载失败的保留原图链接并提示）；开头补一段来源信息
-  （来源 / 作者 / 发布时间 / 原文链接），与 MCP 导入的知识总结格式一致。
-
-只有 HTML 解析和图片下载，不需要配置模型；自动选分类时才会用到
-summary_importer 能力（未配置或失败时回退到第一个分类，不阻塞导入）。
+不调用模型、不改写正文：标题层级、段落、列表、表格、代码块、引用、链接和原页面里的目录
+都按文档顺序原样转成 Markdown；正文图片按顺序下载、统一转成 webp 存到
+app/static/article-assets/<slug>/NN.webp，正文里替换为本地地址（下载失败的保留原图链接并提示）；
+开头补一段来源信息（来源 / 作者 / 发布时间 / 原文链接），与 MCP 导入的知识总结格式一致。
 """
 
 from __future__ import annotations
@@ -1244,16 +1238,6 @@ def slug_for_url(url: str) -> str:
     return slug
 
 
-def slug_for_text(title: str, text: str = "") -> str:
-    ascii_words = re.findall(r"[a-z0-9]+", (title or "").lower())
-    if ascii_words:
-        slug = re.sub(r"-{2,}", "-", "-".join(ascii_words))[:60].strip("-")
-        if slug:
-            return "notes-" + slug
-    digest = hashlib.sha1(((title or "") + "\n" + (text or "")).encode("utf-8")).hexdigest()[:10]
-    return "notes-" + digest
-
-
 def _compose_article(title: str, meta: dict, url: str, body: str) -> str:
     lines: list[str] = []
     if meta.get("site"):
@@ -1282,7 +1266,7 @@ def extract_article(html: str, url: str) -> dict:
 
 
 def fetch_article(url: str, assets_dir: Path | None = None) -> dict:
-    """抓取链接 → 忠实原文 Markdown（图片下载到本地）、标题与提示信息。"""
+    """抓取链接 → 按原文结构转成的 Markdown（图片下载到本地）、标题与提示信息。"""
     normalized = iu._check_url(url)
     iu._throttle(urllib.parse.urlsplit(normalized).hostname or "")
     html = iu._fetch(normalized)
@@ -1319,96 +1303,21 @@ def fetch_article(url: str, assets_dir: Path | None = None) -> dict:
     }
 
 
-def _title_from_text(text: str) -> str:
-    match = re.match(r"^\s{0,3}#\s+(.+?)\s*$", text, re.M)
-    if match:
-        title = _clean_single_line(match.group(1).lstrip("# ").strip())
-        if title:
-            return title
-    for line in text.split("\n"):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        stripped = re.sub(r"^(?:>\s*)+", "", stripped)
-        stripped = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", stripped)
-        stripped = stripped.replace("**", "").replace("__", "").replace("`", "").strip()
-        if stripped:
-            return stripped[:80]
-    return "未命名知识总结"
+def crawl_summary(url: str, *, assets_dir: Path | None = None) -> dict:
+    """内容爬取：只接收文章链接，按原文转成 Markdown 并本地化图片。
 
-
-def build_faithful_summary(url: str = "", text: str = "",
-                           uploads: list[tuple[bytes, str, str]] | None = None,
-                           *, assets_dir: Path | None = None) -> dict:
-    """忠实原文导入：链接按原文转 Markdown（图片落盘），文本原样保留，上传图片顺序嵌入。
-
-    uploads 每项是 (bytes, 扩展名, 原文件名)。返回 {"title", "content", "warning"}。
+    返回 {"title", "content", "warning"}。
     """
     url = (url or "").strip()
-    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    uploads = list(uploads or [])
-    if not url and not text and not uploads:
-        raise AIError("请粘贴文本、填写链接或上传图片")
-
-    warnings: list[str] = []
-    parts: list[str] = []
-    title = ""
-    slug = ""
-    existing_images = 0
-
-    if url:
-        article = fetch_article(url, assets_dir=assets_dir)
-        title = article["title"]
-        slug = article["slug"]
-        existing_images = article["image_count"]
-        parts.append(article["markdown"])
-        warnings.extend(article["warnings"])
-
-    if text:
-        if not title:
-            title = _title_from_text(text)
-            slug = slug_for_text(title, text)
-            if re.match(r"^\s{0,3}#\s+\S", text):
-                parts.append(text)
-            else:
-                parts.append(f"# {title}\n\n{text}")
-        else:
-            # 链接 + 粘贴文本：链接原文在前，粘贴内容按原样接在后面
-            parts.append(text)
-
-    if not title:
-        title = "未命名知识总结"
-        digest = hashlib.sha1(b"".join(item[0][:4096] for item in uploads)).hexdigest()[:10]
-        slug = "notes-" + digest
-
-    if uploads:
-        folder = (Path(assets_dir) if assets_dir else ASSETS_DIR) / slug
-        folder.mkdir(parents=True, exist_ok=True)
-        blocks: list[str] = []
-        idx = existing_images
-        for raw, ext, filename in uploads:
-            idx += 1
-            ext = (ext or "").lower()
-            if ext == ".jpeg":
-                ext = ".jpg"
-            saved = _save_image(raw, "", folder, f"{idx:02d}", fallback_ext=ext)
-            if saved is None:
-                idx -= 1
-                warnings.append(f"图片「{filename}」是空白占位图，已跳过")
-                continue
-            if not saved:
-                idx -= 1
-                warnings.append(f"图片「{filename}」无法识别，已跳过")
-                continue
-            blocks.append(f"![图{idx}]({ASSETS_URL_PREFIX}/{slug}/{saved})")
-        if blocks:
-            parts.append("\n\n".join(blocks))
-
-    # 各段内容已各自规范化：链接原文保持原有元信息换行，粘贴文本原样保留，不再整体改写
-    content = "\n\n".join(part.strip("\n") for part in parts if part.strip())
-    if not content.strip():
-        raise AIError("没有可导入的内容")
+    if not url:
+        raise AIError("请填写要爬取的文章链接")
+    article = fetch_article(url, assets_dir=assets_dir)
+    content = article["markdown"]
     if len(content) > MAX_CONTENT_CHARS:
         raise AIError(f"原文约 {len(content)} 字，超过单篇知识总结上限 {MAX_CONTENT_CHARS} 字；"
-                      f"请拆成几篇分别导入")
-    return {"title": title, "content": content, "warning": "；".join(warnings)}
+                      f"请拆成几篇分别爬取")
+    return {
+        "title": article["title"],
+        "content": content,
+        "warning": "；".join(article["warnings"]),
+    }
