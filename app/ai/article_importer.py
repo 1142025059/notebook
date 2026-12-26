@@ -72,6 +72,10 @@ _FENCE_LINE_RE = re.compile(r"^\s*(```+|~~~+)")
 _STYLE_BOLD_RE = re.compile(r"font-weight\s*:\s*(?:bold|bolder|[6-9]00)\b", re.I)
 _STYLE_ITALIC_RE = re.compile(r"font-style\s*:\s*(?:italic|oblique)\b", re.I)
 _STYLE_STRIKE_RE = re.compile(r"text-decoration(?:-line)?\s*:[^;]*line-through", re.I)
+_STYLE_BG_RE = re.compile(
+    r"background-color\s*:\s*(#[0-9a-fA-F]{3,6}|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*[0-9.]+)?\s*\))", re.I)
+_STYLE_ROTATE_RE = re.compile(
+    r"(?:^|;)\s*(?:-webkit-|-moz-|-o-)?transform\s*:[^;]*\brotate(?:Z|z)?\(\s*(-?[0-9]+(?:\.[0-9]+)?)deg", re.I)
 _EMPHASIS_MARKERS = {"bold": "**", "italic": "*", "strike": "~~"}
 # 版面里被刻意缩小的图的展示宽度（px / 百分比）；max-width / min-width 不算
 _WIDTH_PX_RE = re.compile(r"(?<![a-z-])width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*px\b", re.I)
@@ -565,8 +569,42 @@ def _style_flags(node) -> set[str]:
     return flags
 
 
+def _style_background(node) -> str:
+    """行内高亮背景色（如公众号重点文字的黄色底）：返回 #rrggbb，灰/白/透明底忽略。"""
+    style = node.attrs.get("style") or ""
+    match = _STYLE_BG_RE.search(style)
+    if not match:
+        return ""
+    raw = match.group(1).strip()
+    alpha = 1.0
+    if raw.lower().startswith("#"):
+        hx = raw[1:]
+        if len(hx) == 3:
+            hx = "".join(c * 2 for c in hx)
+        try:
+            r, g, b = int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+        except ValueError:
+            return ""
+    else:
+        nums = re.findall(r"[0-9.]+", raw)
+        if len(nums) < 3:
+            return ""
+        try:
+            r, g, b = (int(float(x)) for x in nums[:3])
+            if len(nums) >= 4:
+                alpha = float(nums[3])
+        except ValueError:
+            return ""
+    if alpha <= 0.05:
+        return ""
+    # 无明显色相（灰/白/黑）的不算高亮
+    if max(r, g, b) - min(r, g, b) < 24:
+        return ""
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
 def _wrap_flags(inner: str, flags) -> str:
-    """给一段行内 Markdown 套上强调标记（加粗/斜体/删除线）。"""
+    """给一段行内 Markdown 套上强调标记（加粗/斜体/删除线/高亮底色）。"""
     if not flags or not inner or not inner.strip():
         return inner
     core = inner.strip()
@@ -580,6 +618,9 @@ def _wrap_flags(inner: str, flags) -> str:
         if name in flags:
             marker = _EMPHASIS_MARKERS[name]
             core = f"{marker}{core}{marker}"
+    for flag in flags:
+        if isinstance(flag, str) and flag.startswith("bg:"):
+            core = f"=={flag[3:]}|{core}=="
     return lead + core + trail
 
 
@@ -670,6 +711,9 @@ class _MarkdownConverter:
         elif tag in ("del", "s", "strike"):
             tag_flags.add("strike")
         flags = tag_flags | _style_flags(node)
+        bg = _style_background(node)
+        if bg:
+            flags.add("bg:" + bg)
         added = flags - self._fmt
         prev = self._fmt
         self._fmt = prev | flags
@@ -756,43 +800,56 @@ class _MarkdownConverter:
             alt = f"图{self.image_seq}"
         alt = alt.replace("[", "(").replace("]", ")")
         # 原页面把图刻意缩小显示（如 50px 的小图标）：用 #w= 片段带上展示宽度，
-        # 渲染时由 render.py 还原成 style="width:..."，不改变图片文件本身
-        width = self._display_width(node)
+        # 旋转过的（transform: rotateZ）带 &r=；渲染时由 render.py 还原成行内样式
+        width, rotation = self._display_style(node)
         if width and "#" not in src:
-            src = f"{src}#w={width}"
+            frag = f"#w={width}"
+            if rotation:
+                frag += f"~r={rotation}deg"
+            src = src + frag
         return f"\n![{alt}]({src})\n"
 
-    def _display_width(self, node) -> str:
-        """沿祖先找原页面给这张图设定的展示宽度；明显缩小的（<480px 且 <90%）才返回。
+    def _display_style(self, node) -> tuple[str, str]:
+        """沿祖先找原页面给这张图设定的展示宽度和旋转角度。
 
-        返回 "50px" / "30pct" 这类标记，正常大图返回空串。
+        宽度只保留明显缩小的（<480px 或 <90%），返回 ("50px"/"30pct"/"", "15"/"")。
         """
         cur = node
+        width = ""
+        rotation = ""
         for _ in range(10):
             if cur is None:
                 break
             style = cur.attrs.get("style") or ""
-            match = _WIDTH_PX_RE.search(style)
-            if match:
-                px = float(match.group(1))
-                if 0 < px < 480:
-                    return _fmt_num(px) + "px"
-                if px >= 480:
-                    return ""
-            match = _WIDTH_PCT_RE.search(style)
-            if match:
-                pct = float(match.group(1))
-                if 0 < pct < 90:
-                    return _fmt_num(pct) + "pct"
-            if cur.tag == "img":
+            if not width:
+                match = _WIDTH_PX_RE.search(style)
+                if match:
+                    px = float(match.group(1))
+                    if 0 < px < 480:
+                        width = _fmt_num(px) + "px"
+                    elif px >= 480:
+                        return "", ""
+                if not width:
+                    match = _WIDTH_PCT_RE.search(style)
+                    if match:
+                        pct = float(match.group(1))
+                        if 0 < pct < 90:
+                            width = _fmt_num(pct) + "pct"
+            if not rotation:
+                match = _STYLE_ROTATE_RE.search(style)
+                if match:
+                    deg = float(match.group(1))
+                    if abs(deg) >= 1:
+                        rotation = _fmt_num(deg)
+            if cur.tag == "img" and not width:
                 try:
                     attr_w = float(cur.attrs.get("width") or 0)
                 except (TypeError, ValueError):
                     attr_w = 0
                 if 0 < attr_w < 150:
-                    return _fmt_num(attr_w) + "px"
+                    width = _fmt_num(attr_w) + "px"
             cur = self._parent.get(id(cur))
-        return ""
+        return width, rotation
 
     def _block_wrappable(self, segment: str) -> bool:
         for line in segment.split("\n"):

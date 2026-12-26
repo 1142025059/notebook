@@ -1197,9 +1197,15 @@ details.aicap { padding: 0; }
   background: var(--bg);
   cursor: zoom-in;
 }
-/* 独占一行的图居中并上下留白；和文字混排的图保持行内，跟着基线走 */
-.md p > img:only-child,
-.md-preview-body p > img:only-child { display: block; margin: 14px auto; }
+/* 独占一行的图居中并上下留白；和文字混排的图保持行内，跟着基线走。
+   注意 :only-child 不把文本节点算作兄弟，所以同段的文字要靠 md-figure / md-inline-img 区分 */
+.md p.md-figure > img:not(.md-inline-img),
+.md-preview-body p.md-figure > img:not(.md-inline-img),
+.md p > img:only-child:not(.md-inline-img),
+.md-preview-body p > img:only-child:not(.md-inline-img) { display: block; margin: 14px auto; }
+/* 忠实原文导入的行内小图：还原原页面透明底、无边框的小图标 */
+.md img.md-inline-img,
+.md-preview-body img.md-inline-img { border: none; border-radius: 0; background: transparent; }
 .md img:hover,
 .md-preview-body img:hover { border-color: var(--muted); }
 

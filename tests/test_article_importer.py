@@ -239,21 +239,47 @@ class InlineStyleAndImageSizeTest(unittest.TestCase):
             "    </section>"
             "  </section>"
             "  <section style='display: inline-block;width: auto;'>"
-            "    <section><p style='margin: 0px;'><span>点亮</span><span style='background-color: yellow;'>“☆”星标</span><span>，不错过推送内容~</span></p></section>"
+            "    <section><p style='margin: 0px;'><span>点亮</span><span style='background-color: rgb(255, 209, 0);'>“☆”星标</span><span>，不错过推送内容~</span></p></section>"
             "  </section>"
             "</section>"
         )
         line = [l for l in md.split("\n") if "点亮" in l][0]
-        self.assertIn("/static/article-assets/example-com-posts-style/01.webp#w=50px) 点亮", line)
-        self.assertIn("“☆”星标，不错过推送内容~", line)
+        self.assertIn("/static/article-assets/example-com-posts-style/01.webp#w=50px~r=15deg) 点亮", line)
+        self.assertIn("==#ffd100|“☆”星标==，不错过推送内容~", line)
 
-    def test_image_width_is_rendered_as_style_and_stripped_from_src(self):
+    def test_background_highlight_and_nested_bold_are_preserved(self):
+        md = self._convert(
+            "<p><span style='background-color: rgb(255, 195, 0);font-weight: bold;'>一、Agent评测是什么</span></p>"
+            "<p><span style='background-color: rgb(240, 240, 240);'>灰底不算高亮</span></p>"
+            "<p>" + "这是一段足够长的正文内容，用来满足正文最小长度要求，确保文章能被正常提取。" * 3 + "</p>"
+        )
+        self.assertIn("==#ffc300|**一、Agent评测是什么**==", md)
+        self.assertIn("灰底不算高亮", md)
+        self.assertNotIn("灰底不算高亮==", md)
+        self.assertNotIn("|灰底", md)
+
+    def test_image_width_and_rotation_render_as_inline_style(self):
         from app.render import render_md
-        html = str(render_md("![图1](/static/article-assets/a/01.webp#w=50px) 点亮\n\n"
+        html = str(render_md("![图1](/static/article-assets/a/01.webp#w=50px~r=15deg) 点亮\n\n"
                              "![图2](/static/article-assets/a/02.webp#w=30pct)\n"))
-        self.assertIn('<img src="/static/article-assets/a/01.webp" style="width:50px;max-width:100%"', html)
-        self.assertIn('<img src="/static/article-assets/a/02.webp" style="width:30%;max-width:100%"', html)
+        self.assertIn('<img src="/static/article-assets/a/01.webp" class="md-inline-img" '
+                      'style="width:50px;max-width:100%;transform:rotate(15deg)"', html)
+        self.assertIn('<img src="/static/article-assets/a/02.webp" class="md-inline-img" '
+                      'style="width:30%;max-width:100%"', html)
         self.assertNotIn("#w=", html)
+        # 和文字同段的图保持行内，不会被包成独占一行的 md-figure
+        self.assertIn('alt="图1"> 点亮</p>', html)
+        self.assertIn('<p class="md-figure"><img', html)
+
+    def test_mark_syntax_renders_highlight_and_keeps_raw_html_disabled(self):
+        from app.render import render_md
+        self.assertIn('<mark style="background-color: #ffc300">重点</mark>',
+                      str(render_md("==#ffc300|重点==")))
+        self.assertIn('<mark style="background-color: #ffd100">默认</mark>',
+                      str(render_md("==默认==")))
+        # 没有配对或带空格的 == 保持原样
+        self.assertIn("a == b", str(render_md("a == b")))
+        self.assertIn("&lt;script&gt;", str(render_md("<script>alert(1)</script>")))
 
     def test_normal_large_image_has_no_width_fragment(self):
         md = self._convert(

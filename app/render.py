@@ -61,6 +61,41 @@ def _link_open(self, tokens, idx, options, env):
 
 _md.add_render_rule("link_open", _link_open)
 
+
+# 行内高亮：==文字== 默认黄色底，==#ffc300|文字== 指定底色（忠实原文导入用来还原
+# 公众号重点文字的背景色；原始 HTML 仍关闭，只解析这一种受控语法）
+def _mark_inline(state, silent: bool) -> bool:
+    src = state.src
+    pos = state.pos
+    if not src.startswith("==", pos):
+        return False
+    end = src.find("==", pos + 2)
+    if end < 0 or end == pos + 2:
+        return False
+    content = src[pos + 2:end]
+    if "\n" in content or not content.strip():
+        return False
+    color = ""
+    if content.startswith("#"):
+        bar = content.find("|")
+        if bar > 0 and re.fullmatch(r"[0-9a-fA-F]{3,6}", content[1:bar]):
+            color = "#" + content[1:bar]
+            content = content[bar + 1:]
+    if not content.strip() or content[:1].isspace() or content[-1:].isspace():
+        return False
+    if not silent:
+        open_tok = state.push("mark_open", "mark", 1)
+        open_tok.attrSet("style", f"background-color: {color or '#ffd100'}")
+        open_tok.markup = "=="
+        state.md.inline.parse(content, state.md, state.env, state.tokens)
+        close_tok = state.push("mark_close", "mark", -1)
+        close_tok.markup = "=="
+    state.pos = end + 2
+    return True
+
+
+_md.inline.ruler.before("emphasis", "mark", _mark_inline)
+
 # markdown-it-py 的 render 是纯函数调用，但官方未承诺实例线程安全，预览会并发，加锁兜底
 _render_lock = threading.Lock()
 
@@ -126,16 +161,21 @@ def detach_list_blocks(text: str | None) -> str:
     return "\n".join(out)
 
 
-# 图片展示尺寸约定：正文里写 ![alt](url#w=50px) / ![alt](url#w=30pct) 时，
-# 渲染成 <img> 去掉片段并补 style="width:..."（忠实原文导入用来还原原页面里被缩小的图标）
-_IMG_WIDTH_RE = re.compile(r'(<img\b[^>]*?\bsrc=")([^"]*?)#w=(\d+(?:\.\d+)?)(px|pct)(")')
+# 图片展示尺寸约定：正文里写 ![alt](url#w=50px) / ![alt](url#w=30pct) / ![alt](url#w=50px~r=15deg) 时，
+# 渲染成 <img> 去掉片段并补 style="width:...;transform:rotate(...)"（忠实原文导入用来还原原页面里被缩小的图标）
+_IMG_WIDTH_RE = re.compile(
+    r'(<img\b[^>]*?\bsrc=")([^"]*?)#w=(\d+(?:\.\d+)?)(px|pct)(?:~r=(-?\d+(?:\.\d+)?)deg)?(")')
+_FIGURE_P_RE = re.compile(r"<p>\s*(<img\b[^>]*>)\s*</p>")
 
 
 def _apply_img_widths(html_text: str) -> str:
     def repl(match: re.Match) -> str:
         unit = "%" if match.group(4) == "pct" else "px"
-        width = f"{match.group(3)}{unit}"
-        return f'{match.group(1)}{match.group(2)}{match.group(5)} style="width:{width};max-width:100%"'
+        styles = [f"width:{match.group(3)}{unit}", "max-width:100%"]
+        if match.group(5):
+            styles.append(f"transform:rotate({match.group(5)}deg)")
+        return (f'{match.group(1)}{match.group(2)}{match.group(6)}'
+                f' class="md-inline-img" style="{";".join(styles)}"')
 
     return _IMG_WIDTH_RE.sub(repl, html_text)
 
@@ -143,7 +183,10 @@ def _apply_img_widths(html_text: str) -> str:
 def render_md(text: str | None) -> Markup:
     """把 Markdown 渲染成 HTML（编辑器预览与最终展示共用这一个函数）。"""
     with _render_lock:
-        return Markup(_apply_img_widths(_md.render(detach_list_blocks(text))))
+        html_text = _apply_img_widths(_md.render(detach_list_blocks(text)))
+    # 独占一段的图片标记出来，样式上居中留白；和文字同一段的图片保持行内
+    html_text = _FIGURE_P_RE.sub(r'<p class="md-figure">\1</p>', html_text)
+    return Markup(html_text)
 
 
 # 目录只抓正文里的标题；Markdown 渲染关闭了原始 HTML，标题内只有 <code>/<em>/<a> 这类行内标签
