@@ -16,7 +16,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -1956,65 +1956,155 @@ def summary_history_clear():
 
 
 @app.get("/summaries/chunks")
-def summary_chunks_page(request: Request, q: str = ""):
+def summary_chunks_page(request: Request, q: str = "", category: int = 0,
+                        status: str = "", page_number: int = Query(1, alias="page")):
     """分块管理：总览全部知识总结使用的分块策略、分块结果与召回支持信息。
 
     与单篇弹窗、题目召回共用 summary_rag.parse_units / split_rule，不另存一份切块结果。
+    支持标题/分类搜索、按知识库分类与分块状态筛选，以及每页 10 条分页。
     """
     keyword = (q or "").strip()
     keyword_lower = keyword.lower()
+    page_size = 10
     with db() as conn:
         rows = conn.execute(
-            "SELECT s.id, s.title, s.content, s.updated_at, m.name AS category_name "
+            "SELECT s.id, s.title, s.content, s.updated_at, s.module_id, "
+            "m.name AS category_name "
             "FROM knowledge_summaries s LEFT JOIN modules m ON m.id = s.module_id "
             "ORDER BY s.updated_at DESC, s.id DESC"
         ).fetchall()
-    items = []
+        categories = load_summary_categories(conn)
+    valid_category_ids = {c["id"] for c in categories}
+    category_id = category if category in valid_category_ids else 0
+    status_filter = status if status in ("chunked", "unchunked") else ""
+
+    # 全量计算一次：统计卡片看全库，表格按条件筛选后再分页
+    all_items = []
     for row in rows:
         category_name = row["category_name"] or "未分类"
-        if keyword_lower and (
-            keyword_lower not in (row["title"] or "").lower()
-            and keyword_lower not in category_name.lower()
-        ):
-            continue
         content = row["content"] or ""
         units = summary_rag.parse_units(content)
         rule = summary_rag.split_rule(content)
         chunk_chars = sum(len(unit["content"]) for unit in units)
-        items.append({
+        chunk_count = len(units)
+        all_items.append({
             "id": row["id"],
+            "module_id": row["module_id"],
             "title": row["title"],
             "category_name": category_name,
             "updated_at": row["updated_at"] or "",
             "rule": rule,
-            "chunk_count": len(units),
+            "chunked": chunk_count > 0,
+            "chunk_count": chunk_count,
             "content_chars": len(content),
             "chunk_chars": chunk_chars,
             "lost_chars": max(0, len(content) - chunk_chars),
         })
-    title_heading = sum(
-        1 for item in items
-        if item["rule"]["mode"] == "heading" and item["rule"]["level"] == 3
+
+    total_docs = len(all_items)
+    chunked_docs = sum(1 for item in all_items if item["chunked"])
+    unchunked_docs = total_docs - chunked_docs
+    total_chunks = sum(item["chunk_count"] for item in all_items)
+    h3_docs = sum(
+        1 for item in all_items
+        if item["chunked"] and item["rule"]["mode"] == "heading"
+        and item["rule"]["level"] == 3
     )
-    h2_heading = sum(
-        1 for item in items
-        if item["rule"]["mode"] == "heading" and item["rule"]["level"] == 2
+    h2_docs = sum(
+        1 for item in all_items
+        if item["chunked"] and item["rule"]["mode"] == "heading"
+        and item["rule"]["level"] == 2
     )
-    paragraph_docs = sum(1 for item in items if item["rule"]["mode"] == "paragraph")
+    paragraph_docs = sum(
+        1 for item in all_items
+        if item["chunked"] and item["rule"]["mode"] == "paragraph"
+    )
+
+    filtered = []
+    for item in all_items:
+        if keyword_lower and (
+            keyword_lower not in (item["title"] or "").lower()
+            and keyword_lower not in item["category_name"].lower()
+        ):
+            continue
+        if category_id and item["module_id"] != category_id:
+            continue
+        if status_filter == "chunked" and not item["chunked"]:
+            continue
+        if status_filter == "unchunked" and item["chunked"]:
+            continue
+        filtered.append(item)
+
+    total_filtered = len(filtered)
+    filtered_chunked = sum(1 for item in filtered if item["chunked"])
+    filtered_unchunked = total_filtered - filtered_chunked
+    total_pages = max(1, (total_filtered + page_size - 1) // page_size)
+    current_page = max(1, min(page_number, total_pages))
+    start = (current_page - 1) * page_size
+    page_items = filtered[start:start + page_size]
+
+    def chunk_page_url(target_page: int) -> str:
+        params = []
+        if keyword:
+            params.append(("q", keyword))
+        if category_id:
+            params.append(("category", category_id))
+        if status_filter:
+            params.append(("status", status_filter))
+        if target_page > 1:
+            params.append(("page", target_page))
+        return "/summaries/chunks" + ("?" + urlencode(params) if params else "")
+
+    if total_pages <= 9:
+        page_numbers = list(range(1, total_pages + 1))
+    else:
+        page_numbers = sorted({
+            n for n in (1, total_pages, current_page - 1, current_page, current_page + 1)
+            if 1 <= n <= total_pages
+        })
+    page_links = []
+    previous_number = 0
+    for number in page_numbers:
+        if previous_number and number - previous_number > 1:
+            page_links.append({"gap": True})
+        page_links.append({
+            "n": number,
+            "url": chunk_page_url(number),
+            "current": number == current_page,
+        })
+        previous_number = number
+
     return page(
         request,
         "summary_chunks.html",
-        items=items,
+        items=page_items,
         q=keyword,
-        total_docs=len(items),
-        total_chunks=sum(item["chunk_count"] for item in items),
-        total_content_chars=sum(item["content_chars"] for item in items),
-        total_chunk_chars=sum(item["chunk_chars"] for item in items),
-        total_lost_chars=sum(item["lost_chars"] for item in items),
-        h3_docs=title_heading,
-        h2_docs=h2_heading,
+        category_id=category_id,
+        status_filter=status_filter,
+        categories=categories,
+        has_filters=bool(keyword or category_id or status_filter),
+        total_docs=total_docs,
+        chunked_docs=chunked_docs,
+        unchunked_docs=unchunked_docs,
+        total_chunks=total_chunks,
+        total_content_chars=sum(item["content_chars"] for item in all_items),
+        total_chunk_chars=sum(item["chunk_chars"] for item in all_items),
+        total_lost_chars=sum(item["lost_chars"] for item in all_items),
+        h3_docs=h3_docs,
+        h2_docs=h2_docs,
         paragraph_docs=paragraph_docs,
-        heading_docs=title_heading + h2_heading,
+        heading_docs=h3_docs + h2_docs,
+        total_filtered=total_filtered,
+        filtered_chunked=filtered_chunked,
+        filtered_unchunked=filtered_unchunked,
+        page_size=page_size,
+        current_page=current_page,
+        total_pages=total_pages,
+        pagination_start=start + 1 if total_filtered else 0,
+        pagination_end=min(start + page_size, total_filtered),
+        page_links=page_links,
+        prev_url=chunk_page_url(current_page - 1) if current_page > 1 else "",
+        next_url=chunk_page_url(current_page + 1) if current_page < total_pages else "",
         recall_strategies=summary_rag.RETRIEVAL_STRATEGIES,
         recall_short_labels=[
             {"vector": "向量", "keyword": "BM25", "hybrid": "混合"}.get(key, label)

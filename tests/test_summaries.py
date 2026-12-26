@@ -281,6 +281,75 @@ class SummaryHistoryRouteTest(unittest.TestCase):
         empty = self.client.get("/summaries/chunks?q=不存在的分类").text
         self.assertIn("没有找到与", empty)
 
+    def test_chunks_management_pagination_filters_and_chunk_stats(self):
+        with db.db() as conn:
+            other_category = conn.execute(
+                "INSERT INTO modules (name, sort_order, created_at) "
+                "VALUES ('MySQL 未分块分类', 1, ?)",
+                (db.now(),),
+            ).lastrowid
+            for i in range(9):
+                create_summary(conn, self.category_id, f"分页文档 {i:02d}",
+                               f"### 题目 {i}\n\n正文 {i}")
+            # 直接建一篇只有空白正文的文档：parse_units 返回空，属于未分块
+            now = db.now()
+            conn.execute(
+                "INSERT INTO knowledge_summaries "
+                "(module_id, title, content, source, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'web', ?, ?)",
+                (other_category, "未分块文档", "   ", now, now),
+            )
+
+        page1 = self.client.get("/summaries/chunks").text
+        rows1 = re.findall(r'<tr data-summary-id="(\d+)"', page1)
+        self.assertEqual(len(rows1), 10)
+        self.assertIn("每页 10 条", page1)
+        self.assertIn("第 1–10 条", page1)
+        self.assertIn("第 1 / 2 页", page1)
+        self.assertIn('href="/summaries/chunks?page=2"', page1)
+        self.assertRegex(page1, r'(?s)data-stat="total-docs">.*?<b>12</b>')
+        self.assertRegex(page1, r'(?s)data-stat="chunked-docs">.*?<b>11</b>')
+        self.assertRegex(page1, r'(?s)data-stat="unchunked-docs">.*?<b>1</b>')
+
+        page2 = self.client.get("/summaries/chunks?page=2").text
+        rows2 = re.findall(r'<tr data-summary-id="(\d+)"', page2)
+        self.assertEqual(len(rows2), 2)
+        self.assertIn("第 11–12 条", page2)
+        self.assertIn("第 2 / 2 页", page2)
+        self.assertTrue(set(rows1).isdisjoint(rows2))
+        # 超出页码时回落到最后一页
+        clamped = self.client.get("/summaries/chunks?page=999").text
+        self.assertEqual(len(re.findall(r'<tr data-summary-id="(\d+)"', clamped)), 2)
+        self.assertIn("第 2 / 2 页", clamped)
+
+        # 分类筛选：只出现该分类的未分块文档，且顶部仍统计全库文档与分块状态
+        category_page = self.client.get(
+            f"/summaries/chunks?category={other_category}").text
+        self.assertEqual(len(re.findall(r'<tr data-summary-id="(\d+)"', category_page)), 1)
+        self.assertIn("未分块文档", category_page)
+        self.assertIn('data-chunk-state="unchunked"', category_page)
+        self.assertIn("不参与召回", category_page)
+        self.assertNotIn("HTTPS 笔记", category_page)
+        self.assertRegex(category_page, r'(?s)data-stat="total-docs">.*?<b>12</b>')
+        self.assertRegex(category_page, r'(?s)data-stat="chunked-docs">.*?<b>11</b>')
+        self.assertRegex(category_page, r'(?s)data-stat="unchunked-docs">.*?<b>1</b>')
+
+        # 分块状态筛选
+        unchunked_page = self.client.get("/summaries/chunks?status=unchunked").text
+        self.assertEqual(len(re.findall(r'<tr data-summary-id="(\d+)"', unchunked_page)), 1)
+        self.assertIn("未分块文档", unchunked_page)
+
+        chunked_page = self.client.get(
+            f"/summaries/chunks?category={self.category_id}&status=chunked").text
+        self.assertEqual(len(re.findall(r'<tr data-summary-id="(\d+)"', chunked_page)), 10)
+        self.assertNotIn('data-chunk-state="unchunked"', chunked_page)
+        self.assertIn(
+            f'href="/summaries/chunks?category={self.category_id}&amp;status=chunked&amp;page=2"',
+            chunked_page)
+        chunked_page2 = self.client.get(
+            f"/summaries/chunks?category={self.category_id}&status=chunked&page=2").text
+        self.assertEqual(len(re.findall(r'<tr data-summary-id="(\d+)"', chunked_page2)), 1)
+
     def test_deleted_summary_drops_out_of_history(self):
         self.client.get(f"/summaries/{self.first}")
         with db.db() as conn:
