@@ -366,9 +366,49 @@ _CTYPE_EXT = {
 }
 
 
+def _visible_pixels(frame) -> int:
+    """alpha >= 16 的像素数，用来判断这一帧是不是空白占位图。"""
+    if frame.size[0] * frame.size[1] <= 1:
+        return 0
+    hist = frame.convert("RGBA").getchannel("A").histogram()
+    return sum(hist[16:])
+
+
+def _pick_frame(im):
+    """取一张有代表性的帧，纯空白占位图返回 None。
+
+    公众号的动图常以一个全透明帧开头（后面才是「点亮星标」旋转动画 / 完整画面），
+    直接取首帧会得到空白图片；动图改为选取可见像素最多的一帧，普通图仍取自身。
+    """
+    frames = getattr(im, "n_frames", 1) or 1
+    if frames <= 1:
+        frame = im.copy()
+        return None if _visible_pixels(frame) == 0 else frame
+    best = None
+    best_score = 0
+    for idx in range(min(frames, 160)):
+        try:
+            im.seek(idx)
+        except EOFError:
+            break
+        frame = im.copy()
+        score = _visible_pixels(frame)
+        if score > best_score:
+            best, best_score = frame, score
+    total = best.size[0] * best.size[1] if best is not None else 0
+    if best is None or best_score < max(1, int(total * 0.005)):
+        return None
+    return best
+
+
 def _save_image(data: bytes, ctype: str, folder: Path, stem: str,
-                fallback_ext: str = "") -> str:
-    """把图片统一转成 webp 存到 folder/<stem>.webp；动图只留首帧，svg 原样存。"""
+                fallback_ext: str = "") -> str | None:
+    """把图片统一转成 webp 存到 folder/<stem>.webp。
+
+    动图取可见内容最多的一帧（避免全透明的首帧占位图变成空白图片，也能拿到完整画面）；
+    svg 原样存。返回文件名；纯空白占位图返回 None（调用方跳过该图）；
+    无法落盘返回空串（调用方保留原图链接）。
+    """
     head = data[:512].lstrip()[:200].lower()
     if b"<svg" in head and ("svg" in ctype or not ctype):
         path = folder / f"{stem}.svg"
@@ -376,9 +416,9 @@ def _save_image(data: bytes, ctype: str, folder: Path, stem: str,
         return path.name
     try:
         with Image.open(io.BytesIO(data)) as im:
-            if getattr(im, "is_animated", False):
-                im.seek(0)
-            frame = im.copy()
+            frame = _pick_frame(im)
+        if frame is None:
+            return None
         if frame.mode in ("RGBA", "LA") or (frame.mode == "P" and "transparency" in frame.info):
             frame = frame.convert("RGBA")
         elif frame.mode not in ("RGB", "L"):
@@ -439,6 +479,10 @@ def _store_images(keys: list[str], slug: str, page_url: str,
         # 只给成功落盘的图片顺序编号，避免中间失败留下空号
         saved_count += 1
         saved = _save_image(data, ctype, folder, f"{saved_count:02d}", fallback_ext)
+        if saved is None:      # 全透明占位图：不保存，正文里也直接跳过
+            saved_count -= 1
+            image_map[key] = ""
+            continue
         if not saved:
             saved_count -= 1
             failed += 1
@@ -580,7 +624,12 @@ class _MarkdownConverter:
         key = _image_src(node, self.base_url)
         if not key:
             return ""
-        local = self.image_map.get(key)
+        if key in self.image_map:
+            local = self.image_map[key]
+            if local == "":      # 空白占位图，直接跳过
+                return ""
+        else:
+            local = None
         if local:
             src = local
         elif key.startswith(("http://", "https://")):
@@ -1022,6 +1071,10 @@ def build_faithful_summary(url: str = "", text: str = "",
             if ext == ".jpeg":
                 ext = ".jpg"
             saved = _save_image(raw, "", folder, f"{idx:02d}", fallback_ext=ext)
+            if saved is None:
+                idx -= 1
+                warnings.append(f"图片「{filename}」是空白占位图，已跳过")
+                continue
             if not saved:
                 idx -= 1
                 warnings.append(f"图片「{filename}」无法识别，已跳过")

@@ -188,6 +188,59 @@ class ExtractArticleTest(unittest.TestCase):
         self.assertTrue(ai.slug_for_url("https://example.com/").startswith("example-com"))
 
 
+class ImageFrameTest(unittest.TestCase):
+    def _animated_gif_with_blank_first_frame(self) -> bytes:
+        from PIL import ImageDraw
+        blank = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+        shown = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+        ImageDraw.Draw(shown).rectangle([10, 10, 110, 70], fill=(200, 30, 30, 255))
+        buf = io.BytesIO()
+        blank.save(buf, "GIF", save_all=True, append_images=[shown],
+                   disposal=2, loop=0, duration=50)
+        return buf.getvalue()
+
+    def test_animated_gif_skips_transparent_first_frame(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            name = ai._save_image(self._animated_gif_with_blank_first_frame(),
+                                  "image/gif", folder, "01")
+            self.assertEqual(name, "01.webp")
+            with Image.open(folder / "01.webp") as im:
+                self.assertEqual(im.mode, "RGBA")
+                self.assertGreater(im.getchannel("A").getextrema()[1], 200)
+                self.assertLess(im.getchannel("A").getextrema()[0], 200)
+
+    def test_fully_transparent_placeholder_is_skipped(self):
+        buf = io.BytesIO()
+        Image.new("RGBA", (60, 40), (0, 0, 0, 0)).save(buf, "PNG")
+        html = (
+            "<html><head><title>占位图文章</title></head><body>"
+            "<article class='markdown-body'><h1>占位图文章</h1>"
+            "<p>" + "正文内容" * 30 + "</p>"
+            "<p><img src='https://cdn.example.com/blank.png' alt='占位'></p>"
+            "<p><img src='https://cdn.example.com/real.png' alt='真图'></p>"
+            "</article></body></html>"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "article-assets"
+            with patch.object(ai.iu, "_fetch", lambda url: html), \
+                 patch.object(ai.iu, "_throttle", lambda host: None), \
+                 patch.object(ai, "_fetch_image_bytes",
+                              lambda key, referer="": (buf.getvalue(), "image/png")
+                              if key.endswith("blank.png")
+                              else (png_bytes("navy"), "image/png")):
+                result = ai.build_faithful_summary(
+                    url="https://example.com/posts/blank.html", assets_dir=assets)
+            md = result["content"]
+            self.assertNotIn("blank.png", md)
+            self.assertNotIn("![占位]", md)
+            self.assertEqual(result["warning"], "")
+            slug = ai.slug_for_url("https://example.com/posts/blank.html")
+            files = sorted(p.name for p in (assets / slug).iterdir())
+            self.assertEqual(files, ["01.webp"])
+            self.assertIn(f"![真图](/static/article-assets/{slug}/01.webp)", md)
+
+
 class FaithfulTextAndUploadTest(unittest.TestCase):
     def test_text_is_kept_verbatim_and_title_from_h1(self):
         text = "# 我的 Redis 笔记\n\n## RDB\n\n原文**加粗**内容，\n- 列表一\n- 列表二"
