@@ -2738,6 +2738,37 @@ body.has-qa-fab .toast-host { bottom: 84px; }
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* 正文选中文字后右键弹出的选择菜单：问 AI（新会话）/ 问 AI */
+.qa-ctx-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 172px;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, .16), 0 2px 6px rgba(16, 24, 40, .06);
+}
+.qa-ctx-menu[hidden] { display: none; }
+.qa-ctx-item {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.qa-ctx-item:hover,
+.qa-ctx-item:focus-visible { background: var(--ai-soft); color: var(--ai); outline: none; }
 body.qa-modal-open { overflow: hidden; }
 
 .qa-empty { margin: auto 0; padding: 8px 2px; }

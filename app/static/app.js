@@ -1088,22 +1088,26 @@ window.nbChatPanel = function (opts) {
   var thinkBtn = opts.thinkBtn || null;
   var thinkOn = false;
   var canThink = function () { return !opts.canThink || opts.canThink(); };
+  var syncThink = function () {
+    if (!thinkBtn) return;
+    var allowed = canThink();
+    thinkBtn.disabled = !allowed;
+    thinkBtn.classList.toggle('on', thinkOn && allowed);
+    thinkBtn.setAttribute('aria-pressed', (thinkOn && allowed) ? 'true' : 'false');
+    thinkBtn.title = !allowed
+      ? '当前模式不调用模型，深度思考不可用'
+      : (thinkOn ? '这一轮会先深度思考再回答（点击关闭）'
+                 : '开启后这一轮先深度思考再回答（更慢、更费 token）');
+  };
+  function storeThink() {
+    try { localStorage.setItem(opts.thinkKey, thinkOn ? '1' : '0'); } catch (_) {}
+  }
   if (thinkBtn) {
     try { thinkOn = localStorage.getItem(opts.thinkKey) === '1'; } catch (_) {}
-    var syncThink = function () {
-      var allowed = canThink();
-      thinkBtn.disabled = !allowed;
-      thinkBtn.classList.toggle('on', thinkOn && allowed);
-      thinkBtn.setAttribute('aria-pressed', (thinkOn && allowed) ? 'true' : 'false');
-      thinkBtn.title = !allowed
-        ? '当前模式不调用模型，深度思考不可用'
-        : (thinkOn ? '这一轮会先深度思考再回答（点击关闭）'
-                   : '开启后这一轮先深度思考再回答（更慢、更费 token）');
-    };
     thinkBtn.addEventListener('click', function () {
       if (!canThink()) return;
       thinkOn = !thinkOn;
-      try { localStorage.setItem(opts.thinkKey, thinkOn ? '1' : '0'); } catch (_) {}
+      storeThink();
       syncThink();
       input.focus();
     });
@@ -1546,6 +1550,14 @@ window.nbChatPanel = function (opts) {
       empty = nextEmpty || null;
       if (empty) log.appendChild(empty);
       log.scrollTop = 0;
+    },
+    // 外部（如右键「问 AI」的预设）直接指定深度思考开关；状态记到本地，刷新后保持
+    setThink: function (on) {
+      if (!thinkBtn) return false;
+      thinkOn = !!on;
+      storeThink();
+      syncThink();
+      return true;
     }
   };
 };

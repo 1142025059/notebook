@@ -1,7 +1,7 @@
 {# 固定入口：无论页面滚到哪都在右下角，点开是弹窗形式的 AI 问答 #}
 <button class="qa-fab" id="qa-fab" type="button"
         aria-haspopup="dialog" aria-controls="summary-qa"
-        title="{% if qa_scope == 'summary' %}打开 AI 问答（在正文中选中文字后右键，可直接引用提问）{% elif qa_scope == 'category' %}打开 AI 问答（就这个分类下的全部总结提问）{% else %}打开 AI 问答（就全部知识总结提问）{% endif %}">
+        title="{% if qa_scope == 'summary' %}打开 AI 问答（在正文中选中文字后右键，可引用提问）{% elif qa_scope == 'category' %}打开 AI 问答（就这个分类下的全部总结提问）{% else %}打开 AI 问答（就全部知识总结提问）{% endif %}">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.6 8.6 0 0 1-3.8-.9L3 21l1.9-5.2A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5Z"/></svg>
   <span>问 AI</span>
@@ -235,10 +235,20 @@
   </section>
 </div>
 
+{# 选中正文后右键弹出的选择菜单：问 AI（新会话）/ 问 AI；两者都自动设为问答模式 + 不召回 + 深度思考 #}
+<div class="qa-ctx-menu" id="qa-ctx-menu" role="menu" aria-label="选中内容操作" hidden>
+  <button type="button" class="qa-ctx-item" id="qa-ctx-new" role="menuitem"
+          title="新建一个空白会话，并引用选中的内容提问（问答模式 · 不召回 · 深度思考）">问 AI（新会话）</button>
+  <button type="button" class="qa-ctx-item" id="qa-ctx-current" role="menuitem"
+          title="在当前会话里引用选中的内容提问（问答模式 · 不召回 · 深度思考）">问 AI</button>
+</div>
+
 <script>
 
 // AI 问答弹窗：右下角固定入口 + 顶部「问 AI」都能打开；在正文里选中文字后
-// 右键，会以选中内容为上下文直接打开弹窗，引用显示在输入框上方随问题一起发送。
+// 右键先弹出选择菜单（问 AI（新会话）/ 问 AI），选中后以选中内容为上下文打开
+// 弹窗，并自动设为「问答模式 + 不召回 + 深度思考」，引用显示在输入框上方随问
+// 题一起发送。
 (function () {
   var modal = document.getElementById('summary-qa');
   var fab = document.getElementById('qa-fab');
@@ -262,6 +272,9 @@
   var contextTextEl = document.getElementById('qa-context-text');
   var contextCountEl = document.getElementById('qa-context-count');
   var contextClear = document.getElementById('qa-context-clear');
+  var ctxMenu = document.getElementById('qa-ctx-menu');
+  var ctxNewBtn = document.getElementById('qa-ctx-new');
+  var ctxCurrentBtn = document.getElementById('qa-ctx-current');
 
   // ---- 对话模式（检索 / 问答）、策略、数量、深度思考每轮都可自由调整 ----
   // 检索模式只允许三种 RAG 策略（向量 / BM25 / 混合，默认混合），不调用模型；
@@ -379,6 +392,13 @@
     if (!hasStrategy(chatMode, mode)) return;
     ragMode = mode;
     syncRagUi();
+  }
+
+  // 右键「问 AI」的统一预设：问答模式 + 不召回 + 深度思考
+  function applyAskPreset() {
+    setChatMode('qa');      // 先切问答模式（不召回只在问答模式可选）
+    setStrategy('none');    // 不召回：不带总结正文、不检索，只凭对话历史作答
+    if (chatPanel && chatPanel.setThink) chatPanel.setThink(true);
   }
 
   function setTopK(k) {
@@ -580,24 +600,106 @@
     lastSelectionAt = Date.now();
   }, true);
 
-  // 在正文里选中文字后右键：以选中内容为上下文打开问答弹窗
+  // ---- 选中文字右键：先弹出选择菜单（问 AI（新会话）/ 问 AI），再按所选动作打开弹窗 ----
+  var ctxMenuText = '';
+  var newSessionPending = false;
+  var chatBusy = false;
+
+  function closeCtxMenu() {
+    if (!ctxMenu || ctxMenu.hidden) return;
+    ctxMenu.hidden = true;
+    ctxMenuText = '';
+  }
+
+  function openCtxMenu(x, y, text) {
+    if (!ctxMenu) return;
+    ctxMenuText = text;
+    ctxMenu.hidden = false;
+    // 先显示再量尺寸：贴着鼠标放，靠近视口右/下边缘时往里收，不超出屏幕
+    var rect = ctxMenu.getBoundingClientRect();
+    var left = Math.min(x, window.innerWidth - rect.width - 8);
+    var top = Math.min(y, window.innerHeight - rect.height - 8);
+    ctxMenu.style.left = Math.max(8, left) + 'px';
+    ctxMenu.style.top = Math.max(8, top) + 'px';
+  }
+
+  // 「问 AI（新会话）」：先让服务端把当前指针置空（旧会话保留在历史里），界面复位成
+  // 空白会话，再套用预设并引用选中内容；之后发送首条消息时自动落成新会话。
+  function askWithSelection(text, openNewSession) {
+    if (!text) return;
+    if (!openNewSession) {
+      applyAskPreset();
+      openModal(text);
+      return;
+    }
+    if (newSessionPending) return;
+    if (chatBusy) {
+      window.alert('正在生成回答，请等本轮结束后再新建会话');
+      return;
+    }
+    newSessionPending = true;
+    postJson(SESSIONS_URL + '/new').then(function () {
+      resetChatView();
+      applyAskPreset();
+      openModal(text);
+    }).catch(function () {
+      window.alert('新建会话失败，请稍后重试');
+    }).then(function () {
+      newSessionPending = false;
+    });
+  }
+
+  if (ctxNewBtn) {
+    ctxNewBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      var text = ctxMenuText;
+      closeCtxMenu();
+      askWithSelection(text, true);
+    });
+  }
+  if (ctxCurrentBtn) {
+    ctxCurrentBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      var text = ctxMenuText;
+      closeCtxMenu();
+      askWithSelection(text, false);
+    });
+  }
+  // 点击菜单外、滚动、缩放窗口或失焦时收起菜单
+  document.addEventListener('mousedown', function (e) {
+    if (!ctxMenu || ctxMenu.hidden) return;
+    if (ctxMenu.contains(e.target)) return;
+    closeCtxMenu();
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (!ctxMenu || ctxMenu.hidden || e.key !== 'Escape') return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeCtxMenu();
+  }, true);
+  document.addEventListener('scroll', closeCtxMenu, true);
+  window.addEventListener('resize', closeCtxMenu);
+  window.addEventListener('blur', closeCtxMenu);
+
+  // 在正文里选中文字后右键：只弹选择菜单，不直接打开问答弹窗
   document.addEventListener('contextmenu', function (e) {
     if (!article) return;
     var target = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
-    if (!target || !article.contains(target)) return;
+    if (!target || !article.contains(target)) { closeCtxMenu(); return; }
     var sel = window.getSelection();
     var text = sel && !sel.isCollapsed ? sel.toString().trim() : '';
     if (text) {
       var node = sel.anchorNode;
       var el = node && (node.nodeType === 1 ? node : node.parentElement);
-      if (!el || !article.contains(el)) return;
+      if (!el || !article.contains(el)) { closeCtxMenu(); return; }
     } else if (lastSelection && rightDownAt && lastSelectionAt >= rightDownAt - 100) {
       text = lastSelection;   // 选区在右键瞬间被浏览器收起了，用刚才记下的那份
     } else {
+      closeCtxMenu();
       return;
     }
     e.preventDefault();
-    openModal(text);
+    openCtxMenu(e.clientX, e.clientY, text);
   });
 
   // 从带 #summary-qa 锚点的链接进入时直接打开问答弹窗（普通表单提交的兼容路径）
@@ -830,6 +932,7 @@
         sentContext = '';
       },
       onBusy: function (busy) {
+        chatBusy = !!busy;
         // 生成中禁用会话操作，避免服务端落库与删除 / 切换竞态
         [deleteBtn, newSessionBtn, historyBtn].forEach(function (btn) {
           if (btn) btn.disabled = busy;

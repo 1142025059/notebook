@@ -109,6 +109,25 @@ class SummaryAskTest(unittest.TestCase):
         delete_attr = page.split('id="qa-delete"', 1)[1].split(">", 1)[0]
         self.assertIn("hidden", delete_attr)
 
+    def test_right_click_menu_offers_new_and_current_session(self):
+        """选中文字右键先弹出选择菜单：问 AI（新会话）/ 问 AI，并带上问答+不召回+深度思考预设。"""
+        page = self.client.get(f"/summaries/{self.summary_id}").text
+        self.assertIn('id="qa-ctx-menu"', page)
+        menu_attr = page.split('id="qa-ctx-menu"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", menu_attr)
+        self.assertIn('id="qa-ctx-new"', page)
+        self.assertIn('id="qa-ctx-current"', page)
+        self.assertIn("问 AI（新会话）", page)
+        # 右键处理只弹菜单，点击菜单后才按选择打开弹窗并套用预设
+        self.assertIn("openCtxMenu", page)
+        self.assertIn("applyAskPreset", page)
+        self.assertIn("setStrategy('none')", page)
+        self.assertIn("setThink(true)", page)
+        self.assertIn("SESSIONS_URL + '/new'", page)
+        # 通用的聊天面板支持外部指定深度思考开关
+        app_js = Path(__file__).resolve().parent.parent / "app" / "static" / "app.js"
+        self.assertIn("setThink: function", app_js.read_text(encoding="utf-8"))
+
     def test_quoted_selection_context_is_sent_with_question(self):
         """前端把选中内容拼在提问前（【引用内容】/【问题】）一起下发，服务端原样入历史。"""
         content = "【引用内容】\n参考模型\n\n【问题】\n这里的参考模型是什么意思？"
