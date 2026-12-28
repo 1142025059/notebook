@@ -16,7 +16,7 @@
   <a class="btn" href="/summaries">返回</a>
 </div>
 
-<form class="ks-form card" method="get" action="/summaries/search">
+<form class="ks-form card" id="ks-search-form" method="get" action="/summaries/search">
   <div class="ks-query-row">
     <input type="search" name="q" value="{{ q }}" maxlength="500"
            placeholder="输入问题或关键词，如「MySQL 事务隔离级别怎么实现的？」" aria-label="检索问题" autofocus>
@@ -48,6 +48,7 @@
     <span class="ks-form-hint muted">首次用向量 / 混合召回会本地编码未缓存的文章，需要等几秒</span>
   </div>
 </form>
+{% include "_search_timer.html" %}
 
 {% if error %}
 <div class="flash err">{{ error }}</div>
@@ -56,7 +57,6 @@
   <span>范围：<b>{{ scope_label }}</b></span>
   <span>策略：<b>{{ mode_label }}</b></span>
   <span>共 {{ units_total }} 道题目，命中 <b>{{ results|length }}</b> 道</span>
-  <span>耗时 {{ '%.2f'|format(elapsed_ms / 1000.0) }}s</span>
 </div>
 
 {% if results %}
@@ -91,15 +91,5 @@
   <p class="muted">换个问法或关键词，或者切到「混合召回 / 向量召回」再试。</p>
 </div>
 {% endif %}
-
-{% else %}
-<section class="ks-intro card">
-  <h2 class="section-title">怎么用</h2>
-  <ul class="ks-tips muted">
-    <li>输入问题或关键词，按 <b>题目</b> 粒度召回知识总结里的题目与对应回答；</li>
-    <li><b>BM25 关键词</b> 纯本地计算，最快；<b>向量召回</b> 用本地 bge-m3 按语义找相近题目；<b>混合召回</b> 用 RRF 融合两路排名（默认）；</li>
-    <li>检索范围可选全部知识总结或某个分类，题目数量可选 TOP1 / TOP3 / TOP5；每次检索互不影响，不占用 AI 问答的会话。</li>
-  </ul>
-</section>
 {% endif %}
 {% endblock %}

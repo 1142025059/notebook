@@ -4240,10 +4240,9 @@ body.lightbox-open { overflow: hidden; }
 .ks-answer-wrap > summary:hover { background: var(--primary-soft); }
 .ks-answer-hint { color: var(--muted); }
 .ks-answer { padding: 12px 14px; border-top: 1px solid var(--border); font-size: 13.5px; line-height: 1.75; }
-.ks-intro { display: flex; flex-direction: column; gap: 10px; }
-.ks-intro .section-title { margin: 0; font-size: 14px; }
-.ks-tips { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.7; }
-.ks-tips b { color: var(--text); font-weight: 600; }
+/* 检索耗时胶囊：样式复用 .chat-timer（与 AI 问答的「召回耗时」一致），前端计时显示 */
+.ks-timer { margin: 0 0 10px; }
+.ks-timer[hidden] { display: none; }
 
 /* 题目检索：题干向量检索结果列表 */
 .qs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }

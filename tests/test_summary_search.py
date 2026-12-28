@@ -132,7 +132,16 @@ class SummarySearchPageTest(unittest.TestCase):
         self.assertIn("数据库（1 篇）", page)
         self.assertIn("混合召回", page)
         self.assertIn("TOP5", page)
-        self.assertIn("怎么用", page)
+        # 初始页不再有「怎么用」说明块；检索耗时胶囊由前端计时，初始页隐藏
+        self.assertNotIn("怎么用", page)
+        self.assertNotIn("ks-intro", page)
+        self.assertNotIn("ks-tips", page)
+        self.assertIn("检索耗时", page)
+        self.assertIn("nb:search-start:", page)
+        self.assertIn("sessionStorage", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", timer_attr)
+        self.assertIn('data-measure="0"', timer_attr)
         self.assertNotIn('class="ks-result"', page)
         self.assertNotIn("没有检索到相关题目", page)
 
@@ -149,6 +158,10 @@ class SummarySearchPageTest(unittest.TestCase):
         self.assertIn("策略：<b>BM25 关键词</b>", page)
         self.assertIn("命中 <b>1</b> 道", page)
         self.assertIn("BM25 ", page)
+        # 耗时改由前端计时：摘要栏不再渲染服务端耗时，结果页放开计时胶囊
+        self.assertNotIn("<span>耗时", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn('data-measure="1"', timer_attr)
         # 只召回 TOP1：另一道网络题不出现
         self.assertEqual(page.count('class="ks-result"'), 1)
         self.assertNotIn("UDP 和 TCP 的区别？", page)
@@ -256,11 +269,14 @@ class SummarySearchPageTest(unittest.TestCase):
         self.assertIn('<h2 class="ks-title">零散笔记</h2>', page)
         self.assertIn("只有一段没有题目的正文。", page)
 
-    def test_empty_query_keeps_initial_tips(self):
+    def test_empty_query_stays_initial_without_intro(self):
         page = self.get("/summaries/search?q=%20%20&mode=keyword").text
-        self.assertIn("怎么用", page)
+        self.assertNotIn("怎么用", page)
         self.assertNotIn('class="ks-result"', page)
         self.assertNotIn("没有检索到相关题目", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", timer_attr)
+        self.assertIn('data-measure="0"', timer_attr)
 
 
 if __name__ == "__main__":

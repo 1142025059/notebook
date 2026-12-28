@@ -20,7 +20,7 @@
   </div>
 </div>
 
-<form class="ks-form card" method="get" action="/questions/search">
+<form class="ks-form card" id="ks-search-form" method="get" action="/questions/search">
   <div class="ks-query-row">
     <input type="search" name="q" value="{{ q }}" maxlength="500"
            placeholder="输入题目描述或关键词，如「MySQL 事务隔离级别」「Redis 持久化有哪些方式」" aria-label="搜索题目" autofocus>
@@ -48,6 +48,7 @@
     </span>
   </div>
 </form>
+{% include "_search_timer.html" %}
 
 {% if error %}
 <div class="flash err">{{ error }}</div>
@@ -56,7 +57,6 @@
   <span>范围：<b>{{ scope_label }}</b></span>
   <span>模型：<b>{{ model }}</b></span>
   <span>命中 <b>{{ results|length }}</b> 道题</span>
-  <span>耗时 {{ '%.2f'|format(elapsed_ms / 1000.0) }}s</span>
 </div>
 
 {% if results %}
@@ -81,15 +81,5 @@
   <p class="muted">换个说法或关键词再试。</p>
 </div>
 {% endif %}
-
-{% else %}
-<section class="ks-intro card">
-  <h2 class="section-title">怎么用</h2>
-  <ul class="ks-tips muted">
-    <li>题库里的题目按 <b>题干</b> 调用向量模型生成索引——和「相似题检索」共用同一份题干向量索引与模型；</li>
-    <li>输入题目描述或关键词后，把搜索词按同样的格式编码成向量，与每道题的题干向量算余弦相似度，按相似度从高到低返回；</li>
-    <li>题干改动后旧向量自动失效；还没有向量的题不参与检索，可在<a href="/similarity">索引维护</a>里增量生成。</li>
-  </ul>
-</section>
 {% endif %}
 {% endblock %}

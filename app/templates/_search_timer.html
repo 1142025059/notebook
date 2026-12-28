@@ -1,0 +1,53 @@
+{# 检索耗时：和 AI 问答的「召回耗时」一样由前端计时——提交时记下开始时刻，结果页渲染后停表显示 #}
+<div class="chat-timer done ks-timer" role="timer" id="ks-timer"
+     data-measure="{{ '1' if searched else '0' }}" hidden>
+  <span class="timer-ico" aria-hidden="true">⏱</span>
+  <span class="timer-label">检索耗时</span>
+  <span class="timer-value">0.00s</span>
+</div>
+<script>
+(function () {
+  var KEY = 'nb:search-start:' + location.pathname;
+  var pill = document.getElementById('ks-timer');
+  var form = document.getElementById('ks-search-form');
+  if (!pill) return;
+  function fmt(ms) { return (Math.max(0, ms) / 1000).toFixed(2) + 's'; }
+  function val() { return pill.querySelector('.timer-value'); }
+  function label() { return pill.querySelector('.timer-label'); }
+
+  // 结果页：从提交时记下的前端开始时刻算到页面渲染完成，显示一次即清掉
+  var startedAt = 0;
+  try {
+    startedAt = Number(sessionStorage.getItem(KEY) || 0);
+    sessionStorage.removeItem(KEY);
+  } catch (_) {}
+  if (pill.getAttribute('data-measure') === '1' && startedAt > 0) {
+    var elapsed = Date.now() - startedAt;
+    if (elapsed >= 0 && elapsed < 10 * 60 * 1000) {
+      var v = val();
+      if (v) v.textContent = fmt(elapsed);
+      pill.hidden = false;
+    }
+  }
+
+  // 提交时：记下开始时刻，在页面跳走前显示走字的计时条（与问答召回的计时手感一致）
+  if (!form) return;
+  form.addEventListener('submit', function () {
+    var input = form.querySelector('input[name="q"]');
+    if (input && !input.value.trim()) return;   // 空检索词不记时
+    var t0 = Date.now();
+    try { sessionStorage.setItem(KEY, String(t0)); } catch (_) {}
+    pill.hidden = false;
+    pill.classList.remove('done');
+    pill.classList.add('running');
+    var l = label();
+    if (l) l.textContent = '检索计时';
+    var v = val();
+    if (v) v.textContent = '0.00s';
+    var iv = setInterval(function () {
+      if (v) v.textContent = fmt(Date.now() - t0);
+    }, 50);
+    window.addEventListener('pagehide', function () { clearInterval(iv); }, { once: true });
+  });
+})();
+</script>

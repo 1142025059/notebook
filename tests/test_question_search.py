@@ -272,7 +272,15 @@ class QuestionSearchPageTest(QuestionSearchBase):
         self.assertIn("fake-embed", page)
         self.assertIn("当前范围 4 道题，已建题干向量 <b>4</b> 道", page)
         self.assertNotIn("去维护", page)
-        self.assertIn("怎么用", page)
+        # 初始页不再有「怎么用」说明块；检索耗时胶囊由前端计时，初始页隐藏
+        self.assertNotIn("怎么用", page)
+        self.assertNotIn("ks-intro", page)
+        self.assertIn("检索耗时", page)
+        self.assertIn("nb:search-start:", page)
+        self.assertIn("sessionStorage", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", timer_attr)
+        self.assertIn('data-measure="0"', timer_attr)
         self.assertNotIn('class="qs-item"', page)
         self.assertEqual(res.embed_call_count, 0)
 
@@ -288,6 +296,10 @@ class QuestionSearchPageTest(QuestionSearchBase):
         self.assertIn("范围：<b>全部分类</b>", page)
         self.assertIn("模型：<b>fake-embed</b>", page)
         self.assertIn("命中 <b>4</b> 道题", page)
+        # 耗时改由前端计时：摘要栏不再渲染服务端耗时，结果页放开计时胶囊
+        self.assertNotIn("<span>耗时", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn('data-measure="1"', timer_attr)
         self.assertIn(f'href="/questions/{self.mysql}"', page)
         self.assertIn("MySQL 索引下推是什么？", page)
         self.assertIn("相似度 1.000", page)
@@ -332,13 +344,16 @@ class QuestionSearchPageTest(QuestionSearchBase):
         self.assertIn('href="/similarity"', page)
         self.assertNotIn('class="qs-item"', page)
 
-    def test_empty_query_keeps_initial_tips(self):
+    def test_empty_query_stays_initial_without_intro(self):
         self._index_all()
         res = self._get("/questions/search?q=%20", embed_calls=[])
         page = res.text
-        self.assertIn("怎么用", page)
+        self.assertNotIn("怎么用", page)
         self.assertNotIn('class="qs-item"', page)
         self.assertNotIn("没有检索到相关题目", page)
+        timer_attr = page.split('id="ks-timer"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", timer_attr)
+        self.assertIn('data-measure="0"', timer_attr)
         self.assertEqual(res.embed_call_count, 0)
 
 

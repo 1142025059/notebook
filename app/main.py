@@ -2145,10 +2145,8 @@ def summary_search_page(request: Request, q: str = "", mode: str = "",
         results = []
         scope_label = ""
         units_total = 0
-        elapsed_ms = 0
         searched = bool(query)
         if searched:
-            started = time.monotonic()
             if category_id:
                 scope, scope_error = _load_summary_scope(conn, SCOPE_CATEGORY, category_id)
             else:
@@ -2168,7 +2166,6 @@ def summary_search_page(request: Request, q: str = "", mode: str = "",
                     units_total = results[0].get("units_total", 0) if results else 0
                 except summary_rag.RagError as exc:
                     error = str(exc)
-            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
     return page(
         request, "summary_search.html",
         q=query,
@@ -2181,7 +2178,6 @@ def summary_search_page(request: Request, q: str = "", mode: str = "",
         top_k_choices=summary_rag.TOP_K_CHOICES,
         results=results,
         error=error,
-        elapsed_ms=elapsed_ms,
         searched=searched,
         scope_label=scope_label,
         units_total=units_total,
@@ -2839,13 +2835,10 @@ def question_search_page(request: Request, q: str = "", category: int = 0,
         coverage = similarity_service.search_coverage(conn, module_id=category_id)
         error = ""
         results = []
-        elapsed_ms = 0
         searched = bool(query)
         if searched:
-            started = time.monotonic()
             outcome = similarity_service.search_questions(
                 conn, query, limit=top_k_value, module_id=category_id)
-            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
             results = outcome.get("items") or []
             error = outcome.get("error") or ""
             coverage = {"total": outcome["total"], "indexed": outcome["indexed"],
@@ -2860,7 +2853,6 @@ def question_search_page(request: Request, q: str = "", category: int = 0,
         status_labels=STATUS_LABELS,
         results=results,
         error=error,
-        elapsed_ms=elapsed_ms,
         searched=searched,
         scope_label=scope_label,
         total=coverage["total"],
