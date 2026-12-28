@@ -172,8 +172,8 @@
               {% endfor %}
             </div>
           </div>
-          {# 检索题目数量：两种模式都能选，默认 TOP5 #}
-          <div class="rag-picker" id="qa-topk-picker">
+          {# 检索题目数量：只有向量 / 关键词 / 混合召回才有数量概念；全文召回（整篇进上下文）、不召回都不需要 #}
+          <div class="rag-picker" id="qa-topk-picker"{% if qa_mode in ('full', 'none') %} hidden{% endif %}>
             <button type="button" class="rag-pill" id="qa-topk-btn"
                     aria-haspopup="listbox" aria-expanded="false"
                     title="选择检索题目数量：每轮提问都可自由调整">
@@ -320,8 +320,8 @@
     }
     if (topkLabel) topkLabel.textContent = 'TOP' + topK;
     if (topkPicker) {
-      // 不召回模式没有检索数量可言，隐藏数量选择
-      topkPicker.hidden = ragMode === 'none';
+      // 全文召回（整篇进上下文）和不召回都不需要检索数量，隐藏数量选择
+      topkPicker.hidden = ragMode === 'none' || ragMode === 'full';
     }
     if (topkMenu) {
       Array.prototype.forEach.call(topkMenu.querySelectorAll('.rag-option'), function (opt) {
@@ -933,7 +933,9 @@
       // AI 问答只做问答：检索题目已拆成独立的「知识检索」模块
       canThink: function () { return true; },
       payload: function () {
-        return { chat_mode: 'qa', mode: ragMode, top_k: topK, answer: true };
+        // 全文召回 / 不召回没有检索数量概念，不带 top_k（服务端沿用会话上次或默认）
+        var needsTopK = ragMode !== 'full' && ragMode !== 'none';
+        return { chat_mode: 'qa', mode: ragMode, top_k: needsTopK ? topK : 0, answer: true };
       },
       ctxUsage: document.getElementById('ctx-usage'),
       empty: document.getElementById('qa-empty'),

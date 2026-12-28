@@ -727,6 +727,9 @@ class SummaryAskRagTest(unittest.TestCase):
         for bid in ('id="qa-mode-btn"', 'id="qa-topk-btn"'):
             attr = page.split(bid, 1)[1].split(">", 1)[0]
             self.assertNotIn("disabled", attr)
+        # 混合召回才需要检索数量：数量选择器显示
+        topk_attr = page.split('id="qa-topk-picker"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("hidden", topk_attr)
         self.assertNotIn('id="qa-chat-retrieval"', page)
 
     def test_qa_mode_can_switch_strategy_topk_and_thinking_each_turn(self):
@@ -810,6 +813,9 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn("不召回", page)
         self.assertNotIn('id="qa-chat-retrieval"', page)
         self.assertIn("data-mode=\"none\"", page)
+        # 不召回同样不需要检索数量：数量选择器隐藏
+        topk_attr = page.split('id="qa-topk-picker"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", topk_attr)
 
     def test_rag_answer_mode_only_puts_recalled_question_in_context(self):
         captured = {}
@@ -1149,6 +1155,11 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertNotIn("chatMode", page)
         self.assertIn('id="qa-topk-btn"', page)
         self.assertIn("TOP5", page)
+        # 默认全文召回不需要检索数量：数量选择器隐藏（只有向量 / 关键词 / 混合召回才显示）
+        topk_attr = page.split('id="qa-topk-picker"', 1)[1].split(">", 1)[0]
+        self.assertIn("hidden", topk_attr)
+        self.assertIn("topkPicker.hidden = ragMode === 'none' || ragMode === 'full';", page)
+        self.assertIn("var needsTopK = ragMode !== 'full' && ragMode !== 'none';", page)
         # 深度思考按钮常显（不再按模式隐藏）
         think_attr = page.split('id="qa-think"', 1)[1].split(">", 1)[0]
         self.assertNotIn("hidden", think_attr)
