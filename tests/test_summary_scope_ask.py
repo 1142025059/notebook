@@ -435,16 +435,24 @@ class SummaryScopeAskTest(unittest.TestCase):
                 "AND scope_category_id = ? ORDER BY id", (self.net_id,)
             ).fetchall()
             first_id, second_id = rows[0]["id"], rows[1]["id"]
+            # 固定两条会话的最后会话时间，便于验证排序与继续对话后的提前
+            conn.execute(
+                "UPDATE qa_sessions SET updated_at = '2020-01-01 00:00:00' WHERE id = ?",
+                (first_id,))
+            conn.execute(
+                "UPDATE qa_sessions SET updated_at = '2020-01-02 00:00:00' WHERE id = ?",
+                (second_id,))
         data = self.client.get(f"/summaries/categories/{self.net_id}/ask/sessions").json()
         self.assertTrue(data["ok"])
         self.assertEqual(data["page_size"], 10)
         self.assertEqual(data["total"], 2)
-        self.assertEqual([s["id"] for s in data["sessions"]], [first_id, second_id])
+        # 最新会话排在最上面（从新到旧）
+        self.assertEqual([s["id"] for s in data["sessions"]], [second_id, first_id])
         self.assertEqual([s["title"] for s in data["sessions"]],
-                         ["TCP 三次握手", "HTTP 和 HTTPS"])
-        self.assertEqual([s["is_current"] for s in data["sessions"]], [False, True])
+                         ["HTTP 和 HTTPS", "TCP 三次握手"])
+        self.assertEqual([s["is_current"] for s in data["sessions"]], [True, False])
         self.assertTrue(all(s["message_count"] == 2 for s in data["sessions"]))
-        # 查看历史会话：切换当前会话到第一场，页面渲染第一场的记录
+        # 查看历史会话：切换当前会话到第一场，页面渲染第一场的记录；切换本身不改最后会话时间
         res = self.client.post(
             f"/summaries/categories/{self.net_id}/ask/sessions/{first_id}/select",
             headers={"Accept": "application/json"})
@@ -454,7 +462,15 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertNotIn("HTTP 和 HTTPS 的区别？", page)
         data = self.client.get(
             f"/summaries/categories/{self.net_id}/ask/sessions").json()
+        self.assertEqual([s["is_current"] for s in data["sessions"]], [False, True])
+        self.assertEqual([s["id"] for s in data["sessions"]], [second_id, first_id])
+        # 继续对话会刷新最后会话时间，让这场会话排到最上面
+        self._send_retrieval(cat_url, "TCP 三次挥手", "t-hist-3")
+        data = self.client.get(
+            f"/summaries/categories/{self.net_id}/ask/sessions").json()
+        self.assertEqual([s["id"] for s in data["sessions"]], [first_id, second_id])
         self.assertEqual([s["is_current"] for s in data["sessions"]], [True, False])
+        self.assertGreater(data["sessions"][0]["updated_at"], "2020-01-02 00:00:00")
         # 删除非当前的历史会话：只删第二场，不影响当前会话
         res = self.client.post(
             f"/summaries/categories/{self.net_id}/ask/sessions/{second_id}/delete",
@@ -489,7 +505,7 @@ class SummaryScopeAskTest(unittest.TestCase):
             self.client.get(f"/summaries/categories/{self.net_id}/ask/sessions").json()["total"], 0)
 
 
-    def test_history_pagination_ten_and_ascending_sort(self):
+    def test_history_pagination_ten_and_newest_first(self):
         with db.db() as conn:
             ts = db.now()
             ids = []
@@ -516,13 +532,14 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertEqual(data["page"], 1)
         self.assertEqual(len(data["sessions"]), 10)
         self.assertEqual([s["title"] for s in data["sessions"]],
-                         [f"第 {i} 个问题" for i in range(1, 11)])
-        self.assertFalse(any(s["is_current"] for s in data["sessions"]))
+                         [f"第 {i} 个问题" for i in range(12, 2, -1)])
+        self.assertEqual([s["is_current"] for s in data["sessions"]],
+                         [True] + [False] * 9)
         data2 = self.client.get("/summaries/ask/sessions?page=2").json()
         self.assertEqual(data2["page"], 2)
         self.assertEqual([s["title"] for s in data2["sessions"]],
-                         ["第 11 个问题", "第 12 个问题"])
-        self.assertEqual([s["is_current"] for s in data2["sessions"]], [False, True])
+                         ["第 2 个问题", "第 1 个问题"])
+        self.assertEqual([s["is_current"] for s in data2["sessions"]], [False, False])
         # 越界页码夹到有效范围
         self.assertEqual(self.client.get("/summaries/ask/sessions?page=99").json()["page"], 2)
         self.assertEqual(self.client.get("/summaries/ask/sessions?page=0").json()["page"], 1)

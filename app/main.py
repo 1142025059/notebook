@@ -5724,7 +5724,7 @@ def _history_session_title(first_content, fallback_name) -> str:
 
 def _summary_ask_sessions_page(conn, scope_type: str, scope_id: int,
                                current_id, page: int = 1) -> dict:
-    """某个问答范围的历史会话分页（每页 10 条，按最后会话时间从早到晚）。"""
+    """某个问答范围的历史会话分页（每页 10 条，按最后会话时间从新到旧，最新的在最上面）。"""
     page_size = SUMMARY_ASK_HISTORY_PAGE_SIZE
     where, params = _summary_ask_scope_where(scope_type, scope_id, "s")
     base = (
@@ -5744,7 +5744,7 @@ def _summary_ask_sessions_page(conn, scope_type: str, scope_id: int,
         "AS message_count, "
         "(SELECT m.content FROM qa_chat_messages m WHERE m.session_id = s.id "
         "AND m.role = 'user' ORDER BY m.id LIMIT 1) AS first_user_content "
-        f"{base} ORDER BY s.updated_at ASC, s.id ASC LIMIT ? OFFSET ?",
+        f"{base} ORDER BY s.updated_at DESC, s.id DESC LIMIT ? OFFSET ?",
         (*params, page_size, (page - 1) * page_size),
     ).fetchall()
     sessions = [{

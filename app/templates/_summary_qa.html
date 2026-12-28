@@ -31,13 +31,13 @@
       </div>
     </header>
 
-    {# 历史会话面板：盖在问答弹窗里，按最后会话时间从早到晚分页展示（每页 10 条） #}
+    {# 历史会话面板：盖在问答弹窗里，按最后会话时间从新到旧分页展示（每页 10 条，最新在最上面） #}
     <div class="qa-history" id="qa-history" role="dialog" aria-modal="true"
          aria-labelledby="qa-history-title" hidden>
       <div class="qa-history-head">
         <div class="qa-history-heading">
           <h3 class="section-title" id="qa-history-title">历史会话</h3>
-          <p class="qa-history-sub muted">{{ qa_scope_name }} · 按最后会话时间从早到晚排列</p>
+          <p class="qa-history-sub muted">{{ qa_scope_name }} · 按最后会话时间从新到旧排列，最新在最上面</p>
         </div>
         <button type="button" class="qa-modal-close" id="qa-history-close"
                 aria-label="关闭历史会话" title="关闭（Esc）">×</button>
@@ -802,7 +802,7 @@
     input.focus();
   }
 
-  // ---- 历史会话面板：分页 10 条，按最后会话时间从早到晚，支持查看与删除 ----
+  // ---- 历史会话面板：分页 10 条，按最后会话时间从新到旧（最新在最上面），支持查看与删除 ----
   var historyPageNo = 1;
   var historyPages = 1;
   var historyLoading = false;

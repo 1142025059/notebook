@@ -355,10 +355,10 @@ class SummaryAskTest(unittest.TestCase):
             f"/summaries/{self.summary_id}/ask/sessions").json()
         self.assertEqual(history["total"], 2)
         self.assertEqual([s["title"] for s in history["sessions"]],
-                         ["第一个问题", "第二个问题"])
-        self.assertEqual(history["sessions"][0]["id"], first_id)
-        self.assertEqual([s["is_current"] for s in history["sessions"]], [False, True])
-        second_id = history["sessions"][1]["id"]
+                         ["第二个问题", "第一个问题"])
+        self.assertEqual([s["is_current"] for s in history["sessions"]], [True, False])
+        second_id = history["sessions"][0]["id"]
+        self.assertEqual(history["sessions"][1]["id"], first_id)
         self.assertNotEqual(first_id, second_id)
         # 查看旧会话：切换当前会话后详情页显示第一轮记录，可继续上下文
         res = self.client.post(
