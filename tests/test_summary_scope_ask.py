@@ -200,9 +200,10 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertIn("文章：《网络笔记 A》", page)
         self.assertIn("文章：《网络笔记 B》", page)
         self.assertIn(f'href="/summaries/{self.net_a}"', page)
-        self.assertIn('var chatMode = "retrieval";', page)
-        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertNotIn("disabled", mode_attr)
+        self.assertIn('var ragMode = "keyword";', page)
+        # 检索题目已拆成独立的「知识检索」模块：弹窗里不再有检索模式切换
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertNotIn('id="qa-chat-qa"', page)
         # 类别会话不会混进知识问答列表
         self.assertNotIn(f"/qa/{sess['id']}", self.client.get("/qa").text)
 

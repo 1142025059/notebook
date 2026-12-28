@@ -315,10 +315,10 @@ class SummaryAskTest(unittest.TestCase):
         self.assertEqual(count, 0)
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertNotIn("第一个回答", page)
-        # 对话模式不再锁定：清空前后模式按钮都可用，也不存在锁定变量
+        # 清空后页面回到「AI 问答」默认状态，不再有检索模式切换按钮
         self.assertNotIn("ragLocked", page)
-        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertNotIn("disabled", mode_attr)
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertIn('var ragMode = "full";', page)
         # 删除后的第一轮：创建新会话，模型上下文只有 system + 新提问
         res, turn = self.send("第二个问题", say="第二个回答")
         self.assertEqual([k for k, _ in parse_sse(res.text)], ["delta", "done"])
@@ -458,7 +458,7 @@ class SummaryAskTest(unittest.TestCase):
         self.assertIn("已停止生成", page)
         delete_attr = page.split('id="qa-delete"', 1)[1].split(">", 1)[0]
         self.assertNotIn("hidden", delete_attr)
-        self.assertIn('var chatMode = "qa";', page)
+        self.assertIn('var ragMode = "full";', page)
 
     def test_stop_right_at_completion_still_stores_full_reply(self):
         """停止信号和生成完成撞在一起：完整回答已经生成，照样落库不丢。"""
@@ -613,12 +613,12 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertIn("TCP 三次握手是什么？", page)
         self.assertIn("SYN-ACK", page)
         self.assertIn("BM25 关键词", page)
-        self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "keyword";', page)
         self.assertIn('var topK = 1;', page)
         self.assertNotIn("ragLocked", page)
-        mode_attr = page.split('id="qa-chat-retrieval"', 1)[1].split(">", 1)[0]
-        self.assertNotIn("disabled", mode_attr)   # 对话模式可随时切换
+        # 检索题目已拆成独立的「知识检索」模块：弹窗里不再有检索/问答模式切换
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertNotIn('id="qa-chat-qa"', page)
         # 检索策略与题目数量不固定：按钮保持可用
         strategy_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
         self.assertNotIn("disabled", strategy_attr)
@@ -686,8 +686,9 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(session["answer_enabled"], 0)
         self.assertEqual(session["retrieval_mode"], "keyword")
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('var chatMode = "retrieval";', page)
         self.assertIn('var ragMode = "keyword";', page)
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertNotIn('id="qa-chat-qa"', page)
 
     def test_strategy_and_topk_can_change_each_turn(self):
         """同一模式下检索策略 / 题目数量每轮可换；全部写入会话作为刷新默认值。"""
@@ -723,9 +724,10 @@ class SummaryAskRagTest(unittest.TestCase):
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn('var ragMode = "hybrid";', page)
         self.assertIn('var topK = 3;', page)
-        for bid in ('id="qa-chat-retrieval"', 'id="qa-mode-btn"', 'id="qa-topk-btn"'):
+        for bid in ('id="qa-mode-btn"', 'id="qa-topk-btn"'):
             attr = page.split(bid, 1)[1].split(">", 1)[0]
             self.assertNotIn("disabled", attr)
+        self.assertNotIn('id="qa-chat-retrieval"', page)
 
     def test_qa_mode_can_switch_strategy_topk_and_thinking_each_turn(self):
         """问答模式下每轮可在全文召回 / RAG 策略 / 不召回间切换，并改 TOP 数量与深度思考。"""
@@ -804,10 +806,9 @@ class SummaryAskRagTest(unittest.TestCase):
 
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertIn('var ragMode = "none";', page)
-        self.assertIn('var chatMode = "qa";', page)
         self.assertNotIn('class="chat-recall-box"', page)
         self.assertIn("不召回", page)
-        self.assertEqual(page.count('id="qa-chat-qa"'), 1)
+        self.assertNotIn('id="qa-chat-retrieval"', page)
         self.assertIn("data-mode=\"none\"", page)
 
     def test_rag_answer_mode_only_puts_recalled_question_in_context(self):
@@ -916,9 +917,11 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(count, 0)
         page = self.client.get(f"/summaries/{self.summary_id}").text
         self.assertNotIn("ragLocked", page)
-        for bid in ('id="qa-mode-btn"', 'id="qa-chat-retrieval"', 'id="qa-chat-qa"'):
-            attr = page.split(bid, 1)[1].split(">", 1)[0]
-            self.assertNotIn("disabled", attr)
+        mode_attr = page.split('id="qa-mode-btn"', 1)[1].split(">", 1)[0]
+        self.assertNotIn("disabled", mode_attr)
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertNotIn('id="qa-chat-qa"', page)
+        self.assertIn('var ragMode = "full";', page)
         self.assertNotIn('class="chat-recall"', page)
 
     def test_clear_ajax_returns_json_without_redirect(self):
@@ -1132,21 +1135,24 @@ class SummaryAskRagTest(unittest.TestCase):
         self.assertEqual(session["top_k"], 3)
 
     def test_page_defaults_and_controls_markup(self):
-        """未开始时默认：检索模式 + 混合召回 + TOP5；问答模式才显示深度思考。"""
+        """AI 问答弹窗只做问答：默认全文召回 + TOP5，不再有检索模式切换，深度思考常显。"""
         page = self.client.get(f"/summaries/{self.summary_id}").text
-        self.assertIn('var chatMode = "retrieval";', page)
-        self.assertIn('var ragMode = "hybrid";', page)
+        self.assertIn('var ragMode = "full";', page)
+        self.assertIn('var DEFAULT_MODE = "full";', page)
         self.assertIn('var DEFAULT_TOP_K = 5;', page)
         self.assertIn('var topK = 5;', page)
         self.assertNotIn("ragLocked", page)
-        self.assertIn('id="qa-chat-retrieval"', page)
-        self.assertIn('id="qa-chat-qa"', page)
+        # 检索题目已拆成独立的「知识检索」模块：弹窗里不再有检索/问答模式切换
+        self.assertNotIn('id="qa-chat-retrieval"', page)
+        self.assertNotIn('id="qa-chat-qa"', page)
+        self.assertNotIn("qa-mode-switch", page)
+        self.assertNotIn("chatMode", page)
         self.assertIn('id="qa-topk-btn"', page)
         self.assertIn("TOP5", page)
-        # 深度思考按钮默认隐藏（检索模式不调用模型）
+        # 深度思考按钮常显（不再按模式隐藏）
         think_attr = page.split('id="qa-think"', 1)[1].split(">", 1)[0]
-        self.assertIn("hidden", think_attr)
-        # 策略菜单包含全部五种（JS 在检索模式下隐藏「全文召回 / 不召回」）
+        self.assertNotIn("hidden", think_attr)
+        # 策略菜单包含全部五种（问答策略：全文召回 / 向量 / 关键词 / 混合 / 不召回）
         self.assertIn('data-mode="full"', page)
         self.assertIn('data-mode="vector"', page)
         self.assertIn('data-mode="keyword"', page)

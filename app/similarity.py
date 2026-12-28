@@ -793,6 +793,139 @@ def search(conn, question_id: int, limit: int = 5) -> dict:
     }
 
 
+# ---------- 题目检索：搜索词 × 题干向量 ----------
+
+SEARCH_DEFAULT_LIMIT = 10
+SEARCH_MAX_LIMIT = 50
+
+
+def _scope_questions(conn, module_id: int = 0) -> list:
+    """题目检索的范围：按分类过滤（0 = 全部分类），带分类名。"""
+    sql = (
+        "SELECT q.id, q.module_id, q.title, q.status, "
+        "COALESCE(m.name, '未分类') AS category_name "
+        "FROM questions q LEFT JOIN modules m ON m.id = q.module_id"
+    )
+    args = []
+    if module_id:
+        sql += " WHERE q.module_id = ?"
+        args.append(module_id)
+    return conn.execute(sql + " ORDER BY q.id", args).fetchall()
+
+
+def _valid_vectors(conn, rows: list, model: str) -> list:
+    """挑出这批题里「当前模型 + 题干没改过 + 长度自洽」的有效向量：[(row, array), ...]。"""
+    if not rows or not model:
+        return []
+    vkey = vector_key(model)
+    stored = {
+        entry["question_id"]: entry
+        for entry in conn.execute(
+            "SELECT question_id, title_hash, model, dim, vec FROM question_vector_index"
+        )
+    }
+    valid = []
+    for row in rows:
+        entry = stored.get(row["id"])
+        if entry is None or entry["model"] != vkey:
+            continue
+        # 题干改过但还没来得及重算的向量不能用，否则比的是旧题干
+        if entry["title_hash"] != title_hash(row["title"]):
+            continue
+        if entry["dim"] <= 0 or len(entry["vec"]) != entry["dim"] * 4:
+            continue
+        valid.append((row, _unpack(entry["vec"])))
+    return valid
+
+
+def search_coverage(conn, module_id: int = 0) -> dict:
+    """题目检索的索引覆盖情况：当前范围总题数、已有有效题干向量的题数。"""
+    rows = _scope_questions(conn, module_id)
+    model, _ = embedding_model()
+    indexed = 0
+    if model:
+        vkey = vector_key(model)
+        stored = {
+            entry["question_id"]: entry
+            for entry in conn.execute(
+                "SELECT question_id, title_hash, model, dim, LENGTH(vec) AS size "
+                "FROM question_vector_index"
+            )
+        }
+        for row in rows:
+            entry = stored.get(row["id"])
+            if (entry is not None and entry["model"] == vkey
+                    and entry["title_hash"] == title_hash(row["title"])
+                    and entry["dim"] > 0 and entry["size"] == entry["dim"] * 4):
+                indexed += 1
+    return {"total": len(rows), "indexed": indexed, "missing": len(rows) - indexed,
+            "model": model}
+
+
+def search_questions(conn, query: str, limit: int = SEARCH_DEFAULT_LIMIT,
+                     module_id: int = 0) -> dict:
+    """按用户的搜索词做题干向量检索。
+
+    搜索词和语义索引里的题干走同一套编码格式（embed_text：题干｜主题｜问法），
+    搜索词编码成向量后和每道题的题干向量算余弦相似度，按分数从高到低返回。
+    题干改过还没重算、或还没生成向量的题不参与排序，返回里带覆盖情况提醒去维护。
+    """
+    from .ai.llm import AIError, embed_texts, resolve_configs
+
+    text = (query or "").strip()
+    rows = _scope_questions(conn, module_id)
+    model, provider = embedding_model()
+    base = {
+        "ok": False,
+        "error": "",
+        "items": [],
+        "total": len(rows),
+        "indexed": 0,
+        "missing": len(rows),
+        "model": model,
+        "provider": provider,
+    }
+    if not text:
+        return {**base, "error": "请输入要检索的内容"}
+    if not model:
+        return {**base, "error": "还没有配置向量模型，请先到「相似题检索」页引用一个向量模型"}
+
+    valid = _valid_vectors(conn, rows, model)
+    base.update(indexed=len(valid), missing=len(rows) - len(valid))
+    if not valid:
+        return {**base,
+                "error": "当前范围还没有可用的题干向量索引，请先到「相似题检索」页生成语义索引"}
+
+    limit = max(1, min(int(limit or SEARCH_DEFAULT_LIMIT), SEARCH_MAX_LIMIT))
+    try:
+        vectors = embed_texts([embed_text(text, corpus(conn))],
+                              resolve_configs("similarity_vector"))
+    except AIError as exc:
+        return {**base, "error": str(exc)}
+    if not vectors or not vectors[0]:
+        return {**base, "error": "搜索词向量化结果为空，请稍后重试"}
+    query_vec = array("f", [float(x) for x in vectors[0]])
+
+    scored = []
+    for row, vec in valid:
+        if len(query_vec) != len(vec):
+            continue
+        scored.append((row, max(0.0, _cosine_f32(query_vec, vec))))
+    scored.sort(key=lambda pair: (-pair[1], pair[0]["id"]))
+    items = [
+        {
+            "id": row["id"],
+            "module_id": row["module_id"],
+            "title": row["title"],
+            "status": row["status"],
+            "category_name": row["category_name"],
+            "score": round(score, 4),
+        }
+        for row, score in scored[:limit]
+    ]
+    return {**base, "ok": True, "items": items}
+
+
 # ---------- 新建题目时的自动入库 ----------
 
 def on_questions_saved(question_ids: list) -> None:

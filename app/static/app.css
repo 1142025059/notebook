@@ -1547,35 +1547,6 @@ details.aicap { padding: 0; }
 .think-pill:disabled:hover { color: var(--muted); border-color: var(--border); }
 .think-pill[hidden] { display: none; }
 
-/* 知识总结 AI 问答：模式分段切换（检索模式 / 问答模式） */
-.qa-mode-switch {
-  display: inline-flex;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--bg);
-}
-.qa-mode-btn {
-  padding: 2px 11px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 13px;
-  line-height: 1.6;
-  cursor: pointer;
-  transition: background .12s ease, color .12s ease;
-}
-.qa-mode-btn:hover { color: var(--text); }
-.qa-mode-btn.on {
-  background: var(--surface);
-  color: var(--primary);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, .1);
-}
-.qa-mode-btn:disabled { opacity: .55; cursor: not-allowed; }
-
 /* 知识总结 AI 问答：检索策略 / 题目数量下拉（与深度思考并排的胶囊按钮） */
 .rag-picker { position: relative; display: inline-flex; }
 .rag-pill {
@@ -4233,4 +4204,59 @@ body.lightbox-open { overflow: hidden; }
   .daily-slot-start { font-size: 14px; }
   .daily-date { font-size: 18px; }
   .daily-week { gap: 4px; }
+}
+
+/* ============================================================
+   知识检索（/summaries/search）与题目检索（/questions/search）
+   共用一套「搜索框 + 选项行 + 结果卡片」样式
+   ============================================================ */
+.ks-form { display: flex; flex-direction: column; gap: 12px; margin-bottom: 16px; }
+.ks-query-row { display: flex; gap: 8px; align-items: center; }
+.ks-query-row input[type="search"] { flex: 1; min-width: 0; padding: 9px 12px; font-size: 14px; }
+.ks-query-row .btn { flex: none; padding: 9px 18px; }
+.ks-options-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.ks-option { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--muted); }
+.ks-option select { width: auto; max-width: 220px; padding: 4px 8px; font-size: 12.5px; margin-top: 0; }
+.ks-form-hint { font-size: 12px; margin-left: auto; }
+.ks-form-hint b { color: var(--text); font-weight: 600; }
+.ks-form-hint a { color: var(--primary); text-decoration: none; }
+.ks-form-hint a:hover { text-decoration: underline; }
+.ks-summary { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0 0 10px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 9px; font-size: 12.5px; }
+.ks-summary b { color: var(--text); font-weight: 600; }
+.ks-results { display: flex; flex-direction: column; gap: 10px; }
+.ks-result { background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: 10px; overflow: hidden; }
+.ks-result-head { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px 8px; }
+.ks-result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ks-source { color: var(--muted); font-size: 12px; word-break: break-word; }
+.ks-source a { color: var(--primary); text-decoration: none; }
+.ks-source a:hover { text-decoration: underline; }
+.ks-title { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; color: var(--text); word-break: break-word; }
+.ks-meta { color: var(--muted); font-size: 12px; word-break: break-word; }
+.ks-answer-wrap { border-top: 1px dashed var(--border); }
+.ks-answer-wrap > summary { display: flex; align-items: center; gap: 4px; padding: 8px 14px; font-size: 12.5px; color: var(--primary); cursor: pointer; list-style: none; user-select: none; }
+.ks-answer-wrap > summary::-webkit-details-marker { display: none; }
+.ks-answer-wrap > summary::after { content: '›'; font-size: 15px; line-height: 1; transition: transform .12s ease; }
+.ks-answer-wrap[open] > summary::after { transform: rotate(90deg); }
+.ks-answer-wrap > summary:hover { background: var(--primary-soft); }
+.ks-answer-hint { color: var(--muted); }
+.ks-answer { padding: 12px 14px; border-top: 1px solid var(--border); font-size: 13.5px; line-height: 1.75; }
+.ks-intro { display: flex; flex-direction: column; gap: 10px; }
+.ks-intro .section-title { margin: 0; font-size: 14px; }
+.ks-tips { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; line-height: 1.7; }
+.ks-tips b { color: var(--text); font-weight: 600; }
+
+/* 题目检索：题干向量检索结果列表 */
+.qs-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.qs-item { padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+.qs-head { display: flex; align-items: flex-start; gap: 10px; }
+.qs-title { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 600; line-height: 1.55; color: var(--text); text-decoration: none; word-break: break-word; }
+.qs-title:hover { color: var(--primary); }
+.qs-score { flex: none; padding: 1px 8px; border-radius: 999px; background: var(--primary-soft); color: var(--primary); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qs-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-left: 30px; font-size: 12px; flex-wrap: wrap; }
+.qs-meta a { color: var(--muted); text-decoration: none; }
+.qs-meta a:hover { color: var(--primary); text-decoration: underline; }
+
+@media (max-width: 560px) {
+  .ks-query-row { flex-direction: column; align-items: stretch; }
+  .ks-form-hint { margin-left: 0; }
 }

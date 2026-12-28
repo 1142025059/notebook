@@ -2122,6 +2122,72 @@ def summary_chunks_page(request: Request, q: str = "", category: int = 0,
     )
 
 
+@app.get("/summaries/search")
+def summary_search_page(request: Request, q: str = "", mode: str = "",
+                        top_k: str = "", category: int = 0):
+    """知识检索：从「AI 问答」里拆出来的独立题目检索模块（不调用大模型）。
+
+    按题目级切块在全部知识总结或指定分类里召回题目与对应回答，支持 BM25 关键词、
+    本地 bge-m3 向量与 RRF 混合召回；结果直接展示在页面上，不写入任何问答会话。
+    """
+    query = (q or "").strip()[:500]
+    valid_modes = {key for key, _ in summary_rag.RETRIEVAL_STRATEGIES}
+    mode_key = mode if mode in valid_modes else summary_rag.DEFAULT_RETRIEVAL_MODE
+    raw_top_k = (top_k or "").strip()
+    top_k_value = (int(raw_top_k) if raw_top_k.isdigit()
+                   and int(raw_top_k) in summary_rag.TOP_K_CHOICES
+                   else summary_rag.DEFAULT_TOP_K)
+    with db() as conn:
+        categories = load_summary_categories(conn)
+        valid_category_ids = {c["id"] for c in categories}
+        category_id = category if category in valid_category_ids else 0
+        error = ""
+        results = []
+        scope_label = ""
+        units_total = 0
+        elapsed_ms = 0
+        searched = bool(query)
+        if searched:
+            started = time.monotonic()
+            if category_id:
+                scope, scope_error = _load_summary_scope(conn, SCOPE_CATEGORY, category_id)
+            else:
+                scope, scope_error = _load_summary_scope(conn, SCOPE_GLOBAL, 0)
+            if scope is None:
+                error = scope_error
+            elif not scope["summaries"]:
+                error = "这个分类下还没有知识总结" if category_id else "还没有知识总结"
+                scope_label = scope["scope_label"]
+            else:
+                scope_label = scope["scope_label"]
+                try:
+                    results = summary_rag.retrieve_scope(
+                        scope["summaries"], query, mode_key, top_k_value,
+                        scope_type=SCOPE_CATEGORY if category_id else SCOPE_GLOBAL,
+                    )
+                    units_total = results[0].get("units_total", 0) if results else 0
+                except summary_rag.RagError as exc:
+                    error = str(exc)
+            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
+    return page(
+        request, "summary_search.html",
+        q=query,
+        mode=mode_key,
+        mode_label=summary_rag.MODE_LABELS.get(mode_key, mode_key),
+        top_k=top_k_value,
+        categories=categories,
+        category_id=category_id,
+        modes=summary_rag.RETRIEVAL_STRATEGIES,
+        top_k_choices=summary_rag.TOP_K_CHOICES,
+        results=results,
+        error=error,
+        elapsed_ms=elapsed_ms,
+        searched=searched,
+        scope_label=scope_label,
+        units_total=units_total,
+    )
+
+
 @app.get("/summaries/new")
 def summary_new_page(request: Request, category: int = 0):
     with db() as conn:
@@ -2746,6 +2812,62 @@ def question_random():
             "SELECT id FROM questions WHERE status = 'normal' ORDER BY RANDOM() LIMIT 1"
         ).fetchone()
     return redirect(f"/questions/{row['id']}" if row else "/")
+
+
+QUESTION_SEARCH_TOP_K_CHOICES = (5, 10, 20)
+QUESTION_SEARCH_DEFAULT_TOP_K = 10
+
+
+@app.get("/questions/search")
+def question_search_page(request: Request, q: str = "", category: int = 0,
+                         top_k: str = ""):
+    """题目检索：按用户输入的搜索词，用题干向量检索相关题目（不用先选中某道题）。
+
+    路由要注册在 /questions/{question_id} 之前，否则 search 会被当成题号。
+    """
+    query = (q or "").strip()[:500]
+    with db() as conn:
+        categories = load_categories(conn)
+        valid_ids = {c["id"] for c in categories}
+        category_id = category if category in valid_ids else 0
+        current = get_category(conn, category_id) if category_id else None
+        scope_label = f"分类「{current['name']}」" if current else "全部分类"
+        raw_top_k = (top_k or "").strip()
+        top_k_value = (int(raw_top_k) if raw_top_k.isdigit()
+                       and int(raw_top_k) in QUESTION_SEARCH_TOP_K_CHOICES
+                       else QUESTION_SEARCH_DEFAULT_TOP_K)
+        coverage = similarity_service.search_coverage(conn, module_id=category_id)
+        error = ""
+        results = []
+        elapsed_ms = 0
+        searched = bool(query)
+        if searched:
+            started = time.monotonic()
+            outcome = similarity_service.search_questions(
+                conn, query, limit=top_k_value, module_id=category_id)
+            elapsed_ms = max(0, int((time.monotonic() - started) * 1000))
+            results = outcome.get("items") or []
+            error = outcome.get("error") or ""
+            coverage = {"total": outcome["total"], "indexed": outcome["indexed"],
+                        "missing": outcome["missing"], "model": outcome["model"]}
+    return page(
+        request, "question_search.html",
+        q=query,
+        category_id=category_id,
+        categories=categories,
+        top_k=top_k_value,
+        top_k_choices=QUESTION_SEARCH_TOP_K_CHOICES,
+        status_labels=STATUS_LABELS,
+        results=results,
+        error=error,
+        elapsed_ms=elapsed_ms,
+        searched=searched,
+        scope_label=scope_label,
+        total=coverage["total"],
+        indexed=coverage["indexed"],
+        missing=coverage["missing"],
+        model=coverage["model"],
+    )
 
 
 @app.get("/questions/{question_id}/edit")
@@ -5223,29 +5345,21 @@ def _load_summary_scope(conn, scope_type: str, scope_id: int):
 
 
 def _summary_ask_page_state(conn, session) -> dict:
-    """页面首屏需要的问答状态（单篇 / 分类 / 全局三个页面共用）。"""
+    """页面首屏需要的问答状态（单篇 / 分类 / 全局三个页面共用）。
+
+    检索题目已拆成独立的「知识检索」模块（/summaries/search）；「AI 问答」只做问答，
+    策略只认问答的五种（全文召回 / 向量 / BM25 / 混合 / 不召回），默认全文召回。
+    """
     messages = get_qa_chat(conn, session["id"]) if session else []
-    # 对话模式（检索 / 问答）与检索策略每轮都可自由切换：会话里记最近一次选择作为刷新后的默认值。
+    # 检索策略每轮都可自由切换：会话里记最近一次选择作为刷新后的默认值。
     if session and messages:
         stored_mode = session["retrieval_mode"] or ""
-        if stored_mode == "full":
-            # 旧数据：全文召回只存在于问答模式
-            qa_chat_mode, qa_answer, qa_mode = "qa", True, "full"
-        else:
-            qa_answer = bool(session["answer_enabled"])
-            qa_chat_mode = "qa" if qa_answer else "retrieval"
-            if qa_answer:
-                qa_mode = (stored_mode if stored_mode in summary_rag.QA_MODE_KEYS
-                           else summary_rag.DEFAULT_QA_MODE)
-            else:
-                qa_mode = (stored_mode if stored_mode in summary_rag.RAG_MODES
-                           else summary_rag.DEFAULT_RETRIEVAL_MODE)
+        qa_mode = (stored_mode if stored_mode in summary_rag.QA_MODE_KEYS
+                   else summary_rag.DEFAULT_QA_MODE)
         qa_top_k = summary_rag.normalize_top_k(session["top_k"])
     else:
-        # 未开始时默认：检索模式 + 混合召回 + TOP5
-        qa_chat_mode = "retrieval"
-        qa_mode = summary_rag.DEFAULT_RETRIEVAL_MODE
-        qa_answer = False
+        # 未开始时默认：全文召回 + TOP5
+        qa_mode = summary_rag.DEFAULT_QA_MODE
         qa_top_k = summary_rag.DEFAULT_TOP_K
     usage = (_last_chat_usage(conn, "qa_chat_messages", "session_id", session["id"])
              if session else None)
@@ -5256,15 +5370,12 @@ def _summary_ask_page_state(conn, session) -> dict:
         "usage": usage,
         "context_window": context_window,
         "thinking_available": supports_thinking("summary_ask"),
-        "retrieval_modes": summary_rag.RETRIEVAL_MODES,
-        "retrieval_strategies": summary_rag.RETRIEVAL_STRATEGIES,
         "qa_strategies": summary_rag.QA_MODES,
         "top_k_choices": summary_rag.TOP_K_CHOICES,
         "qa_default_top_k": summary_rag.DEFAULT_TOP_K,
-        "qa_chat_mode": qa_chat_mode,
+        "qa_default_mode": summary_rag.DEFAULT_QA_MODE,
         "qa_mode": qa_mode,
         "qa_mode_label": summary_rag.MODE_LABELS.get(qa_mode, qa_mode),
-        "qa_answer": qa_answer,
         "qa_top_k": qa_top_k,
     }
 

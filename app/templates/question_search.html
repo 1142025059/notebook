@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}题目检索 · 题库 · Notebook{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/">题库</a>
+  <span>/</span>
+  <span>题目检索</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>题目检索</h1>
+    <p class="muted">输入想找的题目描述或关键词，按题干向量检索相关题目，不用先点进某道题。</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/similarity">索引维护</a>
+    <a class="btn" href="/">返回</a>
+  </div>
+</div>
+
+<form class="ks-form card" method="get" action="/questions/search">
+  <div class="ks-query-row">
+    <input type="search" name="q" value="{{ q }}" maxlength="500"
+           placeholder="输入题目描述或关键词，如「MySQL 事务隔离级别」「Redis 持久化有哪些方式」" aria-label="搜索题目" autofocus>
+    <button class="btn primary" type="submit">检索</button>
+  </div>
+  <div class="ks-options-row">
+    <label class="ks-option">检索范围
+      <select name="category" aria-label="检索范围">
+        <option value="0">全部分类</option>
+        {% for c in categories %}
+        <option value="{{ c.id }}" {% if category_id == c.id %}selected{% endif %}>{{ c.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="ks-option">返回数量
+      <select name="top_k" aria-label="返回数量">
+        {% for k in top_k_choices %}
+        <option value="{{ k }}" {% if top_k == k %}selected{% endif %}>TOP{{ k }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <span class="ks-form-hint muted">
+      {% if model %}向量模型：<b>{{ model }}</b> · {% else %}<b>尚未配置向量模型</b> · {% endif %}
+      当前范围 {{ total }} 道题，已建题干向量 <b>{{ indexed }}</b> 道{% if missing %}，还有 {{ missing }} 道未建（不参与检索，<a href="/similarity">去维护</a>）{% endif %}
+    </span>
+  </div>
+</form>
+
+{% if error %}
+<div class="flash err">{{ error }}</div>
+{% elif searched %}
+<div class="ks-summary muted">
+  <span>范围：<b>{{ scope_label }}</b></span>
+  <span>模型：<b>{{ model }}</b></span>
+  <span>命中 <b>{{ results|length }}</b> 道题</span>
+  <span>耗时 {{ '%.2f'|format(elapsed_ms / 1000.0) }}s</span>
+</div>
+
+{% if results %}
+<ul class="qs-list">
+  {% for item in results %}
+  <li class="qs-item">
+    <div class="qs-head">
+      <span class="recall-rank">{{ loop.index }}</span>
+      <a class="qs-title" href="/questions/{{ item.id }}">{{ item.title }}</a>
+      <span class="qs-score" title="搜索词向量与题干向量的余弦相似度">相似度 {{ '%.3f'|format(item.score) }}</span>
+    </div>
+    <div class="qs-meta">
+      {{ ui.badge(item.status, status_labels) }}
+      <a href="/categories/{{ item.module_id }}">{{ item.category_name }}</a>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty-state">
+  <p>没有检索到相关题目</p>
+  <p class="muted">换个说法或关键词再试。</p>
+</div>
+{% endif %}
+
+{% else %}
+<section class="ks-intro card">
+  <h2 class="section-title">怎么用</h2>
+  <ul class="ks-tips muted">
+    <li>题库里的题目按 <b>题干</b> 调用向量模型生成索引——和「相似题检索」共用同一份题干向量索引与模型；</li>
+    <li>输入题目描述或关键词后，把搜索词按同样的格式编码成向量，与每道题的题干向量算余弦相似度，按相似度从高到低返回；</li>
+    <li>题干改动后旧向量自动失效；还没有向量的题不参与检索，可在<a href="/similarity">索引维护</a>里增量生成。</li>
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

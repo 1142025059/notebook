@@ -14,6 +14,8 @@
   <div class="head-actions">
     <button class="btn ai" type="button" id="qa-jump"
             {% if not qa_has_content %}disabled title="还没有知识总结"{% else %}title="打开「AI 问答」弹窗，就全部知识总结提问"{% endif %}>问 AI</button>
+    {# 题目检索已从 AI 问答弹窗里拆出来：独立模块，入口放在知识总结首页顶部 #}
+    <a class="btn ai" href="/summaries/search" title="按题目检索知识总结里的问题与回答（BM25 / 向量 / 混合召回）">知识检索</a>
     {% include "_approval_inbox.html" %}
     <a class="btn ai" href="/summaries/crawl">内容爬取</a>
     <a class="btn primary" href="/summaries/new">新建总结</a>

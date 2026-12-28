@@ -154,18 +154,8 @@
                   title="Enter 发送，Shift+Enter 换行"
                   placeholder="{{ qa_input_placeholder }}"></textarea>
         <div class="chat-tools">
-          {# 两种模式：检索模式（不调模型，只给题目入口）/ 问答模式（调模型作答，可深度思考） #}
-          <div class="qa-mode-switch" role="group" aria-label="对话模式">
-            <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'retrieval' %} on{% endif %}"
-                    id="qa-chat-retrieval" data-chat-mode="retrieval"
-                    aria-pressed="{{ 'true' if qa_chat_mode == 'retrieval' else 'false' }}"
-                    title="检索模式：不调用模型，只返回可点开的召回题目入口">检索模式</button>
-            <button type="button" class="qa-mode-btn{% if qa_chat_mode == 'qa' %} on{% endif %}"
-                    id="qa-chat-qa" data-chat-mode="qa"
-                    aria-pressed="{{ 'true' if qa_chat_mode == 'qa' else 'false' }}"
-                    title="问答模式：由 AI 结合所选策略作答，可开深度思考">问答模式</button>
-          </div>
-          {# 检索策略：检索模式三种（向量 / BM25 / 混合），问答模式五种（多全文召回、不召回） #}
+          {# 题目检索已拆成独立的「知识检索」模块（/summaries/search）；这里只做问答 #}
+          {# 检索策略：全文召回 / 向量 / BM25 / 混合 / 不召回 #}
           <div class="rag-picker" id="qa-rag-picker">
             <button type="button" class="rag-pill" id="qa-mode-btn"
                     aria-haspopup="listbox" aria-expanded="false"
@@ -200,9 +190,8 @@
             </div>
           </div>
           {% if thinking_available %}
-          {# 深度思考只在问答模式显示（按轮开关，状态记在本地）；检索模式不调用模型 #}
+          {# 深度思考按轮开关，状态记在本地 #}
           <button type="button" class="think-pill" id="qa-think" aria-pressed="false"
-                  {% if qa_chat_mode != 'qa' %}hidden{% endif %}
                   title="开启后这一轮先深度思考再回答（更慢、更费 token）">深度思考</button>
           {% endif %}
           <button class="btn primary" type="submit" id="qa-send">发送</button>
@@ -283,25 +272,21 @@
   var ctxAnnotBtn = document.getElementById('qa-ctx-annot');
   var ctxSegmentBtn = document.getElementById('qa-ctx-segment');
 
-  // ---- 对话模式（检索 / 问答）、策略、数量、深度思考每轮都可自由调整 ----
-  // 检索模式只允许三种 RAG 策略（向量 / BM25 / 混合，默认混合），不调用模型；
-  // 问答模式支持全部策略（含全文召回 / 不召回）并显示「深度思考」按钮。
-  var STRATEGIES = {
-    retrieval: [{% for key, label in retrieval_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}],
-    qa: [{% for key, label in qa_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}]
-  };
+  // ---- 检索策略、数量、深度思考每轮都可自由调整 ----
+  // 题目检索已拆成独立的「知识检索」模块；AI 问答只保留问答策略：
+  // 全文召回 / 向量召回 / BM25 关键词 / 混合召回 / 不召回。
+  var STRATEGIES = [{% for key, label in qa_strategies %}{ key: "{{ key }}", label: "{{ label }}" }{% if not loop.last %}, {% endif %}{% endfor %}];
   var TOP_K_CHOICES = [{% for k in top_k_choices %}{{ k }}{% if not loop.last %}, {% endif %}{% endfor %}];
   var DEFAULT_TOP_K = {{ qa_default_top_k }};
+  var DEFAULT_MODE = {{ qa_default_mode|tojson }};
   var DELETE_CONFIRM = {{ qa_delete_confirm|tojson }};
   var HISTORY_DELETE_CONFIRM = {{ qa_history_delete_confirm|tojson }};
   var SESSIONS_URL = {{ qa_sessions_url|tojson }};
   var DELETE_URL = {{ qa_delete_url|tojson }};
   var EMPTY_TEXT = {{ qa_empty_text|tojson }};
   var EMPTY_CHIPS = {{ qa_empty_chips|tojson }};
-  var chatMode = "{{ qa_chat_mode }}";   // retrieval / qa
   var ragMode = "{{ qa_mode }}";          // full / vector / keyword / hybrid / none
   var topK = {{ qa_top_k }};
-  var modeBtns = document.querySelectorAll('.qa-mode-btn');
   var modeBtn = document.getElementById('qa-mode-btn');
   var modeMenu = document.getElementById('qa-mode-menu');
   var modeLabel = document.getElementById('qa-mode-label');
@@ -311,13 +296,11 @@
   var topkLabel = document.getElementById('qa-topk-label');
   var thinkBtn = document.getElementById('qa-think');
 
-  function strategyList(mode) { return STRATEGIES[mode] || STRATEGIES.retrieval; }
-  function hasStrategy(mode, key) {
-    return strategyList(mode).some(function (s) { return s.key === key; });
+  function hasStrategy(key) {
+    return STRATEGIES.some(function (s) { return s.key === key; });
   }
   function strategyLabel(key) {
-    var all = STRATEGIES.retrieval.concat(STRATEGIES.qa);
-    for (var i = 0; i < all.length; i++) if (all[i].key === key) return all[i].label;
+    for (var i = 0; i < STRATEGIES.length; i++) if (STRATEGIES[i].key === key) return STRATEGIES[i].label;
     return key;
   }
   function closeModeMenu() {
@@ -327,26 +310,10 @@
   }
 
   function syncRagUi() {
-    Array.prototype.forEach.call(modeBtns, function (b) {
-      var on = b.getAttribute('data-chat-mode') === chatMode;
-      b.classList.toggle('on', on);
-      b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      var isQa = b.getAttribute('data-chat-mode') === 'qa';
-      b.title = on
-        ? (isQa
-          ? '当前为问答模式：由 AI 结合所选策略作答，可开深度思考'
-          : '当前为检索模式：不调用模型，只返回可点开的召回题目入口')
-        : (isQa
-          ? '切换到问答模式：由 AI 结合所选策略作答，可开深度思考'
-          : '切换到检索模式：不调用模型，只列出召回的题目入口');
-    });
     if (modeLabel) modeLabel.textContent = strategyLabel(ragMode);
     if (modeMenu) {
       Array.prototype.forEach.call(modeMenu.querySelectorAll('.rag-option'), function (opt) {
-        var key = opt.getAttribute('data-mode');
-        var allowed = hasStrategy(chatMode, key);
-        opt.hidden = !allowed;   // 检索模式隐藏「全文召回 / 不召回」，问答模式全部打开
-        var on = key === ragMode;
+        var on = opt.getAttribute('data-mode') === ragMode;
         opt.classList.toggle('on', on);
         opt.setAttribute('aria-selected', on ? 'true' : 'false');
       });
@@ -354,7 +321,7 @@
     if (topkLabel) topkLabel.textContent = 'TOP' + topK;
     if (topkPicker) {
       // 不召回模式没有检索数量可言，隐藏数量选择
-      topkPicker.hidden = chatMode === 'qa' && ragMode === 'none';
+      topkPicker.hidden = ragMode === 'none';
     }
     if (topkMenu) {
       Array.prototype.forEach.call(topkMenu.querySelectorAll('.rag-option'), function (opt) {
@@ -376,34 +343,19 @@
       topkBtn.setAttribute('aria-expanded', (topkMenu && !topkMenu.hidden) ? 'true' : 'false');
     }
     if (thinkBtn) {
-      // 深度思考只在问答模式出现：检索模式不调用模型，思考没有意义
-      thinkBtn.hidden = chatMode !== 'qa';
       thinkBtn.dispatchEvent(new Event('nb:sync-think'));
     }
   }
 
-  function setChatMode(mode) {
-    if (mode !== 'retrieval' && mode !== 'qa') return;
-    if (chatMode === mode) return;
-    chatMode = mode;
-    // 切模式时策略落到新模式的默认值：检索模式不能全文召回 / 不召回，问答模式默认全文召回
-    if (!hasStrategy(chatMode, ragMode)) {
-      ragMode = chatMode === 'qa' ? 'full' : 'hybrid';
-    }
-    closeModeMenu();
-    syncRagUi();
-  }
-
   function setStrategy(mode) {
-    // 策略按轮生效，只在当前模式允许的策略范围内
-    if (!hasStrategy(chatMode, mode)) return;
+    // 策略按轮生效，只在问答允许的五种策略范围内
+    if (!hasStrategy(mode)) return;
     ragMode = mode;
     syncRagUi();
   }
 
-  // 右键「问 AI」的统一预设：问答模式 + 不召回 + 深度思考
+  // 右键「问 AI」的统一预设：不召回 + 深度思考
   function applyAskPreset() {
-    setChatMode('qa');      // 先切问答模式（不召回只在问答模式可选）
     setStrategy('none');    // 不召回：不带总结正文、不检索，只凭对话历史作答
     if (chatPanel && chatPanel.setThink) chatPanel.setThink(true);
   }
@@ -414,12 +366,6 @@
     topK = k;
     syncRagUi();
   }
-
-  Array.prototype.forEach.call(modeBtns, function (b) {
-    b.addEventListener('click', function () {
-      setChatMode(b.getAttribute('data-chat-mode'));
-    });
-  });
 
   function bindPicker(btn, menu, choose) {
     if (!btn || !menu) return;
@@ -813,7 +759,7 @@
 
   var chatPanel = null;
 
-  // 界面复位（删除当前会话 / 新建会话后）：恢复空状态，解锁对话模式并回到默认「检索模式 / 混合召回 / TOP5」
+  // 界面复位（删除当前会话 / 新建会话后）：恢复空状态，回到默认「全文召回 / TOP5」
   function makeEmptyEl() {
     var emptyEl = document.createElement('div');
     emptyEl.className = 'qa-empty';
@@ -844,8 +790,8 @@
     var recallModal = document.getElementById('recall-modal');
     var recallClose = document.getElementById('recall-modal-close');
     if (recallModal && !recallModal.hidden && recallClose) recallClose.click();
-    chatMode = 'retrieval';
-    ragMode = 'hybrid';
+    // 清空后回到默认：全文召回 + TOP5（与服务端无会话默认一致）
+    ragMode = DEFAULT_MODE;
     topK = DEFAULT_TOP_K;
     closeModeMenu();
     syncRagUi();
@@ -984,14 +930,15 @@
       stopUrl: {{ qa_stop_url|tojson }},
       thinkBtn: document.getElementById('qa-think'),
       thinkKey: 'nb:think:summary_ask',
-      canThink: function () { return chatMode === 'qa'; },
+      // AI 问答只做问答：检索题目已拆成独立的「知识检索」模块
+      canThink: function () { return true; },
       payload: function () {
-        return { chat_mode: chatMode, mode: ragMode, top_k: topK, answer: chatMode === 'qa' };
+        return { chat_mode: 'qa', mode: ragMode, top_k: topK, answer: true };
       },
       ctxUsage: document.getElementById('ctx-usage'),
       empty: document.getElementById('qa-empty'),
       // 发送请求即开始计时，结果完全拿到（done）后停表并显示耗时；不召回模式没有召回，不计时
-      timer: function () { return !(chatMode === 'qa' && ragMode === 'none'); },
+      timer: function () { return ragMode !== 'none'; },
       compose: composeMessage,
       onSent: function () {
         sentContext = contextText;
