@@ -837,15 +837,20 @@
         var meta = document.createElement('span');
         meta.className = 'qa-history-meta';
         meta.textContent = (s.is_current ? '当前会话 · ' : '')
-          + '最后会话 ' + (s.updated_at || '') + ' · ' + (s.message_count || 0) + ' 条消息';
+          + '最后会话 ' + (s.updated_at || '') + ' · ' + (s.message_count || 0) + ' 条消息'
+          + (s.is_current ? '' : ' · 点击切换');
         open.appendChild(title);
         open.appendChild(meta);
         open.addEventListener('click', function () {
           if (s.is_current) { closeHistory(); return; }
+          open.disabled = true;
           postJson(SESSIONS_URL + '/' + s.id + '/select').then(function () {
-            // 重载当前页面，由服务端渲染选中的历史会话并自动打开问答弹窗
-            window.location.href = location.pathname + location.search + '#summary-qa';
+            // 只把地址改成带 #summary-qa 属于同文档锚点跳转，浏览器不会重新加载页面，
+            // 必须先改 hash 再显式 reload，由服务端按新选中的会话重新渲染消息并自动打开问答弹窗
+            if (location.hash !== '#summary-qa') location.hash = '#summary-qa';
+            window.location.reload();
           }).catch(function () {
+            open.disabled = false;
             window.alert('打开会话失败，请稍后重试');
           });
         });

@@ -560,6 +560,15 @@ class SummaryScopeAskTest(unittest.TestCase):
         self.assertNotIn("window.confirm", new_part)
         self.assertIn("SESSIONS_URL + '/new'", new_part)
 
+    def test_history_switch_reloads_page_after_select(self):
+        """点击历史会话切换后必须真正刷新页面：只改 hash 是同文档跳转，不会重新渲染。"""
+        page = self.client.get("/summaries").text
+        self.assertIn("if (location.hash !== '#summary-qa') location.hash = '#summary-qa';", page)
+        self.assertIn("window.location.reload();", page)
+        self.assertNotIn(
+            "window.location.href = location.pathname + location.search + '#summary-qa'", page)
+        self.assertIn("点击切换", page)
+
     def test_migration_drops_unique_scope_indexes(self):
         with db.db() as conn:
             conn.execute(
