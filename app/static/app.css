@@ -365,7 +365,8 @@ h4 { font-size: 14px; font-weight: 600; margin: 16px 0 6px; }
 
 
 input[type="text"], input[type="search"], input[type="url"], input[type="email"],
-input[type="number"], input[type="tel"], input[type="password"], select, textarea {
+input[type="number"], input[type="tel"], input[type="password"], input[type="date"],
+input[type="time"], select, textarea {
   width: 100%;
   padding: 7px 10px;
   font: inherit;
@@ -4076,4 +4077,160 @@ body.lightbox-open { overflow: hidden; }
   .chunk-filter-field { flex: 1 1 160px; }
   .chunk-filter-field select { flex: 1; max-width: none; }
   .chunk-table { min-width: 860px; }
+}
+/* ============================================================
+   每日任务：按日期浏览，一天内按自定义时间段记录内容
+   ============================================================ */
+.daily-board {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 14px 16px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+.daily-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.daily-jump { display: flex; align-items: center; gap: 6px; margin: 0; }
+.daily-jump input[type="date"] { width: auto; padding: 4px 8px; font-size: 13px; }
+.daily-day-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  flex-wrap: wrap;
+}
+.daily-day-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.daily-date { font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.daily-weekday { font-size: 14px; color: var(--text-2); }
+.daily-day-stats { font-size: 13px; }
+.daily-day-stats b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+.daily-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.daily-week-day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 7px 4px 8px;
+  color: var(--text-2);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  text-decoration: none;
+  transition: border-color .12s ease, background .12s ease, color .12s ease;
+}
+.daily-week-day:hover {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
+  text-decoration: none;
+}
+.daily-week-wd { font-size: 11.5px; color: var(--muted); }
+.daily-week-num { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.daily-week-dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 16px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+}
+.daily-week-dot::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  background: var(--border-strong);
+  border-radius: 50%;
+}
+.daily-week-dot.on::before { background: currentColor; }
+.daily-week-day.today .daily-week-wd { color: var(--primary); font-weight: 600; }
+.daily-week-day.active,
+.daily-week-day.active:hover {
+  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+  box-shadow: 0 1px 2px rgba(59, 91, 219, .3);
+}
+.daily-week-day.active .daily-week-wd,
+.daily-week-day.active .daily-week-num { color: #fff; }
+.daily-week-day.active .daily-week-dot { color: #fff; }
+.daily-week-day.active .daily-week-dot::before { background: #fff; }
+
+.daily-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 16px;
+  align-items: start;
+}
+.daily-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.daily-slot {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.daily-slot-time {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 13px 12px 13px 14px;
+  background: var(--surface-sunken);
+  border-right: 1px solid var(--border);
+}
+.daily-slot-start { font-size: 16px; font-weight: 650; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.daily-slot-line { width: 1px; height: 9px; margin-left: 5px; background: var(--border-strong); }
+.daily-slot-end { font-size: 14px; font-weight: 500; line-height: 1.35; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.daily-slot-dur { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+.daily-slot-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px 14px; }
+.daily-slot-content { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; color: var(--text); }
+.daily-slot-content.is-empty { color: var(--faint); }
+.daily-slot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: auto; }
+.daily-slot-actions form { margin: 0; }
+
+.daily-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+.daily-time-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.daily-time-row label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; }
+.daily-time-row label input { margin-top: 0; }
+.daily-edit-form textarea,
+.daily-add textarea { font-family: var(--font-sans); font-size: 14px; line-height: 1.65; }
+
+.daily-empty { display: flex; flex-direction: column; gap: 6px; padding: 44px 24px; }
+
+.daily-side { position: sticky; top: 16px; min-width: 0; }
+.daily-add { display: flex; flex-direction: column; gap: 12px; margin: 0; scroll-margin-top: 16px; }
+.daily-add h2 { margin: 0; }
+.daily-add-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+@media (max-width: 860px) {
+  .daily-layout { grid-template-columns: 1fr; }
+  .daily-side { position: static; }
+}
+@media (max-width: 560px) {
+  .daily-slot { grid-template-columns: 92px minmax(0, 1fr); }
+  .daily-slot-time { padding: 10px 8px 10px 10px; }
+  .daily-slot-start { font-size: 14px; }
+  .daily-date { font-size: 18px; }
+  .daily-week { gap: 4px; }
 }

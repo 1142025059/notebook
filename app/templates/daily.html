@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}每日任务 · Notebook{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>每日任务</h1>
+    <p class="muted">按日安排：每一天可以按自定义时间段划分，每个时间段写下对应要做的事或记录。</p>
+  </div>
+  <a class="btn" href="#add-slot">＋ 添加时间段</a>
+</div>
+
+{# 操作回执走右下角浮动栏，不占页面顶部 #}
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+<section class="daily-board">
+  <div class="daily-nav">
+    <a class="btn small" href="/daily?date={{ prev_day }}" title="前一天">‹ 前一天</a>
+    <form class="daily-jump" method="get" action="/daily">
+      <input type="date" name="date" value="{{ day }}" aria-label="选择日期" required>
+      <button class="btn small" type="submit">前往</button>
+    </form>
+    <a class="btn small" href="/daily?date={{ next_day }}" title="后一天">后一天 ›</a>
+    {% if not day_info.is_today %}
+    <a class="btn small ghost push-right" href="/daily">回到今天</a>
+    {% endif %}
+  </div>
+  <div class="daily-day-head">
+    <div class="daily-day-title">
+      <span class="daily-date">{{ day_info.date_text }}</span>
+      <span class="daily-weekday">{{ day_info.weekday }}</span>
+      {% if day_info.relative %}<span class="badge {{ 'badge-mastered' if day_info.is_today else 'badge-draft' }}">{{ day_info.relative }}</span>{% endif %}
+    </div>
+    <div class="daily-day-stats muted">
+      {% if stats.count %}
+      共 <b>{{ stats.count }}</b> 个时间段 · 合计 <b>{{ stats.total_duration }}</b>
+      {% else %}
+      还没有时间段
+      {% endif %}
+    </div>
+  </div>
+  <nav class="daily-week" aria-label="本周日期">
+    {% for d in week %}
+    <a class="daily-week-day{% if d.is_selected %} active{% endif %}{% if d.is_today %} today{% endif %}"
+       href="/daily?date={{ d.day }}"
+       title="{{ d.day }} · {{ d.weekday }}{% if d.count %} · {{ d.count }} 个时间段{% endif %}"
+       {% if d.is_selected %}aria-current="date"{% endif %}>
+      <span class="daily-week-wd">{{ d.weekday }}</span>
+      <span class="daily-week-num">{{ d.month_day }}</span>
+      <span class="daily-week-dot{% if d.count %} on{% endif %}">{{ d.count if d.count else '' }}</span>
+    </a>
+    {% endfor %}
+  </nav>
+</section>
+
+<div class="daily-layout">
+  <section class="daily-list" aria-label="当天时间段">
+    {% for s in slots %}
+    {% set editing = edit_state if edit_state and edit_state.slot_id == s.id else none %}
+    <article class="daily-slot" id="daily-slot-{{ s.id }}">
+      <div class="daily-slot-time">
+        <span class="daily-slot-start">{{ s.start_time }}</span>
+        <span class="daily-slot-line" aria-hidden="true"></span>
+        <span class="daily-slot-end">{{ s.end_time }}</span>
+        <span class="daily-slot-dur">{{ s.duration_text }}</span>
+      </div>
+      <div class="daily-slot-main">
+        <div class="daily-slot-content{% if not s.content %} is-empty{% endif %}">{{ s.content if s.content else '（还没有填写内容）' }}</div>
+        <div class="daily-slot-actions">
+          <button class="btn small" type="button"
+                  data-daily-edit-toggle="daily-edit-{{ s.id }}"
+                  aria-controls="daily-edit-{{ s.id }}"
+                  aria-expanded="{{ 'true' if editing else 'false' }}">{{ '取消' if editing else '编辑' }}</button>
+          <form method="post" action="/daily/slots/{{ s.id }}/delete"
+                data-confirm="确定删除 {{ s.start_time }}–{{ s.end_time }} 这个时间段？删除后无法恢复。">
+            <button class="btn small danger" type="submit">删除</button>
+          </form>
+        </div>
+        <form class="daily-edit-form" id="daily-edit-{{ s.id }}" method="post"
+              action="/daily/slots/{{ s.id }}/update" data-submit-lock{% if not editing %} hidden{% endif %}>
+          <div class="daily-time-row">
+            <label>开始时间
+              <input type="time" name="start_time"
+                     value="{{ editing.start_time if editing else s.start_time }}" required>
+            </label>
+            <label>结束时间
+              <input type="time" name="end_time"
+                     value="{{ editing.end_time if editing else s.end_time }}" required>
+            </label>
+          </div>
+          <label>内容
+            <textarea name="content" rows="4" maxlength="{{ max_content }}"
+                      placeholder="这个时间段要做什么、记录什么…">{{ editing.content if editing else s.content }}</textarea>
+          </label>
+          <div class="form-actions end">
+            <button class="btn primary small" type="submit" data-busy-text="保存中…">保存修改</button>
+          </div>
+        </form>
+      </div>
+    </article>
+    {% else %}
+    <div class="empty-state daily-empty">
+      <p>这一天还没有安排时间段。</p>
+      <p class="muted">在「添加时间段」里自己设置起止时间并写下内容，就能添加第一个时间段。</p>
+    </div>
+    {% endfor %}
+  </section>
+
+  <aside class="daily-side">
+    <form class="card daily-add" id="add-slot" method="post" action="/daily/slots" data-submit-lock>
+      <h2>添加时间段</h2>
+      <input type="hidden" name="day" value="{{ day }}">
+      <div class="daily-time-row">
+        <label>开始时间
+          <input type="time" name="start_time" value="{{ add_form.start_time }}" required>
+        </label>
+        <label>结束时间
+          <input type="time" name="end_time" value="{{ add_form.end_time }}" required>
+        </label>
+      </div>
+      <label>内容
+        <textarea name="content" rows="6" maxlength="{{ max_content }}"
+                  placeholder="例如：写周报；整理笔记；运动 30 分钟…">{{ add_form.content }}</textarea>
+      </label>
+      <div class="daily-add-foot">
+        <span class="muted">时间段自己定，一天可加多个</span>
+        <button class="btn primary" type="submit" data-busy-text="添加中…">添加时间段</button>
+      </div>
+    </form>
+  </aside>
+</div>
+
+<script>
+(function () {
+  document.querySelectorAll('[data-daily-edit-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var form = document.getElementById(btn.getAttribute('data-daily-edit-toggle'));
+      if (!form) return;
+      var opening = form.hidden;
+      form.hidden = !opening;
+      btn.textContent = opening ? '取消' : '编辑';
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      if (opening) {
+        var ta = form.querySelector('textarea');
+        if (ta) ta.focus();
+      }
+    });
+  });
+})();
+</script>
+{% endblock %}

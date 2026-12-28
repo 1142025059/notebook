@@ -82,6 +82,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                build_messages as build_debate_messages,
                                stream_turn as stream_debate_turn)
 from .api import router as api_router
+from . import daily as daily_service
 from . import gallery as gallery_service
 from . import mcp_admin
 from . import promptgen as promptgen_service
@@ -7317,3 +7318,95 @@ def promptgen_fragment_move(fragment_id: int, direction: str = Form(...),
     with db() as conn:
         promptgen_service.move_fragment(conn, fragment_id, direction)
     return redirect(safe_back(back, "/promptgen/manage"))
+
+
+# ---------- 每日任务：按日期 + 自定义时间段记录 ----------
+
+def _daily_url(day: str = "", **params) -> str:
+    """拼每日任务页面地址；空参数直接跳过（note / error 为空时不带在 URL 上）。"""
+    if day:
+        params["date"] = day
+    query = {key: value for key, value in params.items() if value}
+    return "/daily" + (f"?{urlencode(query)}" if query else "")
+
+
+def _render_daily(request: Request, day: str, *, note: str = "", error: str = "",
+                  add_form: dict | None = None,
+                  edit_state: dict | None = None):
+    with db() as conn:
+        slots = daily_service.list_slots(conn, day)
+        week = daily_service.week_view(conn, day)
+    current = date.fromisoformat(day)
+    return page(
+        request, "daily.html",
+        day=day,
+        day_info=daily_service.day_title(day),
+        stats=daily_service.day_stats(slots),
+        slots=slots,
+        week=week,
+        prev_day=(current - timedelta(days=1)).isoformat(),
+        next_day=(current + timedelta(days=1)).isoformat(),
+        add_form=add_form or daily_service.suggest_add_form(slots),
+        edit_state=edit_state,
+        max_content=daily_service.MAX_CONTENT,
+        note=note,
+        error=error,
+    )
+
+
+@app.get("/daily")
+def daily_page(request: Request, day: str = Query("", alias="date"),
+               note: str = "", error: str = ""):
+    # 日期参数缺失或不合法时回到今天，不让手写错的链接报错
+    parsed = daily_service.parse_day(day)
+    key = parsed.isoformat() if parsed else daily_service.today_str()
+    return _render_daily(request, key, note=note, error=error)
+
+
+@app.post("/daily/slots")
+def daily_slot_create(request: Request, day: str = Form(""),
+                      start_time: str = Form(""), end_time: str = Form(""),
+                      content: str = Form("")):
+    parsed = daily_service.parse_day(day)
+    key = parsed.isoformat() if parsed else daily_service.today_str()
+    try:
+        with db() as conn:
+            daily_service.create_slot(conn, key, start_time, end_time, content)
+    except daily_service.DailyError as exc:
+        # 校验失败不跳转：留在当天页面回显错误，并把刚填的起止时间和内容回填到表单，
+        # 改一下时间就能重新提交，不用重写内容。
+        return _render_daily(request, key, error=str(exc), add_form={
+            "start_time": start_time, "end_time": end_time, "content": content,
+        })
+    return redirect(_daily_url(key, note="时间段已添加"))
+
+
+@app.post("/daily/slots/{slot_id}/update")
+def daily_slot_update(request: Request, slot_id: int,
+                      start_time: str = Form(""), end_time: str = Form(""),
+                      content: str = Form("")):
+    with db() as conn:
+        row = daily_service.get_slot(conn, slot_id)
+    if row is None:
+        return redirect(_daily_url(error="时间段不存在，可能已经被删除"))
+    day = row["day"]
+    try:
+        with db() as conn:
+            daily_service.update_slot(conn, slot_id, start_time, end_time, content)
+    except daily_service.DailyError as exc:
+        # 和新增一致：回显错误并让这一条的编辑框保持展开、回填刚提交的值
+        return _render_daily(request, day, error=str(exc), edit_state={
+            "slot_id": slot_id, "start_time": start_time, "end_time": end_time,
+            "content": content,
+        })
+    return redirect(_daily_url(day, note="时间段已保存"))
+
+
+@app.post("/daily/slots/{slot_id}/delete")
+def daily_slot_delete(slot_id: int):
+    try:
+        with db() as conn:
+            day = daily_service.delete_slot(conn, slot_id)
+    except daily_service.DailyError as exc:
+        return redirect(_daily_url(error=str(exc)))
+    return redirect(_daily_url(day, note="时间段已删除"))

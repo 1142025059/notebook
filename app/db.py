@@ -721,6 +721,20 @@ CREATE TABLE IF NOT EXISTS prompt_recipes (
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_recipes_updated
     ON prompt_recipes(updated_at DESC, id DESC);
+
+-- 每日任务：按日期（YYYY-MM-DD）划分，每天下再按用户自定义的时间段
+-- （HH:MM–HH:MM）记录内容。一个时间段一行，内容可为空；排序按开始时间、结束时间、id。
+CREATE TABLE IF NOT EXISTS daily_slots (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    day        TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time   TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_slots_day
+    ON daily_slots(day, start_time, end_time, id);
 """
 
 
