@@ -2124,11 +2124,13 @@ def summary_chunks_page(request: Request, q: str = "", category: int = 0,
 
 @app.get("/summaries/search")
 def summary_search_page(request: Request, q: str = "", mode: str = "",
-                        top_k: str = "", category: int = 0):
+                        top_k: str = "", category: int = 0,
+                        summary: int = 0):
     """知识检索：从「AI 问答」里拆出来的独立题目检索模块（不调用大模型）。
 
-    按题目级切块在全部知识总结或指定分类里召回题目与对应回答，支持 BM25 关键词、
-    本地 bge-m3 向量与 RRF 混合召回；结果直接展示在页面上，不写入任何问答会话。
+    按题目级切块在全部知识总结、指定分类或单篇知识总结里召回题目与对应回答，
+    支持 BM25 关键词、本地 bge-m3 向量与 RRF 混合召回；结果直接展示在页面上，
+    不写入任何问答会话。传 summary 时只检索这一篇（从知识总结详情页进入）。
     """
     query = (q or "").strip()[:500]
     valid_modes = {key for key, _ in summary_rag.RETRIEVAL_STRATEGIES}
@@ -2140,32 +2142,69 @@ def summary_search_page(request: Request, q: str = "", mode: str = "",
     with db() as conn:
         categories = load_summary_categories(conn)
         valid_category_ids = {c["id"] for c in categories}
-        category_id = category if category in valid_category_ids else 0
+        # 单篇范围优先于分类：从文章详情页进来时只在这篇总结里检索
+        single = get_summary(conn, summary) if summary else None
+        summary_id = single["id"] if single is not None else 0
+        summary_title = single["title"] if single is not None else ""
+        category_id = (category if not summary_id
+                       and category in valid_category_ids else 0)
+        category_name = next(
+            (c["name"] for c in categories if c["id"] == category_id), "")
         error = ""
         results = []
         scope_label = ""
         units_total = 0
         searched = bool(query)
         if searched:
-            if category_id:
-                scope, scope_error = _load_summary_scope(conn, SCOPE_CATEGORY, category_id)
+            if summary_id:
+                scope, scope_error = _load_summary_scope(
+                    conn, SCOPE_SUMMARY, summary_id)
+                scope_type = SCOPE_SUMMARY
+            elif category_id:
+                scope, scope_error = _load_summary_scope(
+                    conn, SCOPE_CATEGORY, category_id)
+                scope_type = SCOPE_CATEGORY
             else:
                 scope, scope_error = _load_summary_scope(conn, SCOPE_GLOBAL, 0)
+                scope_type = SCOPE_GLOBAL
             if scope is None:
                 error = scope_error
             elif not scope["summaries"]:
-                error = "这个分类下还没有知识总结" if category_id else "还没有知识总结"
+                if scope_type == SCOPE_CATEGORY:
+                    error = "这个分类下还没有知识总结"
+                elif scope_type == SCOPE_SUMMARY:
+                    error = "这篇知识总结不存在"
+                else:
+                    error = "还没有知识总结"
                 scope_label = scope["scope_label"]
             else:
                 scope_label = scope["scope_label"]
                 try:
-                    results = summary_rag.retrieve_scope(
-                        scope["summaries"], query, mode_key, top_k_value,
-                        scope_type=SCOPE_CATEGORY if category_id else SCOPE_GLOBAL,
-                    )
+                    if scope_type == SCOPE_SUMMARY:
+                        # 单篇用 retrieve_top 按篇走缓存，并补上来源三元组与分类/全局一致
+                        summary_row = scope["summaries"][0]
+                        results = summary_rag.retrieve_top(
+                            summary_row["id"], summary_row["content"], query,
+                            mode_key, top_k_value)
+                        for item in results:
+                            item["summary_id"] = summary_row["id"]
+                            item["summary_title"] = summary_row["title"]
+                            item["category_name"] = (
+                                summary_row.get("category_name") or "")
+                    else:
+                        results = summary_rag.retrieve_scope(
+                            scope["summaries"], query, mode_key, top_k_value,
+                            scope_type=scope_type,
+                        )
                     units_total = results[0].get("units_total", 0) if results else 0
                 except summary_rag.RagError as exc:
                     error = str(exc)
+    if summary_id:
+        back_url = f"/summaries/{summary_id}"
+    elif category_id:
+        back_url = f"/summaries/categories/{category_id}"
+    else:
+        back_url = "/summaries"
     return page(
         request, "summary_search.html",
         q=query,
@@ -2174,6 +2213,10 @@ def summary_search_page(request: Request, q: str = "", mode: str = "",
         top_k=top_k_value,
         categories=categories,
         category_id=category_id,
+        category_name=category_name,
+        summary_id=summary_id,
+        summary_title=summary_title,
+        back_url=back_url,
         modes=summary_rag.RETRIEVAL_STRATEGIES,
         top_k_choices=summary_rag.TOP_K_CHOICES,
         results=results,

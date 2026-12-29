@@ -17,6 +17,9 @@
   <div class="head-actions">
     <button class="btn ai" type="button" id="qa-jump"
             {% if not qa_has_content %}disabled title="这个分类下还没有知识总结"{% else %}title="打开「AI 问答」弹窗，就这个分类下的全部总结提问"{% endif %}>问 AI</button>
+    {# 知识检索：独立的题目检索模块，入口带上分类 id，只在这个分类里检索 #}
+    <a class="btn ai" href="/summaries/search?category={{ current.id }}"
+       title="在这个分类下的全部知识总结里按题目检索（不调用大模型）">知识检索</a>
     <a class="btn" href="/summaries">返回</a>
     <a class="btn ai" href="/summaries/crawl?category={{ current.id }}">内容爬取</a>
     <a class="btn primary" href="/summaries/new?category={{ current.id }}">新建总结</a>

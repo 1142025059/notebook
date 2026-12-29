@@ -36,6 +36,9 @@
             title="查看这篇文章的题目切块结果">查看分块</button>
     <button class="btn ai" type="button" id="qa-jump"
             title="打开「AI 问答」弹窗，就这篇内容提问">问 AI</button>
+    {# 知识检索：独立的题目检索模块，入口带上本篇 id，只在这篇总结里检索 #}
+    <a class="btn ai" href="/summaries/search?summary={{ summary.id }}"
+       title="在这篇知识总结里按题目检索问题与回答（不调用大模型）">知识检索</a>
     <a class="btn" href="{{ back_url }}">返回</a>
     {# 顺序同分类列表页（更新时间倒序）。到头时按钮照样保留：位置固定，
        点一下用回执说明「已经是第一篇/最后一篇」，而不是让按钮凭空消失。 #}

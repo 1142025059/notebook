@@ -121,6 +121,20 @@ class SummarySearchPageTest(unittest.TestCase):
         self.assertIn('var ragMode = "full";', page)
         self.assertIn('var topK = 5;', page)
 
+    def test_summary_detail_has_scoped_knowledge_search_entry(self):
+        """单篇知识总结页要有本篇文章范围的知识检索入口。"""
+        page = self.get(f"/summaries/{self.net_a}").text
+        self.assertIn(f'href="/summaries/search?summary={self.net_a}"', page)
+        self.assertIn("知识检索", page)
+        # 仍然保留「问 AI」入口
+        self.assertIn('id="qa-jump"', page)
+
+    def test_category_page_has_scoped_knowledge_search_entry(self):
+        """分类页的知识检索入口自带分类范围，不用进检索页再选。"""
+        page = self.get(f"/summaries/categories/{self.db_id}").text
+        self.assertIn(f'href="/summaries/search?category={self.db_id}"', page)
+        self.assertIn("知识检索", page)
+
     def test_search_page_initial_state(self):
         res = self.get("/summaries/search")
         self.assertEqual(res.status_code, 200)
@@ -175,6 +189,64 @@ class SummarySearchPageTest(unittest.TestCase):
         # 与 AI 问答解耦：不建会话、不写聊天记录
         self.assertEqual(self._count("qa_sessions"), 0)
         self.assertEqual(self._count("qa_chat_messages"), 0)
+
+    def test_single_summary_scope_limits_results_to_that_article(self):
+        page = self.get(
+            f"/summaries/search?q=TCP&mode=keyword&summary={self.net_a}"
+        ).text
+        self.assertIn("范围：<b>这篇总结《网络笔记 A》</b>", page)
+        self.assertIn("TCP 三次握手是什么？", page)
+        self.assertIn("UDP 和 TCP 的区别？", page)
+        self.assertNotIn("HTTP 和 HTTPS 的区别？", page)
+        self.assertNotIn("Redis 缓存穿透怎么解决？", page)
+        # 检索范围固定为这一篇：表单用隐藏字段带 summary，不再显示分类下拉
+        self.assertIn(
+            f'<input type="hidden" name="summary" value="{self.net_a}">', page)
+        self.assertNotIn('name="category"', page)
+        self.assertIn("这篇总结《网络笔记 A》", page)
+        # 结果仍带知识库与来源文章链接，返回按钮回到这篇总结
+        self.assertIn("知识库：网络", page)
+        self.assertIn(f'文章：<a href="/summaries/{self.net_a}">《网络笔记 A》</a>', page)
+        self.assertIn(f'href="/summaries/{self.net_a}">返回</a>', page)
+        self.assertEqual(self._count("qa_sessions"), 0)
+        self.assertEqual(self._count("qa_chat_messages"), 0)
+
+    def test_single_summary_scope_initial_page_keeps_scope(self):
+        page = self.get(f"/summaries/search?summary={self.net_a}").text
+        self.assertIn("这篇总结《网络笔记 A》", page)
+        self.assertIn(
+            f'<input type="hidden" name="summary" value="{self.net_a}">', page)
+        self.assertNotIn('name="category"', page)
+        self.assertNotIn('class="ks-result"', page)
+        self.assertNotIn("没有检索到相关题目", page)
+
+    def test_single_summary_scope_vector_search(self):
+        fake = fake_vectors({
+            "TCP 三次握手是什么": [1.0, 0.0, 0.0, 0.0],
+            "UDP 和 TCP": [0.9, 0.4, 0.0, 0.0],
+            "HTTP 和 HTTPS": [0.0, 1.0, 0.0, 0.0],
+            "MySQL 索引下推": [0.0, 0.0, 1.0, 0.0],
+            "Redis 缓存穿透": [0.0, 0.0, 0.0, 1.0],
+            "三次握手怎么建立连接": [1.0, 0.0, 0.0, 0.0],
+        })
+        with patch("app.summary_rag.embed_texts", fake):
+            page = self.get(
+                f"/summaries/search?q=三次握手怎么建立连接&mode=vector"
+                f"&top_k=1&summary={self.net_a}"
+            ).text
+        self.assertIn("范围：<b>这篇总结《网络笔记 A》</b>", page)
+        self.assertIn("策略：<b>向量召回</b>", page)
+        self.assertIn("TCP 三次握手是什么？", page)
+        self.assertEqual(page.count('class="ks-result"'), 1)
+
+    def test_invalid_summary_falls_back_to_global(self):
+        page = self.get(
+            "/summaries/search?q=Redis 缓存穿透&mode=keyword&summary=9999"
+        ).text
+        self.assertIn("范围：<b>全部知识总结</b>", page)
+        self.assertIn("Redis 缓存穿透怎么解决？", page)
+        self.assertIn('name="category"', page)
+        self.assertNotIn('name="summary"', page)
 
     def test_category_scope_limits_results(self):
         page = self.get(

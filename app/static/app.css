@@ -4217,6 +4217,7 @@ body.lightbox-open { overflow: hidden; }
 .ks-options-row { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
 .ks-option { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; color: var(--muted); }
 .ks-option select { width: auto; max-width: 220px; padding: 4px 8px; font-size: 12.5px; margin-top: 0; }
+.ks-scope-fixed { color: var(--text); font-weight: 600; }
 .ks-form-hint { font-size: 12px; margin-left: auto; }
 .ks-form-hint b { color: var(--text); font-weight: 600; }
 .ks-form-hint a { color: var(--primary); text-decoration: none; }

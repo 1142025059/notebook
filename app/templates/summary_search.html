@@ -4,6 +4,13 @@
 {% block content %}
 <div class="breadcrumb">
   <a href="/summaries">知识总结</a>
+  {% if summary_id %}
+  <span>/</span>
+  <a href="/summaries/{{ summary_id }}">{{ summary_title }}</a>
+  {% elif category_id %}
+  <span>/</span>
+  <a href="/summaries/categories/{{ category_id }}">{{ category_name }}</a>
+  {% endif %}
   <span>/</span>
   <span>知识检索</span>
 </div>
@@ -11,12 +18,13 @@
 <div class="page-head">
   <div>
     <h1>知识检索</h1>
-    <p class="muted">按题目切块检索知识总结里的问题与回答：不调用大模型，支持 BM25 关键词、向量召回与混合召回。</p>
+    <p class="muted">{% if summary_id %}在《{{ summary_title }}》里{% else %}在知识总结里{% endif %}按题目切块检索问题与回答：不调用大模型，支持 BM25 关键词、向量召回与混合召回。</p>
   </div>
-  <a class="btn" href="/summaries">返回</a>
+  <a class="btn" href="{{ back_url }}">返回</a>
 </div>
 
 <form class="ks-form card" id="ks-search-form" method="get" action="/summaries/search">
+  {% if summary_id %}<input type="hidden" name="summary" value="{{ summary_id }}">{% endif %}
   <div class="ks-query-row">
     <input type="search" name="q" value="{{ q }}" maxlength="500"
            placeholder="输入问题或关键词，如「MySQL 事务隔离级别怎么实现的？」" aria-label="检索问题" autofocus>
@@ -24,12 +32,16 @@
   </div>
   <div class="ks-options-row">
     <label class="ks-option">检索范围
+      {% if summary_id %}
+      <span class="ks-scope-fixed" title="只在这篇知识总结里检索">这篇总结《{{ summary_title }}》</span>
+      {% else %}
       <select name="category" aria-label="检索范围">
         <option value="0">全部知识总结</option>
         {% for c in categories %}
         <option value="{{ c.id }}" {% if category_id == c.id %}selected{% endif %}>{{ c.name }}（{{ c.total }} 篇）</option>
         {% endfor %}
       </select>
+      {% endif %}
     </label>
     <label class="ks-option">召回策略
       <select name="mode" aria-label="召回策略">
