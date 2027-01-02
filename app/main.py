@@ -83,6 +83,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                stream_turn as stream_debate_turn)
 from .api import router as api_router
 from . import daily as daily_service
+from . import novels as novel_service
 from . import gallery as gallery_service
 from . import mcp_admin
 from . import promptgen as promptgen_service
@@ -7556,3 +7557,66 @@ def daily_slot_delete(slot_id: int):
     except daily_service.DailyError as exc:
         return redirect(_daily_url(error=str(exc)))
     return redirect(_daily_url(day, note="时间段已删除"))
+
+
+# ---------- 小说：书架 / 目录 / 阅读器 ----------
+
+@app.get("/novels")
+def novels_home(request: Request):
+    with db() as conn:
+        books = novel_service.list_novels(conn)
+    return page(request, "novels.html", novels=books)
+
+
+@app.get("/novels/{novel_id}")
+def novel_detail(request: Request, novel_id: int):
+    with db() as conn:
+        novel = novel_service.get_novel(conn, novel_id)
+        if novel is None:
+            return redirect("/novels")
+        chapters = novel_service.list_chapters(conn, novel_id)
+    total_words = sum(c["word_count"] for c in chapters)
+    last_idx = novel["last_chapter_idx"] if chapters else 0
+    current = next((c for c in chapters if c["idx"] == last_idx), None)
+    if current is None:
+        current = chapters[0] if chapters else None
+    resume_idx = current["idx"] if current else 0
+    return page(request, "novel_detail.html", novel=novel, chapters=chapters,
+                total_words=total_words, resume_idx=resume_idx,
+                resume_title=current["title"] if current else "",
+                has_progress=bool(novel["last_chapter_idx"] and current))
+
+
+@app.get("/novels/{novel_id}/read/{idx}")
+def novel_reader(request: Request, novel_id: int, idx: int):
+    with db() as conn:
+        novel = novel_service.get_novel(conn, novel_id)
+        if novel is None:
+            return redirect("/novels")
+        chapter = novel_service.get_chapter(conn, novel_id, idx)
+        if chapter is None:
+            return redirect(f"/novels/{novel_id}")
+        prev_ch, next_ch = novel_service.chapter_neighbors(conn, novel_id, idx)
+        chapters = novel_service.list_chapters(conn, novel_id)
+        novel_service.set_progress(conn, novel_id, idx)
+    novel = dict(novel)
+    novel["last_chapter_idx"] = idx
+    paragraphs = novel_service.split_paragraphs(chapter["content"])
+    return page(request, "novel_reader.html", novel=novel, chapter=dict(chapter),
+                paragraphs=paragraphs, prev_ch=prev_ch, next_ch=next_ch,
+                chapters=chapters, total_chapters=len(chapters))
+
+
+@app.get("/novels/{novel_id}/cover")
+def novel_cover(novel_id: int):
+    with db() as conn:
+        novel = novel_service.get_novel(conn, novel_id)
+    if novel is None or not novel["cover_path"]:
+        raise HTTPException(status_code=404, detail="封面不存在")
+    path = novel_service.resolve_cover_path(novel["cover_path"])
+    if path is None:
+        raise HTTPException(status_code=404, detail="封面文件不存在")
+    media_types = {".png": "image/png", ".webp": "image/webp"}
+    media_type = media_types.get(path.suffix.lower(), "image/jpeg")
+    return FileResponse(path, media_type=media_type,
+                        headers={"Cache-Control": "private, max-age=3600"})

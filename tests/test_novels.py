@@ -1,0 +1,263 @@
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+
+import app.db as db
+import app.novels as novels
+from app.db import ROOT
+
+
+INDEX_HTML = """
+<html><body>
+<h1 class="book-title">测试之书</h1>
+<div class="book-meta">所属类目：<a href="/wangluo">网络小说</a> 作者：<a href="/author/x" title="作品集">张三</a></div>
+<div class="book-summary"><div class="book-intro"><p>第一行简介。</p><p>第二行简介。</p></div></div>
+<ul id="toc-list" class="category-toc-list">
+  <li><a href="https://example.com/book/1.html" title="书 第一章">第一章 开端</a></li>
+  <li><a href="https://example.com/book/2.html" title="书 第二章">第二章 发展</a></li>
+  <li><a href="https://example.com/other/9.html">别的书</a></li>
+  <li><a href="/book/3.html">第三章 转折</a></li>
+  <li><a href="https://example.com/book/1.html">重复链接</a></li>
+</ul>
+</body></html>
+"""
+
+CHAPTER_HTML = """
+<html><body>
+<div class="neirong" id="neirong">
+  <p>“第一段正文。”<br />第二段正文，<b>有强调</b>。</p>
+  <script>adsbygoogle.push({});</script>
+  <ins class="adsbygoogle">广告内容不该出现</ins>
+  <p>无忧书城 www.51shucheng.net</p>
+  <p>本章未完，请点击下一页继续阅读</p>
+  <p>第三段正文。</p>
+  <div>嵌套容器里的段落。</div>
+</div>
+<h1 class="chapter-title">第一章 开端</h1>
+<div class="reading-ad-bottom"><ins>底部广告</ins></div>
+</body></html>
+"""
+
+
+class NovelParseTest(unittest.TestCase):
+    def test_parse_index_extracts_meta_and_chapter_links(self):
+        info = novels.parse_book_index(INDEX_HTML, "https://example.com/book")
+        self.assertEqual(info["title"], "测试之书")
+        self.assertEqual(info["author"], "张三")
+        self.assertIn("第一行简介", info["description"])
+        self.assertIn("第二行简介", info["description"])
+        self.assertEqual([c["title"] for c in info["chapters"]],
+                         ["第一章 开端", "第二章 发展", "第三章 转折"])
+        self.assertEqual([c["idx"] for c in info["chapters"]], [1, 2, 3])
+        self.assertEqual(info["chapters"][2]["url"], "https://example.com/book/3.html")
+
+    def test_parse_chapter_and_clean_noise(self):
+        parsed = novels.parse_chapter_page(CHAPTER_HTML)
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["title"], "第一章 开端")
+        cleaned = novels.clean_chapter_text(parsed["raw_text"])
+        lines = cleaned.splitlines()
+        self.assertIn("“第一段正文。”", lines)
+        self.assertIn("第二段正文，有强调。", lines)
+        self.assertIn("第三段正文。", lines)
+        self.assertIn("嵌套容器里的段落。", lines)
+        joined = "\n".join(lines)
+        for bad in ("广告内容不该出现", "adsbygoogle", "无忧书城", "51shucheng",
+                    "本章未完", "底部广告"):
+            self.assertNotIn(bad, joined)
+        self.assertEqual(novels.validate_chapter_text(cleaned, min_chars=10), [])
+
+    def test_validate_reports_short_and_markup(self):
+        issues = novels.validate_chapter_text("太短", min_chars=100)
+        self.assertTrue(any("过短" in x for x in issues))
+        issues = novels.validate_chapter_text("正常" * 100 + "<script>x</script>", min_chars=10)
+        self.assertTrue(any("HTML" in x for x in issues))
+
+    def test_generate_cover_creates_jpeg(self):
+        with tempfile.TemporaryDirectory(dir=str(ROOT / "data")) as tmp:
+            target = Path(tmp) / "cover.jpg"
+            novels.generate_cover(target, "测试之书", "张三", "一句题记")
+            self.assertTrue(target.is_file())
+            self.assertGreater(target.stat().st_size, 2000)
+            with Image.open(target) as im:
+                self.assertEqual(im.format, "JPEG")
+                self.assertEqual(im.size, (600, 800))
+
+
+class NovelTestBase(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "data").mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=str(ROOT / "data"))
+        base = Path(self.tmp.name)
+        self.files = base / "novels"
+        self.db_patch = patch.object(db, "DB_PATH", base / "test.db")
+        self.files_patch = patch.object(novels, "FILES_DIR", self.files)
+        self.db_patch.start()
+        self.files_patch.start()
+        db.init_db()
+
+    def tearDown(self):
+        self.files_patch.stop()
+        self.db_patch.stop()
+        self.tmp.cleanup()
+
+
+class NovelServiceTest(NovelTestBase):
+    def test_upsert_novel_is_idempotent_by_source_url(self):
+        with db.db() as conn:
+            first = novels.upsert_novel(conn, title="书", author="甲", source_url="https://x/book",
+                                        cover_path="data/files/novels/1/cover.jpg")
+            second = novels.upsert_novel(conn, title="书（修订）", author="乙",
+                                         source_url="https://x/book", description="简介")
+            self.assertEqual(first, second)
+            row = novels.get_novel(conn, first)
+            self.assertEqual(row["title"], "书（修订）")
+            self.assertEqual(row["author"], "乙")
+            self.assertEqual(row["description"], "简介")
+            # 不传 cover_path 时保留原封面
+            self.assertEqual(row["cover_path"], "data/files/novels/1/cover.jpg")
+
+    def test_upsert_chapters_idempotent_and_progress(self):
+        with db.db() as conn:
+            nid = novels.upsert_novel(conn, title="书")
+            novels.upsert_chapter(conn, nid, 1, "第一章", "第一段\n第二段", "https://x/1")
+            novels.upsert_chapter(conn, nid, 2, "第二章", "内容二", "https://x/2")
+            novels.upsert_chapter(conn, nid, 1, "第一章（修）", "新内容", "https://x/1")
+            chapters = novels.list_chapters(conn, nid)
+            self.assertEqual([c["idx"] for c in chapters], [1, 2])
+            self.assertEqual(chapters[0]["title"], "第一章（修）")
+            self.assertEqual(chapters[0]["word_count"], 3)
+            self.assertEqual(novels.get_chapter(conn, nid, 2)["content"], "内容二")
+
+            prev_ch, next_ch = novels.chapter_neighbors(conn, nid, 1)
+            self.assertIsNone(prev_ch)
+            self.assertEqual(next_ch["idx"], 2)
+            prev_ch, next_ch = novels.chapter_neighbors(conn, nid, 2)
+            self.assertEqual(prev_ch["idx"], 1)
+            self.assertIsNone(next_ch)
+
+            novels.set_progress(conn, nid, 2)
+            self.assertEqual(novels.get_novel(conn, nid)["last_chapter_idx"], 2)
+            novels.set_progress(conn, nid, 1)
+            self.assertEqual(novels.get_novel(conn, nid)["last_chapter_idx"], 1)
+
+    def test_cover_path_must_stay_inside_novels_dir(self):
+        self.files.mkdir(parents=True, exist_ok=True)
+        inside = self.files / "1" / "cover.jpg"
+        inside.parent.mkdir(parents=True, exist_ok=True)
+        inside.write_bytes(b"x")
+        rel = inside.relative_to(ROOT).as_posix()
+        self.assertEqual(novels.resolve_cover_path(rel), inside.resolve())
+        self.assertIsNone(novels.resolve_cover_path("data/notebook.db"))
+        self.assertIsNone(novels.resolve_cover_path(str(ROOT / "data" / "test.db")))
+
+
+class NovelRouteTest(NovelTestBase):
+    def setUp(self):
+        super().setUp()
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.nid = novels.upsert_novel(
+                conn, title="蛊真人", author="蛊真人", description="简介第一行\n简介第二行",
+                source_url="https://www.51shucheng.net/wangluo/guzhenren",
+            )
+            novels.upsert_chapter(conn, self.nid, 1, "第一节：开端", "第一段\n第二段 <b>粗体</b>")
+            novels.upsert_chapter(conn, self.nid, 2, "第二节：继续", "第二章内容")
+        cover = self.files / str(self.nid) / "cover.jpg"
+        novels.generate_cover(cover, "蛊真人", "蛊真人", "题记")
+        with db.db() as conn:
+            novels.update_cover(conn, self.nid, cover.relative_to(ROOT).as_posix())
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        super().tearDown()
+
+    def test_shelf_shows_cover_and_nav(self):
+        r = self.client.get("/novels")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("蛊真人", r.text)
+        self.assertIn(f'src="/novels/{self.nid}/cover"', r.text)
+        self.assertIn("2 章", r.text)
+        self.assertIn('class="nav-link active" href="/novels"', r.text)
+        self.assertNotIn('class="nav-link active" href="/"', r.text)
+
+    def test_detail_shows_toc_and_resume(self):
+        r = self.client.get(f"/novels/{self.nid}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("第一节：开端", r.text)
+        self.assertIn("第二节：继续", r.text)
+        self.assertIn("开始阅读", r.text)
+        self.assertIn("简介第一行", r.text)
+        # 未读时没有进度
+        self.assertEqual(self.client.get(f"/novels/{self.nid}/read/1").status_code, 200)
+        r = self.client.get(f"/novels/{self.nid}")
+        self.assertIn("继续阅读 · 第 1 章", r.text)
+        self.assertIn("上次读到", r.text)
+
+    def test_reader_escapes_content_updates_progress_and_navigates(self):
+        r = self.client.get(f"/novels/{self.nid}/read/1")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("<p>第一段</p>", r.text)
+        self.assertIn("&lt;b&gt;粗体&lt;/b&gt;", r.text)
+        self.assertNotIn("<b>粗体</b>", r.text)
+        self.assertIn("已经是第一章", r.text)
+        self.assertIn("第二节：继续", r.text)
+        self.assertIn(f'href="/novels/{self.nid}/read/2"', r.text)
+        with db.db() as conn:
+            self.assertEqual(novels.get_novel(conn, self.nid)["last_chapter_idx"], 1)
+
+        r = self.client.get(f"/novels/{self.nid}/read/2")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("已是最后一章", r.text)
+        with db.db() as conn:
+            self.assertEqual(novels.get_novel(conn, self.nid)["last_chapter_idx"], 2)
+
+    def test_missing_redirects_and_cover(self):
+        r = self.client.get("/novels/999", follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"], "/novels")
+        r = self.client.get(f"/novels/{self.nid}/read/99", follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"], f"/novels/{self.nid}")
+        r = self.client.get(f"/novels/{self.nid}/cover")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        self.assertEqual(self.client.get("/novels/999/cover").status_code, 404)
+
+
+class ImportScriptTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        path = ROOT / "tools" / "import_novel.py"
+        spec = importlib.util.spec_from_file_location("import_novel", path)
+        cls.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.mod)
+
+    def test_canonical_url_strips_slash_and_fragment(self):
+        self.assertEqual(
+            self.mod.canonical_url("https://www.51shucheng.net/wangluo/guzhenren/#top"),
+            "https://www.51shucheng.net/wangluo/guzhenren",
+        )
+
+    def test_validate_batch_detects_missing_duplicate_and_short(self):
+        ok = [{"idx": 1, "url": "u1", "title": "一", "content": "正文", "paragraphs": 1,
+               "word_count": 100, "raw_chars": 100},
+              {"idx": 2, "url": "u2", "title": "二", "content": "正文", "paragraphs": 1,
+               "word_count": 100, "raw_chars": 100}]
+        self.assertEqual(self.mod.validate_batch(ok, 2), [])
+        self.assertTrue(self.mod.validate_batch(ok[:1], 2))
+        dup = [dict(ok[0]), dict(ok[1], url="u1")]
+        self.assertTrue(any("重复" in x for x in self.mod.validate_batch(dup, 2)))
+        short = [dict(ok[0]), dict(ok[1], word_count=10)]
+        self.assertTrue(any("异常" in x for x in self.mod.validate_batch(short, 2)))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+
+{% block title %}{{ chapter.title }} · {{ novel.title }}{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+<div class="reader" data-reader data-novel-id="{{ novel.id }}" data-chapter-idx="{{ chapter.idx }}">
+  <header class="reader-bar">
+    <a class="reader-back" href="/novels/{{ novel.id }}">‹ 目录</a>
+    <span class="reader-book-name">{{ novel.title }}</span>
+    <div class="reader-actions">
+      <button class="reader-btn" type="button" data-reader-toc aria-controls="reader-toc" aria-expanded="false">目录</button>
+      <span class="reader-font-group" role="group" aria-label="字号">
+        <button class="reader-btn" type="button" data-reader-font="dec" title="缩小字号" aria-label="缩小字号">A−</button>
+        <button class="reader-btn" type="button" data-reader-font="inc" title="放大字号" aria-label="放大字号">A+</button>
+      </span>
+      <button class="reader-btn" type="button" data-reader-theme title="切换阅读背景">纸张</button>
+    </div>
+  </header>
+  <div class="reader-progress" aria-hidden="true"><span data-reader-progress></span></div>
+
+  <main class="reader-main">
+    <article class="reader-article">
+      <h1 class="reader-chapter-title">{{ chapter.title }}</h1>
+      <div class="reader-chapter-meta">{{ novel.title }} · 第 {{ chapter.idx }} / {{ total_chapters }} 章 · {{ chapter.word_count }} 字</div>
+      <div class="reader-content">
+        {% for p in paragraphs %}<p>{{ p }}</p>{% endfor %}
+      </div>
+      <nav class="reader-pager" aria-label="章节翻页">
+        {% if prev_ch %}
+        <a class="reader-pager-link prev" href="/novels/{{ novel.id }}/read/{{ prev_ch.idx }}">
+          <span class="reader-pager-dir">‹ 上一章</span>
+          <span class="reader-pager-title">{{ prev_ch.title }}</span>
+        </a>
+        {% else %}
+        <span class="reader-pager-link prev disabled">
+          <span class="reader-pager-dir">‹ 上一章</span>
+          <span class="reader-pager-title">已经是第一章</span>
+        </span>
+        {% endif %}
+        {% if next_ch %}
+        <a class="reader-pager-link next" href="/novels/{{ novel.id }}/read/{{ next_ch.idx }}">
+          <span class="reader-pager-dir">下一章 ›</span>
+          <span class="reader-pager-title">{{ next_ch.title }}</span>
+        </a>
+        {% else %}
+        <span class="reader-pager-link next disabled">
+          <span class="reader-pager-dir">下一章 ›</span>
+          <span class="reader-pager-title">已是最后一章</span>
+        </span>
+        {% endif %}
+      </nav>
+    </article>
+  </main>
+
+  <aside class="reader-toc" id="reader-toc" aria-label="章节目录">
+    <div class="reader-toc-head">
+      <span class="reader-toc-title">目录</span>
+      <span class="reader-toc-count">{{ total_chapters }} 章</span>
+      <button class="reader-toc-close" type="button" data-reader-toc-close aria-label="关闭目录">×</button>
+    </div>
+    <nav class="reader-toc-list">
+      {% for c in chapters %}
+      <a class="reader-toc-item{% if c.idx == chapter.idx %} active{% endif %}"
+         href="/novels/{{ novel.id }}/read/{{ c.idx }}">
+        <span class="reader-toc-idx">{{ c.idx }}</span>
+        <span class="reader-toc-name">{{ c.title }}</span>
+      </a>
+      {% endfor %}
+    </nav>
+  </aside>
+  <div class="reader-mask" data-reader-toc-close></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
+{% endblock %}

@@ -1,0 +1,509 @@
+/* ============================================================
+   小说模块：书架 / 书籍详情 / 阅读器
+   依赖 app.css 的设计令牌；只在 /novels 下加载。
+   ============================================================ */
+
+/* ---------- 书架 ---------- */
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
+  gap: 28px 24px;
+  padding: 4px 2px 12px;
+}
+.shelf-book { display: flex; flex-direction: column; min-width: 0; color: inherit; text-decoration: none; }
+.shelf-book:hover { text-decoration: none; }
+
+.shelf-cover {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border-radius: 4px 8px 8px 4px;
+  overflow: hidden;
+  background: #1c2b26;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .2), 0 10px 22px rgba(16, 24, 40, .16);
+  transition: transform .18s ease, box-shadow .18s ease;
+}
+/* 左侧书脊 + 四周边线，让平面封面有厚度 */
+.shelf-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 13px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, .36), rgba(255, 255, 255, .16) 55%, rgba(0, 0, 0, .06));
+  z-index: 2;
+  pointer-events: none;
+}
+.shelf-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), inset -1px 0 0 rgba(0, 0, 0, .12);
+  pointer-events: none;
+  z-index: 2;
+}
+.shelf-cover img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.shelf-book:hover .shelf-cover {
+  transform: translateY(-6px) rotate(-0.8deg);
+  box-shadow: 0 3px 6px rgba(16, 24, 40, .18), 0 20px 34px rgba(16, 24, 40, .22);
+}
+
+.shelf-cover-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 18px 14px 18px 24px;
+  text-align: center;
+  color: #f1e7cf;
+  background:
+    radial-gradient(circle at 72% 16%, rgba(200, 164, 92, .26), transparent 44%),
+    linear-gradient(155deg, #17332a, #0c1c18 72%);
+}
+.shelf-cover-title {
+  font-family: "KaiTi", "STKaiti", "Songti SC", "SimSun", serif;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: .1em;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.shelf-cover-author { font-size: 12px; opacity: .72; letter-spacing: .08em; }
+
+.shelf-progress {
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 9px;
+  z-index: 3;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+  color: #fff;
+  background: rgba(12, 18, 22, .62);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shelf-info { padding: 10px 2px 0; min-width: 0; }
+.shelf-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-book:hover .shelf-title { color: var(--primary); }
+.shelf-author {
+  margin-top: 2px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-meta { margin-top: 2px; font-size: 12px; }
+
+/* ---------- 书籍详情 ---------- */
+.novel-hero {
+  display: flex;
+  gap: 28px;
+  align-items: flex-start;
+  padding: 24px;
+  margin-bottom: 24px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.novel-cover-lg {
+  position: relative;
+  flex: 0 0 216px;
+  width: 216px;
+  aspect-ratio: 3 / 4;
+  border-radius: 4px 9px 9px 4px;
+  overflow: hidden;
+  background: #1c2b26;
+  box-shadow: 0 2px 5px rgba(16, 24, 40, .16), 0 14px 30px rgba(16, 24, 40, .18);
+}
+.novel-cover-lg::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 16px;
+  background: linear-gradient(90deg, rgba(0, 0, 0, .36), rgba(255, 255, 255, .16) 55%, rgba(0, 0, 0, .06));
+  z-index: 2;
+  pointer-events: none;
+}
+.novel-cover-lg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12), inset -1px 0 0 rgba(0, 0, 0, .12);
+  pointer-events: none;
+  z-index: 2;
+}
+.novel-cover-lg img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+.novel-info { flex: 1; min-width: 0; }
+.novel-info h1 { margin: 0 0 6px; font-size: 26px; line-height: 1.3; }
+.novel-author { font-size: 14px; color: var(--text-2); margin-bottom: 14px; }
+.novel-desc {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--text-2);
+  white-space: pre-line;
+}
+.novel-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 18px; }
+.novel-stat {
+  padding: 3px 11px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+}
+.novel-stat b { color: var(--text); font-weight: 650; font-variant-numeric: tabular-nums; }
+a.novel-source { color: var(--muted); }
+a.novel-source:hover { color: var(--primary); border-color: var(--primary-border); text-decoration: none; }
+.novel-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.novel-resume { margin-top: 12px; font-size: 12.5px; }
+
+.novel-toc { padding: 6px 20px 18px; }
+.novel-toc-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 2px 10px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.novel-toc-head h2 { margin: 0; font-size: 16px; }
+.novel-toc-head .muted { font-size: 12.5px; }
+
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 14px;
+}
+.toc-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  color: var(--text);
+}
+.toc-item:hover { background: var(--primary-soft); color: var(--primary); text-decoration: none; }
+.toc-idx {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.toc-item:hover .toc-idx { color: var(--primary); border-color: var(--primary-border); background: #fff; }
+.toc-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toc-words { flex: none; font-size: 11.5px; color: var(--faint); }
+.toc-item.current { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.toc-item.current .toc-idx { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+/* ---------- 阅读器 ---------- */
+.content:has(.reader) { max-width: none; }
+
+.reader {
+  --reader-bg: #fbf8f1;
+  --reader-bar: rgba(251, 248, 241, .92);
+  --reader-text: #2c2a25;
+  --reader-muted: #8a8273;
+  --reader-border: rgba(130, 112, 82, .2);
+  --reader-accent: #9a6a34;
+  --reader-hover: rgba(130, 112, 82, .1);
+  --reader-fs: 19px;
+
+  position: relative;
+  margin: -30px -36px -64px;
+  min-height: 100vh;
+  background: var(--reader-bg);
+  color: var(--reader-text);
+  transition: background .2s ease, color .2s ease;
+}
+.reader[data-theme="light"] {
+  --reader-bg: #ffffff;
+  --reader-bar: rgba(255, 255, 255, .94);
+  --reader-text: #1f2328;
+  --reader-muted: #7c828c;
+  --reader-border: #e6e8ec;
+  --reader-accent: #3b5bdb;
+  --reader-hover: rgba(59, 91, 219, .07);
+}
+.reader[data-theme="sepia"] {
+  --reader-bg: #f3e7d0;
+  --reader-bar: rgba(243, 231, 208, .93);
+  --reader-text: #3b3020;
+  --reader-muted: #93805f;
+  --reader-border: rgba(120, 90, 45, .22);
+  --reader-accent: #a05a1f;
+  --reader-hover: rgba(120, 90, 45, .1);
+}
+.reader[data-theme="night"] {
+  --reader-bg: #15181c;
+  --reader-bar: rgba(21, 24, 28, .94);
+  --reader-text: #c9c4b8;
+  --reader-muted: #8a8780;
+  --reader-border: rgba(255, 255, 255, .1);
+  --reader-accent: #c9a26b;
+  --reader-hover: rgba(255, 255, 255, .07);
+}
+
+.reader-bar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 8px 24px;
+  background: var(--reader-bar);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--reader-border);
+}
+.reader-back {
+  flex: none;
+  font-size: 13px;
+  color: var(--reader-text);
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+.reader-back:hover { text-decoration: none; background: var(--reader-hover); }
+.reader-book-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--reader-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reader-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+.reader-font-group { display: inline-flex; gap: 4px; }
+.reader-btn {
+  padding: 5px 10px;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--reader-text);
+  background: transparent;
+  border: 1px solid var(--reader-border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.reader-btn:hover { background: var(--reader-hover); border-color: var(--reader-accent); }
+
+/* 顶部细进度条：贴着视口顶边，不占版面 */
+.reader-progress {
+  position: fixed;
+  top: 0;
+  left: 232px;
+  right: 0;
+  height: 3px;
+  z-index: 80;
+  pointer-events: none;
+}
+.reader-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  background: var(--reader-accent);
+  opacity: .75;
+  transition: width .1s linear;
+}
+
+.reader-main { padding: 0 28px; }
+.reader-article { max-width: 760px; margin: 0 auto; padding: 42px 0 88px; }
+
+.reader-chapter-title {
+  margin: 0 0 10px;
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.45;
+  letter-spacing: .02em;
+  text-align: center;
+  color: var(--reader-text);
+}
+.reader-chapter-meta {
+  margin-bottom: 38px;
+  font-size: 12.5px;
+  text-align: center;
+  color: var(--reader-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.reader-content {
+  font-family: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", "Times New Roman", serif;
+  font-size: var(--reader-fs);
+  line-height: 2;
+  letter-spacing: .015em;
+  color: var(--reader-text);
+}
+.reader-content p {
+  margin: 0 0 .85em;
+  text-indent: 2em;
+  text-align: justify;
+  word-break: break-word;
+}
+
+.reader-pager {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 52px;
+  padding-top: 24px;
+  border-top: 1px solid var(--reader-border);
+}
+.reader-pager-link {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--reader-border);
+  border-radius: 10px;
+  color: var(--reader-text);
+  transition: border-color .15s ease, background .15s ease;
+}
+a.reader-pager-link:hover { text-decoration: none; background: var(--reader-hover); border-color: var(--reader-accent); }
+.reader-pager-link.next { text-align: right; }
+.reader-pager-link.disabled { opacity: .42; }
+.reader-pager-dir { font-size: 12px; color: var(--reader-muted); }
+.reader-pager-title { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 目录抽屉 */
+.reader-toc {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 60;
+  width: min(340px, 86vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--reader-bg);
+  color: var(--reader-text);
+  border-left: 1px solid var(--reader-border);
+  box-shadow: -12px 0 32px rgba(16, 24, 40, .18);
+  transform: translateX(100%);
+  transition: transform .22s ease;
+}
+.reader.toc-open .reader-toc { transform: none; }
+.reader-toc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--reader-border);
+}
+.reader-toc-title { font-size: 14px; font-weight: 650; }
+.reader-toc-count { font-size: 12px; color: var(--reader-muted); }
+.reader-toc-close {
+  margin-left: auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--reader-muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.reader-toc-close:hover { background: var(--reader-hover); color: var(--reader-text); }
+.reader-toc-list { flex: 1; overflow-y: auto; padding: 8px; }
+.reader-toc-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--reader-text);
+}
+.reader-toc-item:hover { text-decoration: none; background: var(--reader-hover); }
+.reader-toc-idx {
+  flex: 0 0 22px;
+  font-size: 11px;
+  text-align: right;
+  color: var(--reader-muted);
+  font-variant-numeric: tabular-nums;
+}
+.reader-toc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reader-toc-item.active { background: var(--reader-hover); color: var(--reader-accent); font-weight: 600; }
+.reader-toc-item.active .reader-toc-idx { color: var(--reader-accent); }
+
+.reader-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(15, 18, 24, .38);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s ease;
+}
+.reader.toc-open .reader-mask { opacity: 1; pointer-events: auto; }
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 900px) {
+  .novel-hero { gap: 20px; padding: 18px; }
+  .novel-cover-lg { flex-basis: 170px; width: 170px; }
+  .toc-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .content:has(.reader) { padding: 0; }
+  .reader { margin: 0; }
+  .reader-progress { left: 0; }
+  .reader-bar { padding: 8px 12px; gap: 8px; }
+  .reader-main { padding: 0 18px; }
+  .reader-article { padding: 28px 0 64px; }
+  .reader-chapter-title { font-size: 22px; }
+  .reader-book-name { display: none; }
+  .reader-actions { margin-left: auto; }
+  .reader-pager { grid-template-columns: 1fr; }
+  .reader-pager-link.next { text-align: left; }
+  .novel-hero { flex-direction: column; align-items: center; }
+  .novel-cover-lg { flex: none; width: min(216px, 62vw); }
+  .novel-info { width: 100%; }
+  .novel-info h1 { text-align: center; }
+  .novel-author { text-align: center; }
+  .novel-actions { justify-content: center; }
+}
+@media (max-width: 560px) {
+  .shelf { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 16px; }
+}

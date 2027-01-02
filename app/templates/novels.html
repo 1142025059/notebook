@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+
+{% block title %}小说 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>小说</h1>
+    <p class="muted">本地书架：封面、目录与阅读进度都保存在本机，原站页面上的广告不会带进来。</p>
+  </div>
+</div>
+
+{% if novels %}
+<div class="shelf">
+  {% for n in novels %}
+  <a class="shelf-book" href="/novels/{{ n.id }}" title="打开《{{ n.title }}》">
+    <div class="shelf-cover">
+      {% if n.cover_path %}
+      <img src="/novels/{{ n.id }}/cover" alt="《{{ n.title }}》封面" loading="lazy">
+      {% else %}
+      <div class="shelf-cover-fallback">
+        <span class="shelf-cover-title">{{ n.title }}</span>
+        <span class="shelf-cover-author">{{ n.author or '佚名' }}</span>
+      </div>
+      {% endif %}
+      {% if n.last_chapter_idx %}
+      <span class="shelf-progress">读到 第 {{ n.last_chapter_idx }} 章</span>
+      {% endif %}
+    </div>
+    <div class="shelf-info">
+      <div class="shelf-title">{{ n.title }}</div>
+      <div class="shelf-author">{{ n.author or '佚名' }}</div>
+      <div class="shelf-meta muted">{{ n.chapter_count }} 章 · {{ n.total_words }} 字</div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+  <p>书架还是空的。</p>
+  <p class="muted">运行 <code>tools/import_novel.py</code> 抓取一本书后，会出现在这里。</p>
+</div>
+{% endif %}
+{% endblock %}

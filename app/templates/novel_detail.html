@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+
+{% block title %}{{ novel.title }} · 小说 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/novels">小说</a>
+  <span>/</span>
+  <span>{{ novel.title }}</span>
+</div>
+
+<section class="novel-hero">
+  <div class="novel-cover-lg">
+    {% if novel.cover_path %}
+    <img src="/novels/{{ novel.id }}/cover" alt="《{{ novel.title }}》封面">
+    {% else %}
+    <div class="shelf-cover-fallback">
+      <span class="shelf-cover-title">{{ novel.title }}</span>
+      <span class="shelf-cover-author">{{ novel.author or '佚名' }}</span>
+    </div>
+    {% endif %}
+  </div>
+  <div class="novel-info">
+    <h1>{{ novel.title }}</h1>
+    <div class="novel-author">{{ novel.author or '佚名' }} 著</div>
+    {% if novel.description %}
+    <p class="novel-desc">{{ novel.description }}</p>
+    {% endif %}
+    <div class="novel-stats">
+      <span class="novel-stat"><b>{{ chapters|length }}</b> 章</span>
+      <span class="novel-stat"><b>{{ total_words }}</b> 字</span>
+      {% if novel.source_url %}
+      <a class="novel-stat novel-source" href="{{ novel.source_url }}" target="_blank" rel="noopener noreferrer">来源：51书城</a>
+      {% endif %}
+    </div>
+    <div class="novel-actions">
+      {% if resume_idx %}
+      <a class="btn primary" href="/novels/{{ novel.id }}/read/{{ resume_idx }}">
+        {{ '继续阅读 · 第 ' ~ resume_idx ~ ' 章' if has_progress else '开始阅读' }}
+      </a>
+      {% endif %}
+      <a class="btn" href="#toc">查看目录</a>
+    </div>
+    {% if has_progress and resume_title %}
+    <div class="novel-resume muted">上次读到：{{ resume_title }}</div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card novel-toc" id="toc">
+  <div class="novel-toc-head">
+    <h2>目录</h2>
+    <span class="muted">共 {{ chapters|length }} 章</span>
+  </div>
+  {% if chapters %}
+  <ol class="toc-list">
+    {% for c in chapters %}
+    <li>
+      <a class="toc-item{% if has_progress and c.idx == resume_idx %} current{% endif %}"
+         href="/novels/{{ novel.id }}/read/{{ c.idx }}">
+        <span class="toc-idx">{{ c.idx }}</span>
+        <span class="toc-title">{{ c.title }}</span>
+        <span class="toc-words">{{ c.word_count }} 字</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <div class="empty-state"><p class="muted">这本书还没有章节。</p></div>
+  {% endif %}
+</section>
+{% endblock %}

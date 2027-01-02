@@ -735,6 +735,35 @@ CREATE TABLE IF NOT EXISTS daily_slots (
 );
 CREATE INDEX IF NOT EXISTS idx_daily_slots_day
     ON daily_slots(day, start_time, end_time, id);
+
+-- 小说：一本书（novels）挂章节（novel_chapters），idx 从 1 连续递增。
+-- 封面落盘 data/files/novels/<id>/，cover_path 存相对路径；
+-- last_chapter_idx 记读到第几章（0 表示还没读过）。
+CREATE TABLE IF NOT EXISTS novels (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    title            TEXT NOT NULL,
+    author           TEXT NOT NULL DEFAULT '',
+    description      TEXT NOT NULL DEFAULT '',
+    cover_path       TEXT NOT NULL DEFAULT '',
+    source_url       TEXT NOT NULL DEFAULT '',
+    last_chapter_idx INTEGER NOT NULL DEFAULT 0,
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_novels_source ON novels(source_url);
+
+CREATE TABLE IF NOT EXISTS novel_chapters (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    novel_id   INTEGER NOT NULL REFERENCES novels(id) ON DELETE CASCADE,
+    idx        INTEGER NOT NULL,
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL,
+    word_count INTEGER NOT NULL DEFAULT 0,
+    source_url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (novel_id, idx)
+);
 """
 
 
