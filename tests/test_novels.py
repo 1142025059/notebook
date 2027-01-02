@@ -7,6 +7,7 @@ from unittest.mock import patch
 from PIL import Image
 
 import app.db as db
+import app.novel_import as ni
 import app.novels as novels
 from app.db import ROOT
 
@@ -471,12 +472,52 @@ class NovelShelfRouteTest(NovelTestBase):
         self.assertEqual(r.status_code, 400)
         self.assertFalse(r.json()["ok"])
 
-    def test_detail_shows_shelf_breadcrumb_and_move_form(self):
+    def test_detail_shows_shelf_breadcrumb_without_move_form(self):
         r = self.client.get(f"/novels/{self.in_id}")
         self.assertEqual(r.status_code, 200)
         self.assertIn(f'href="/novels/shelves/{self.shelf_id}"', r.text)
-        self.assertIn("移动书架", r.text)
-        self.assertIn(f'action="/novels/{self.in_id}/shelf"', r.text)
+        # 书架移动下拉已删除
+        self.assertNotIn("移动书架", r.text)
+        self.assertNotIn(f'action="/novels/{self.in_id}/shelf"', r.text)
+        # 没有来源链接的书不显示同步更新按钮
+        self.assertNotIn("同步更新", r.text)
+
+    def test_detail_sync_button_creates_skip_job(self):
+        # 给书补一个来源链接
+        with db.db() as conn:
+            conn.execute("UPDATE novels SET source_url = ? WHERE id = ?",
+                         ("https://example.com/book", self.in_id))
+        r = self.client.get(f"/novels/{self.in_id}")
+        self.assertIn("同步更新", r.text)
+        self.assertIn(f'action="/novels/{self.in_id}/sync"', r.text)
+
+        with patch("app.novel_import.spawn_job") as spawn:
+            r = self.client.post(f"/novels/{self.in_id}/sync", follow_redirects=False)
+            self.assertEqual(r.status_code, 303)
+            self.assertIn("/novels/imports/", r.headers["location"])
+            with db.db() as conn:
+                job = ni.recent_jobs(conn, 1)[0]
+            self.assertEqual(job["url"], "https://example.com/book")
+            self.assertEqual(job["mode"], "skip")
+            self.assertEqual(job["chapter_limit"], 0)
+            spawn.assert_called_once_with(job["id"])
+
+        # 同站点已有任务时跳到进行中的任务，不新建
+        with db.db() as conn:
+            running_id = ni.create_job(conn, "https://example.com/other", "skip")
+            ni.update_job(conn, running_id, status="running")
+        with patch("app.novel_import.spawn_job") as spawn:
+            r = self.client.post(f"/novels/{self.in_id}/sync", follow_redirects=False)
+            spawn.assert_not_called()
+        self.assertEqual(r.status_code, 303)
+        self.assertIn(f"/novels/imports/{running_id}", r.headers["location"])
+
+    def test_sync_without_source_url_redirects_with_error(self):
+        with patch("app.novel_import.spawn_job") as spawn:
+            r = self.client.post(f"/novels/{self.in_id}/sync", follow_redirects=False)
+            spawn.assert_not_called()
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("error=", r.headers["location"])
 
 
 class ImportScriptTest(unittest.TestCase):

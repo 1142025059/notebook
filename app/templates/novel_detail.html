@@ -49,21 +49,14 @@
       </a>
       {% endif %}
       <a class="btn" href="#toc">查看目录</a>
+      {% if novel.source_url %}
+      <form class="inline-form" method="post" action="/novels/{{ novel.id }}/sync">
+        <button class="btn" type="submit" title="按来源重新读取目录，只补抓新增章节">同步更新</button>
+      </form>
+      {% endif %}
       <form class="inline-form" method="post" action="/novels/{{ novel.id }}/cover/refresh">
         <button class="btn" type="submit" title="切换下一套封面配色与纹样">换封面</button>
       </form>
-      {% if all_shelves %}
-      <form class="shelf-move-form" method="post" action="/novels/{{ novel.id }}/shelf">
-        <input type="hidden" name="back" value="/novels/{{ novel.id }}">
-        <select name="shelf_id" aria-label="放到哪个书架">
-          <option value="">未分类（根目录）</option>
-          {% for s in all_shelves %}
-          <option value="{{ s.id }}" {% if shelf and shelf.id == s.id %}selected{% endif %}>{{ s.name }}</option>
-          {% endfor %}
-        </select>
-        <button class="btn" type="submit">移动书架</button>
-      </form>
-      {% endif %}
     </div>
     {% if has_progress and resume_title %}
     <div class="novel-resume muted">上次读到：{{ resume_title }}</div>

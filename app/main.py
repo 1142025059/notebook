@@ -7877,6 +7877,29 @@ async def novel_import_resume(request: Request, job_id: int):
     return redirect(f"/novels/imports/{job_id}?" + urlencode({"note": note}))
 
 
+@app.post("/novels/{novel_id}/sync")
+def novel_sync(novel_id: int):
+    """同步更新：按来源链接重新读取目录，只补抓本地还没有的新章节（skip 模式）。"""
+    with db() as conn:
+        novel = novel_service.get_novel(conn, novel_id)
+        if novel is None:
+            return redirect("/novels")
+        source_url = (novel["source_url"] or "").strip()
+        if not source_url:
+            return redirect(f"/novels/{novel_id}?" + urlencode(
+                {"error": "这本书没有来源链接，无法同步更新"}))
+        active = novel_import.active_job(conn, novel_import.site_key(source_url))
+        if active is not None:
+            return redirect(f"/novels/imports/{active['id']}?" + urlencode(
+                {"note": "该站点已有导入任务在进行，已跳转到进行中的任务"}))
+        try:
+            job_id = novel_import.create_job(conn, source_url, "skip", limit=0)
+        except novel_import.NovelImportError as exc:
+            return redirect(f"/novels/{novel_id}?" + urlencode({"error": str(exc)}))
+    novel_import.spawn_job(job_id)
+    return redirect(f"/novels/imports/{job_id}?" + urlencode({"note": "正在同步最新章节"}))
+
+
 @app.get("/novels/{novel_id}")
 def novel_detail(request: Request, novel_id: int):
     with db() as conn:
@@ -7886,7 +7909,6 @@ def novel_detail(request: Request, novel_id: int):
         chapters = novel_service.list_chapters(conn, novel_id)
         size_bytes = novel_service.novel_size_bytes(conn, novel_id)
         shelf = novel_service.get_shelf(conn, novel["shelf_id"]) if novel["shelf_id"] else None
-        all_shelves = novel_service.list_shelves(conn)
     total_words = sum(c["word_count"] for c in chapters)
     last_idx = novel["last_chapter_idx"] if chapters else 0
     current = next((c for c in chapters if c["idx"] == last_idx), None)
@@ -7896,7 +7918,6 @@ def novel_detail(request: Request, novel_id: int):
     return page(request, "novel_detail.html", novel=novel, chapters=chapters,
                 total_words=total_words, size_bytes=size_bytes,
                 size_text=novel_service.format_size(size_bytes), shelf=shelf,
-                all_shelves=all_shelves,
                 note=request.query_params.get("note", ""),
                 resume_idx=resume_idx,
                 resume_title=current["title"] if current else "",
