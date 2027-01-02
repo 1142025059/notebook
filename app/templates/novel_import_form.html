@@ -9,7 +9,6 @@
 <div class="page-head">
   <div>
     <h1>导入书籍</h1>
-    <p class="muted">把书页（目录页）链接交给后台，自动识别站点结构抓取：只取正文、清掉广告，逐章校验后存入本地书架。不同站点可同时导入。</p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/novels">‹ 返回书架</a>
@@ -35,7 +34,6 @@
            autocomplete="off" spellcheck="false"
            placeholder="https://www.51shucheng.net/wangluo/guzhenren"
            {% if active_job %}disabled{% endif %}>
-    <p class="import-field-hint">填小说的目录页地址，也就是能看到章节列表的那一页。</p>
   </div>
 
   <fieldset class="import-mode-field" {% if active_job %}disabled{% endif %}>
@@ -44,12 +42,10 @@
       <label class="import-mode-card{% if form_mode == 'skip' %} is-active{% endif %}">
         <input type="radio" name="mode" value="skip" {% if form_mode == 'skip' %}checked{% endif %}>
         <span class="import-mode-title">跳过已存在章节 <span class="import-mode-tag">推荐</span></span>
-        <span class="import-mode-desc">已抓过的章节不再请求原站，适合中断后继续抓，或只补齐失败的章节。</span>
       </label>
       <label class="import-mode-card{% if form_mode == 'overwrite' %} is-active{% endif %}">
         <input type="radio" name="mode" value="overwrite" {% if form_mode == 'overwrite' %}checked{% endif %}>
         <span class="import-mode-title">覆盖已存在章节</span>
-        <span class="import-mode-desc">重新抓取全部章节并更新正文，适合源站修过内容后整体刷新。</span>
       </label>
     </div>
   </fieldset>
@@ -59,13 +55,11 @@
     <input id="import-limit" type="number" name="limit" min="1" max="10000" step="1"
            value="{{ form_limit }}" placeholder="留空则导入整本"
            {% if active_job %}disabled{% endif %}>
-    <p class="import-field-hint">想先试几章时填个数字，例如 10；留空导入整本书。</p>
   </div>
 
   <div class="import-form-error" data-import-error role="alert" hidden></div>
 
   <div class="import-form-foot">
-    <p class="muted">提交后由后台抓取，页面会直接进入进度页；可以随时停止，已经抓到的章节会保留。</p>
     <button class="btn primary import-submit" type="submit" data-busy-text="提交中…"
             {% if active_job %}disabled{% endif %}>开始导入</button>
   </div>
