@@ -9,6 +9,7 @@
 - 书、章节、阅读进度的读写
 - 封面路径解析
 """
+import hashlib
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -562,13 +563,14 @@ def ensure_cover(conn, novel_id: int, title: str, author: str, tagline: str,
         shutil.copyfile(src, target)
     else:
         target = folder / "cover.jpg"
-        generate_cover(target, title, author, tagline)
+        variant = max(0, int(row["cover_style"])) if row and row["cover_style"] >= 0 else 0
+        generate_cover(target, title, author, tagline, variant=variant)
     rel = target.relative_to(ROOT).as_posix()
     update_cover(conn, novel_id, rel)
     return target
 
 
-# ---------- 封面生成（原站没有封面图时用 Pillow 画一张） ----------
+# ---------- 封面生成（按书名稳定派生配色与纹样，不调用 LLM） ----------
 
 _COVER_SERIF_FONTS = (
     "C:/Windows/Fonts/simkai.ttf",
@@ -583,6 +585,30 @@ _COVER_SANS_FONTS = (
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 )
 _COVER_FALLBACK_FONT = ROOT / "app" / "static" / "fonts" / "NotoSansSC-VF.ttf"
+
+# 每套配色：(名称, 渐变顶部, 渐变底部, 强调色, 光晕色, 印章色)
+COVER_PALETTES = (
+    ("星夜靛蓝", (22, 38, 74), (7, 12, 28), (170, 204, 255), (92, 140, 236), (176, 62, 56)),
+    ("绛红鎏金", (78, 22, 32), (24, 7, 13), (238, 196, 130), (205, 86, 68), (150, 40, 36)),
+    ("苍青雾山", (19, 58, 60), (7, 22, 25), (146, 222, 202), (58, 168, 158), (182, 84, 62)),
+    ("紫夜星辉", (48, 25, 78), (16, 9, 30), (216, 186, 255), (140, 96, 220), (184, 70, 96)),
+    ("琥珀旧卷", (74, 52, 27), (24, 16, 9), (241, 206, 146), (206, 146, 72), (158, 56, 40)),
+    ("霞影玫瑰", (66, 28, 48), (20, 9, 18), (245, 182, 168), (208, 96, 128), (176, 66, 70)),
+    ("松烟墨韵", (34, 44, 38), (11, 16, 14), (186, 214, 178), (104, 148, 112), (166, 62, 48)),
+    ("青金云海", (18, 48, 74), (7, 18, 32), (132, 214, 224), (62, 152, 198), (186, 88, 62)),
+    ("素宣墨韵", (240, 232, 214), (216, 203, 177), (72, 74, 86), (196, 152, 92), (166, 54, 44)),
+    ("烟雨青瓷", (216, 233, 228), (180, 207, 200), (38, 82, 86), (116, 168, 158), (174, 76, 62)),
+)
+
+COVER_MOTIFS = ("orbit", "peaks", "waves", "rays", "lattice", "arch")
+
+
+def cover_design(title: str, author: str = "", variant: int = 0) -> tuple[int, int]:
+    """按书名与作者稳定派生 (配色序号, 纹样序号)；variant 用于手动换封面。"""
+    digest = hashlib.sha256(f"{title}|{author}".encode("utf-8")).digest()
+    palette = (digest[0] + variant) % len(COVER_PALETTES)
+    motif = (digest[1] + variant * 5) % len(COVER_MOTIFS)
+    return palette, motif
 
 
 def _cover_font(size: int, serif: bool = True):
@@ -600,9 +626,99 @@ def _cover_font(size: int, serif: bool = True):
     return ImageFont.load_default()
 
 
+def _cover_layer(width: int, height: int, painter):
+    """在一张透明 RGBA 层上绘制，再叠回底图，避免半透明色直接覆盖。"""
+    from PIL import Image, ImageDraw
+
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    painter(ImageDraw.Draw(layer))
+    return layer
+
+
+def _draw_cover_motif(draw, motif: str, w: int, h: int, accent: tuple,
+                      rng, s: float) -> None:
+    """背景纹样：低对比度几何装饰，不抢书名，也不复用任何固定汉字。"""
+    import math
+
+    a = accent
+    cx, cy = int(w * 0.43), int(h * 0.46)
+    lw = max(1, int(round(1.6 * s)))
+
+    if motif == "orbit":
+        for frac, alpha in ((0.19, 72), (0.27, 50), (0.35, 32), (0.44, 20)):
+            r = int(min(w, h) * frac)
+            draw.arc((cx - r, cy - r, cx + r, cy + r),
+                     start=rng.randint(0, 90), end=rng.randint(250, 355),
+                     fill=a + (alpha,), width=lw)
+        for _ in range(5):
+            ang = rng.uniform(0, 2 * math.pi)
+            rr = min(w, h) * rng.uniform(0.18, 0.41)
+            px, py = cx + rr * math.cos(ang), cy + rr * math.sin(ang)
+            rad = max(1, int(rng.choice((2, 2, 3)) * s))
+            draw.ellipse((px - rad, py - rad, px + rad, py + rad),
+                         fill=a + (rng.randint(80, 160),))
+    elif motif == "peaks":
+        for i in range(3):
+            base_y = int(h * (0.56 + i * 0.085))
+            pts = [(0, h), (0, base_y)]
+            for k in range(1, 7):
+                x = int(w * k / 7)
+                y = base_y - int(h * rng.uniform(0.02, 0.11))
+                if k in (2, 5):
+                    y -= int(h * 0.055)
+                pts.append((x, y))
+            pts.extend([(w, base_y), (w, h)])
+            draw.polygon(pts, fill=a + (18 + i * 9,))
+        mr = int(w * 0.075)
+        mx, my = int(w * 0.68), int(h * 0.26)
+        draw.ellipse((mx - mr, my - mr, mx + mr, my + mr),
+                     fill=a + (52,), outline=a + (110,), width=lw)
+    elif motif == "waves":
+        for i in range(7):
+            y0 = int(h * (0.27 + i * 0.082))
+            pts = []
+            for x in range(0, w + 8, max(6, int(8 * s))):
+                y = y0 + int(math.sin(x / w * math.pi * 2.3 + i * 0.75) * h * 0.022)
+                pts.append((x, y))
+            draw.line(pts, fill=a + (max(22, 72 - i * 7),), width=lw)
+    elif motif == "rays":
+        for i in range(36):
+            ang = 2 * math.pi * i / 36 + rng.uniform(-0.02, 0.02)
+            r0, r1 = w * 0.11, w * rng.uniform(0.36, 0.62)
+            draw.line((cx + r0 * math.cos(ang), cy + r0 * math.sin(ang),
+                       cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)),
+                      fill=a + (rng.randint(16, 44),), width=max(1, int(s)))
+        r = int(w * 0.11)
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=a + (72,), width=lw)
+    elif motif == "lattice":
+        step = int(w * 0.13)
+        d = int(step * 0.55)
+        for y in range(int(h * 0.14), int(h * 0.84), step):
+            for x in range(int(w * 0.08), int(w * 0.92), step):
+                draw.polygon([(x, y - d), (x + d, y), (x, y + d), (x - d, y)],
+                             outline=a + (30,), width=max(1, int(s)))
+                dot = max(1, int(2 * s))
+                draw.ellipse((x - dot, y - dot, x + dot, y + dot), fill=a + (70,))
+    else:  # arch
+        left, right = int(w * 0.17), int(w * 0.83)
+        top_y, bot_y = int(h * 0.16), int(h * 0.82)
+        r = (right - left) // 2
+        draw.arc((left, top_y, right, top_y + 2 * r), 180, 360, fill=a + (68,), width=lw)
+        draw.line((left, top_y + r, left, bot_y), fill=a + (52,), width=lw)
+        draw.line((right, top_y + r, right, bot_y), fill=a + (52,), width=lw)
+        ox, oy = int(w * 0.5), int(h * 0.45)
+        rr = w * 0.16
+        pts = [(ox + rr * math.cos(math.pi / 4 * i),
+                oy + rr * math.sin(math.pi / 4 * i)) for i in range(8)]
+        draw.line(pts + [pts[0]], fill=a + (48,), width=max(1, int(s)))
+        draw.line((pts[0], pts[4]), fill=a + (34,), width=max(1, int(s)))
+        draw.line((pts[2], pts[6]), fill=a + (34,), width=max(1, int(s)))
+
+
 def generate_cover(target: Path, title: str, author: str = "", tagline: str = "",
-                   width: int = 600, height: int = 800) -> Path:
-    """画一张 3:4 的书封面（深墨绿底 + 金色纹饰 + 竖排书名），保存为 JPEG。"""
+                   width: int = 600, height: int = 800, variant: int = 0) -> Path:
+    """画一张 3:4 的个性书封面：按书名派生配色/纹样，竖排书名 + 印章 + 题记，保存为 JPEG。"""
+    import math
     import random
 
     from PIL import Image, ImageDraw, ImageFilter
@@ -611,97 +727,127 @@ def generate_cover(target: Path, title: str, author: str = "", tagline: str = ""
     target.parent.mkdir(parents=True, exist_ok=True)
     title = (title or "").strip() or "无题"
     author = (author or "").strip() or "佚名"
+    tagline = " ".join((tagline or "").split())
 
-    # 1) 墨绿渐变底
+    palette_idx, motif_idx = cover_design(title, author, variant)
+    motif = COVER_MOTIFS[motif_idx]
+    _, top, bottom, accent, glow_color, seal_color = COVER_PALETTES[palette_idx]
+    digest = hashlib.sha256(f"{title}|{author}|{variant}".encode("utf-8")).digest()
+    rng = random.Random(int.from_bytes(digest[4:12], "big"))
+    s = width / 600.0
+
+    # 1) 渐变底
     img = Image.new("RGB", (width, height))
-    draw = ImageDraw.Draw(img)
-    top = (18, 45, 37)
-    bottom = (6, 15, 13)
+    bg = ImageDraw.Draw(img)
     for y in range(height):
-        t = y / (height - 1)
-        draw.line([(0, y), (width, y)],
-                  fill=tuple(int(round(top[i] + (bottom[i] - top[i]) * t)) for i in range(3)))
+        t = y / max(1, height - 1)
+        bg.line([(0, y), (width, y)],
+                fill=tuple(int(round(top[i] + (bottom[i] - top[i]) * t)) for i in range(3)))
+    img = img.convert("RGBA")
 
-    # 2) 右上角暖金光晕
+    # 2) 随机方位的柔光
+    gx = int(width * (0.24 if digest[2] % 2 else 0.74))
+    gy = int(height * (0.18 + (digest[3] % 3) * 0.08))
+    gr = int(width * 0.5)
     glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    gx, gy, gr = int(width * 0.72), int(height * 0.18), int(width * 0.46)
-    for r in range(gr, 0, -4):
-        a = int(30 * (1 - r / gr) ** 1.7)
-        gd.ellipse((gx - r, gy - r, gx + r, gy + r), fill=(208, 168, 92, a))
-    glow = glow.filter(ImageFilter.GaussianBlur(6))
-    img = Image.alpha_composite(img.convert("RGBA"), glow)
+    for r in range(gr, 0, -5):
+        alpha = int(28 * (1 - r / gr) ** 1.6)
+        gd.ellipse((gx - r, gy - r, gx + r, gy + r), fill=glow_color + (alpha,))
+    img = Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(10)))
 
-    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    od = ImageDraw.Draw(overlay)
+    # 3) 纹样 + 星尘
+    def _paint_decor(draw):
+        _draw_cover_motif(draw, motif, width, height, accent, rng, s)
+        for _ in range(80):
+            px = rng.randint(int(width * 0.06), int(width * 0.94))
+            py = rng.randint(int(height * 0.05), int(height * 0.92))
+            rad = max(1, int(rng.choice((1, 1, 1, 2)) * s))
+            draw.ellipse((px - rad, py - rad, px + rad, py + rad),
+                         fill=accent + (rng.randint(24, 105),))
 
-    # 3) 画面中部的蛊阵圆环
-    cx, cy = int(width * 0.45), int(height * 0.47)
-    for r, alpha in ((126, 58), (168, 40), (212, 26)):
-        od.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(206, 170, 96, alpha), width=2)
-    glyph_font = _cover_font(int(width * 0.52), serif=True)
-    od.text((cx, cy), "蛊", font=glyph_font, fill=(224, 200, 140, 22), anchor="mm")
+    img = Image.alpha_composite(img, _cover_layer(width, height, _paint_decor))
 
-    # 4) 细碎金粉
-    rng = random.Random(20260102)
-    for _ in range(90):
-        px = rng.randint(40, width - 40)
-        py = rng.randint(40, height - 40)
-        radius = rng.choice((1, 1, 1, 2))
-        alpha = rng.randint(26, 110)
-        od.ellipse((px - radius, py - radius, px + radius, py + radius),
-                   fill=(224, 194, 128, alpha))
+    # 4) 边框（双线框或四角线）
+    def _paint_frame(draw):
+        m1, m2 = int(24 * s), int(34 * s)
+        lw = max(1, int(2 * s))
+        if motif in ("arch", "lattice"):
+            arm = int(44 * s)
+            for x1, y1, dx, dy in ((m1, m1, 1, 1), (width - m1, m1, -1, 1),
+                                   (m1, height - m1, 1, -1), (width - m1, height - m1, -1, -1)):
+                draw.line((x1, y1, x1 + dx * arm, y1), fill=accent + (150,), width=lw)
+                draw.line((x1, y1, x1, y1 + dy * arm), fill=accent + (150,), width=lw)
+        else:
+            draw.rectangle((m1, m1, width - m1 - 1, height - m1 - 1),
+                           outline=accent + (145,), width=lw)
+            draw.rectangle((m2, m2, width - m2 - 1, height - m2 - 1),
+                           outline=accent + (70,), width=max(1, int(s)))
 
-    # 5) 金色双线边框
-    od.rectangle((24, 24, width - 25, height - 25), outline=(198, 163, 95, 165), width=2)
-    od.rectangle((34, 34, width - 35, height - 35), outline=(198, 163, 95, 80), width=1)
+    img = Image.alpha_composite(img, _cover_layer(width, height, _paint_frame))
 
-    # 6) 左侧竖排作者名
-    author_font = _cover_font(27, serif=True)
-    author_text = f"{author} 著"
-    ax, ay = 86, 128
-    for i, ch in enumerate(author_text[:8]):
-        od.text((ax, ay + i * 35), ch, font=author_font, fill=(210, 188, 142, 235), anchor="ma")
+    # 5) 文字层：印章、作者、竖排书名、底部题记（浅色底自动切换深色字）
+    light_bg = (top[0] * 0.299 + top[1] * 0.587 + top[2] * 0.114) > 140
+    ink = (38, 34, 30) if light_bg else (248, 243, 232)
+    shadow = ((244, 238, 224, 215) if light_bg else
+              (max(0, bottom[0] // 2), max(0, bottom[1] // 2), max(0, bottom[2] // 2), 235))
 
-    # 7) 右侧竖排书名（字数多时自动缩小）
-    chars = list(title[:10])
-    if len(chars) <= 3:
-        size = int(width * 0.19)
-    elif len(chars) <= 5:
-        size = int(width * 0.16)
-    elif len(chars) <= 7:
-        size = int(width * 0.125)
-    else:
-        size = int(width * 0.1)
-    title_font = _cover_font(size, serif=True)
-    step = int(size * 1.12)
-    total = step * len(chars)
-    start_y = max(70, int((height - total) / 2) - 12)
-    tx = int(width * 0.745)
-    for i, ch in enumerate(chars):
-        od.text((tx, start_y + i * step), ch, font=title_font,
-                fill=(243, 233, 211, 255), anchor="ma",
-                stroke_width=2, stroke_fill=(9, 22, 18, 255))
+    def _paint_text(draw):
+        seal = int(44 * s)
+        sx, sy = int(width * 0.12), int(height * 0.09)
+        draw.rounded_rectangle((sx, sy, sx + seal, sy + seal), radius=int(6 * s),
+                               fill=seal_color + (240,))
+        draw.rounded_rectangle((sx + int(4 * s), sy + int(4 * s),
+                                sx + seal - int(4 * s), sy + seal - int(4 * s)),
+                               radius=int(3 * s), outline=(248, 236, 218, 150),
+                               width=max(1, int(s)))
+        seal_font = _cover_font(max(16, int(27 * s)), serif=True)
+        draw.text((sx + seal / 2, sy + seal / 2 + s), title[0], font=seal_font,
+                  fill=(250, 238, 220, 255), anchor="mm")
 
-    # 8) 左上角朱红印章（取书名第一个字）
-    seal_size = 46
-    sx, sy = 82, 74
-    od.rounded_rectangle((sx, sy, sx + seal_size, sy + seal_size), radius=6,
-                         fill=(150, 42, 33, 255))
-    od.rounded_rectangle((sx + 4, sy + 4, sx + seal_size - 4, sy + seal_size - 4), radius=3,
-                         outline=(244, 222, 200, 150), width=1)
-    seal_font = _cover_font(28, serif=True)
-    od.text((sx + seal_size / 2, sy + seal_size / 2 + 1), title[0], font=seal_font,
-            fill=(248, 233, 213, 255), anchor="mm")
+        author_font = _cover_font(max(14, int(24 * s)), serif=True)
+        author_step = int(31 * s)
+        ax, ay = int(width * 0.14), int(height * 0.19)
+        for i, ch in enumerate(f"{author} 著"[:8]):
+            draw.text((ax, ay + i * author_step), ch, font=author_font,
+                      fill=accent + (225,), anchor="ma")
 
-    # 9) 底部题记
-    tagline = " ".join((tagline or "").split())
-    if tagline:
-        od.line((84, height - 132, width - 84, height - 132), fill=(198, 163, 95, 90), width=1)
-        line_font = _cover_font(22, serif=True)
-        od.text((84, height - 108), tagline[:22], font=line_font,
-                fill=(196, 177, 143, 230), anchor="la")
+        chars = list(title[:12])
+        if len(chars) <= 3:
+            tsize = int(width * 0.165)
+        elif len(chars) <= 5:
+            tsize = int(width * 0.145)
+        elif len(chars) <= 8:
+            tsize = int(width * 0.115)
+        else:
+            tsize = int(width * 0.095)
+        title_font = _cover_font(max(20, int(tsize)), serif=True)
+        step = int(tsize * 1.14)
+        half = math.ceil(len(chars) / 2)
+        columns = [chars[:half], chars[half:]] if len(chars) > 8 else [chars]
+        x_positions = ([int(width * 0.76), int(width * 0.60)]
+                       if len(columns) == 2 else [int(width * 0.76)])
+        for col, tx in zip(columns, x_positions):
+            start_y = max(int(72 * s), int((height - step * len(col)) / 2) - int(20 * s))
+            for i, ch in enumerate(col):
+                draw.text((tx, start_y + i * step), ch, font=title_font,
+                          fill=ink + (255,), anchor="ma",
+                          stroke_width=max(1, int(2 * s)), stroke_fill=shadow)
 
-    img = Image.alpha_composite(img, overlay).convert("RGB")
+        if tagline:
+            rule_y = int(height * 0.865)
+            draw.line((int(width * 0.13), rule_y, int(width * 0.87), rule_y),
+                      fill=accent + (85,), width=max(1, int(s)))
+            line_font = _cover_font(max(13, int(19 * s)), serif=True)
+            max_w = int(width * 0.74)
+            line_text = tagline
+            if draw.textlength(line_text, font=line_font) > max_w:
+                while line_text and draw.textlength(line_text + "…", font=line_font) > max_w:
+                    line_text = line_text[:-1]
+                line_text += "…"
+            draw.text((int(width * 0.13), int(height * 0.885)), line_text,
+                      font=line_font, fill=accent + (215,), anchor="lt")
+
+    img = Image.alpha_composite(img, _cover_layer(width, height, _paint_text)).convert("RGB")
     img.save(target, format="JPEG", quality=90, optimize=True)
     return target

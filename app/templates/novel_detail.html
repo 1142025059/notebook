@@ -1,10 +1,12 @@
 {% extends "base.html" %}
+{% import "_macros.html" as ui %}
 
 {% block title %}{{ novel.title }} · 小说 · Notebook{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
 {% endblock %}
 {% block content %}
+{{ ui.toasts([('ok', note)]) }}
 <div class="breadcrumb">
   <a href="/novels">小说</a>
   <span>/</span>
@@ -43,6 +45,9 @@
       </a>
       {% endif %}
       <a class="btn" href="#toc">查看目录</a>
+      <form class="inline-form" method="post" action="/novels/{{ novel.id }}/cover/refresh">
+        <button class="btn" type="submit" title="切换下一套封面配色与纹样">换封面</button>
+      </form>
     </div>
     {% if has_progress and resume_title %}
     <div class="novel-resume muted">上次读到：{{ resume_title }}</div>

@@ -745,6 +745,7 @@ CREATE TABLE IF NOT EXISTS novels (
     author           TEXT NOT NULL DEFAULT '',
     description      TEXT NOT NULL DEFAULT '',
     cover_path       TEXT NOT NULL DEFAULT '',
+    cover_style      INTEGER NOT NULL DEFAULT -1,
     source_url       TEXT NOT NULL DEFAULT '',
     last_chapter_idx INTEGER NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL,
@@ -891,6 +892,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_billing(conn)
     _migrate_rag(conn)
     _migrate_ai_provider_models(conn)
+    _migrate_novel_cover_style(conn)
+
+
+def _migrate_novel_cover_style(conn: sqlite3.Connection) -> None:
+    """小说封面风格序号：-1 表示沿用按书名派生的默认风格，>=0 表示用户手选的变体。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(novels)")}
+    if cols and "cover_style" not in cols:
+        conn.execute("ALTER TABLE novels ADD COLUMN cover_style INTEGER NOT NULL DEFAULT -1")
 
 
 def _capability_configs_use_model_ref(conn: sqlite3.Connection) -> bool:

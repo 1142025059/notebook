@@ -71,6 +71,18 @@ class NovelParseTest(unittest.TestCase):
             self.assertNotIn(bad, joined)
         self.assertEqual(novels.validate_chapter_text(cleaned, min_chars=10), [])
 
+    def test_cover_design_varies_by_book_and_variant(self):
+        designs = {(novels.cover_design(t, a)) for t, a in (
+            ("诡秘之主", "爱潜水的乌贼"), ("蛊真人", "蛊真人"),
+            ("斗破苍穹", "天蚕土豆"), ("庆余年", "猫腻"),
+            ("凡人修仙传", "忘语"), ("遮天", "辰东"),
+        )}
+        self.assertGreaterEqual(len(designs), 5)
+        self.assertEqual(novels.cover_design("诡秘之主", "爱潜水的乌贼"),
+                         novels.cover_design("诡秘之主", "爱潜水的乌贼"))
+        variants = {novels.cover_design("诡秘之主", "爱潜水的乌贼", v) for v in range(6)}
+        self.assertEqual(len(variants), 6)
+
     def test_validate_reports_short_and_markup(self):
         issues = novels.validate_chapter_text("太短", min_chars=100)
         self.assertTrue(any("过短" in x for x in issues))
@@ -239,6 +251,21 @@ class NovelRouteTest(NovelTestBase):
         self.assertIn("已是最后一章", r.text)
         with db.db() as conn:
             self.assertEqual(novels.get_novel(conn, self.nid)["last_chapter_idx"], 2)
+
+    def test_refresh_cover_cycles_style_and_updates_file(self):
+        with db.db() as conn:
+            before = self.files / str(self.nid) / "cover.jpg"
+            old_bytes = before.read_bytes()
+            self.assertEqual(novels.get_novel(conn, self.nid)["cover_style"], -1)
+        r = self.client.post(f"/novels/{self.nid}/cover/refresh", follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("note=", r.headers["location"])
+        with db.db() as conn:
+            self.assertEqual(novels.get_novel(conn, self.nid)["cover_style"], 1)
+        new_bytes = (self.files / str(self.nid) / "cover.jpg").read_bytes()
+        self.assertNotEqual(old_bytes, new_bytes)
+        with Image.open(self.files / str(self.nid) / "cover.jpg") as im:
+            self.assertEqual(im.size, (600, 800))
 
     def test_missing_redirects_and_cover(self):
         r = self.client.get("/novels/999", follow_redirects=False)

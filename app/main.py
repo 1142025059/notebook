@@ -7744,6 +7744,7 @@ def novel_detail(request: Request, novel_id: int):
     return page(request, "novel_detail.html", novel=novel, chapters=chapters,
                 total_words=total_words, size_bytes=size_bytes,
                 size_text=novel_service.format_size(size_bytes),
+                note=request.query_params.get("note", ""),
                 resume_idx=resume_idx,
                 resume_title=current["title"] if current else "",
                 has_progress=bool(novel["last_chapter_idx"] and current))
@@ -7782,3 +7783,24 @@ def novel_cover(novel_id: int):
     media_type = media_types.get(path.suffix.lower(), "image/jpeg")
     return FileResponse(path, media_type=media_type,
                         headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.post("/novels/{novel_id}/cover/refresh")
+async def novel_cover_refresh(request: Request, novel_id: int):
+    """换封面：按书名派生的风格序列切到下一套配色/纹样并重新落盘。"""
+    form = await request.form()
+    raw_variant = form.get("variant")
+    with db() as conn:
+        novel = novel_service.get_novel(conn, novel_id)
+        if novel is None:
+            return redirect("/novels")
+        current = int(novel["cover_style"]) if novel["cover_style"] >= 0 else 0
+        try:
+            variant = int(raw_variant) if raw_variant not in (None, "") else current + 1
+        except (TypeError, ValueError):
+            variant = current + 1
+        conn.execute("UPDATE novels SET cover_style = ? WHERE id = ?", (variant, novel_id))
+        tagline = (novel["description"] or "").splitlines()[0] if novel["description"] else ""
+        novel_service.ensure_cover(conn, novel_id, novel["title"], novel["author"],
+                                   tagline, refresh=True)
+    return redirect(f"/novels/{novel_id}?{urlencode({'note': '封面已更新'})}")
