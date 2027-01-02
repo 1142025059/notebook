@@ -16,7 +16,7 @@
 <section class="novel-hero">
   <div class="novel-cover-lg">
     {% if novel.cover_path %}
-    <img src="/novels/{{ novel.id }}/cover" alt="《{{ novel.title }}》封面">
+    <img src="/novels/{{ novel.id }}/cover?v={{ cover_v(novel) }}" alt="《{{ novel.title }}》封面">
     {% else %}
     <div class="shelf-cover-fallback">
       <span class="shelf-cover-title">{{ novel.title }}</span>

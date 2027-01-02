@@ -391,6 +391,12 @@ def novel_cover_url(novel) -> str:
     return f"/novels/{novel['id']}/cover" if novel["cover_path"] else ""
 
 
+def novel_cover_version(novel) -> str:
+    """按封面文件修改时间生成缓存版本号，换封面后浏览器立即刷新。"""
+    path = resolve_cover_path(novel["cover_path"]) if novel else None
+    return str(int(path.stat().st_mtime)) if path else ""
+
+
 def list_novels(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT n.*, "

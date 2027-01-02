@@ -212,7 +212,7 @@ class NovelRouteTest(NovelTestBase):
         r = self.client.get("/novels")
         self.assertEqual(r.status_code, 200)
         self.assertIn("蛊真人", r.text)
-        self.assertIn(f'src="/novels/{self.nid}/cover"', r.text)
+        self.assertIn(f'src="/novels/{self.nid}/cover?v=', r.text)
         self.assertIn("2 章", r.text)
         self.assertIn('class="nav-link active" href="/novels"', r.text)
         self.assertNotIn('class="nav-link active" href="/"', r.text)

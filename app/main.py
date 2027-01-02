@@ -144,6 +144,7 @@ def static_version(name: str) -> str:
 
 
 templates.env.globals["static_v"] = static_version
+templates.env.globals["cover_v"] = novel_service.novel_cover_version
 
 
 def _filesize(n: int) -> str:
