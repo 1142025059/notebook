@@ -420,6 +420,8 @@ class ImportRouteTest(ImportBase):
         # 导入任务页面仍属于小说模块：侧栏高亮「小说」，页头带返回书架按钮
         self.assertIn('class="nav-link active" href="/novels"', r.text)
         self.assertIn('href="/novels">‹ 返回书架</a>', r.text)
+        # 页头只留标题和按钮，不放多余的长说明
+        self.assertNotIn("每一次整本书导入的记录都在这里", r.text)
 
     def test_resume_route_restarts_failed_job(self):
         with db.db() as conn:
