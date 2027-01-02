@@ -619,5 +619,127 @@ class ImportRouteTest(ImportBase):
         self.assertEqual(self.client.get("/novels/imports/999/status").status_code, 404)
 
 
+class MultiSourceTest(ImportBase):
+    """多源识别、按站点隔离与章节上限。"""
+
+    OTHER_URL = "https://other.org/book/6acc18dabc7a5394353ce4a0"
+    OTHER_CHAPTER = OTHER_URL + "/6acc18ddbc7a5394353ce4b2"
+
+    def _spa_pages(self):
+        ids = ["6acc18ddbc7a5394353ce4b2", "6acc18ddbc7a5394353ce4b3", "6acc18ddbc7a5394353ce4b4"]
+        links = "".join(f'<a href="{self.OTHER_URL}/{cid}">第{i}章 试读</a>'
+                        for i, cid in enumerate(ids, 1))
+        index = (
+            '<html><head><meta property="og:title" content="测试之书 - 作者乙 - 在线阅读 - 某站">'
+            '<meta name="author" content="作者乙">'
+            '<meta name="description" content="测试简介。"></head>'
+            f'<body><h1>测试之书</h1><div class="catalog">{links}</div></body></html>'
+        )
+        # 章节 HTML 只有很短的骨架正文，其余在 JSON 接口里
+        short_html = (
+            '<html><body><div class="reader-columns"><p class="reader-paragraph">试读片段</p>'
+            '</div><h1>第1章 试读</h1></body></html>'
+        )
+        body = "这是一段来自章节接口的测试正文。" * 12
+        pages = {self.OTHER_URL: index}
+        for i, cid in enumerate(ids, 1):
+            pages[f"{self.OTHER_URL}/{cid}"] = short_html
+            pages[f"https://other.org/api/chapters/{cid}?navigation=1"] = (
+                f'{{"title": "第{i}章 试读", "content": "{body}"}}'
+            )
+        return pages
+
+    def test_site_key_normalization(self):
+        from app import novel_sources as ns
+        self.assertEqual(ns.site_key("https://www.51shucheng.net/a/b"), "51shucheng.net")
+        self.assertEqual(ns.site_key("https://JIUTIANZW.COM/book/1"), "jiutianzw.com")
+        self.assertEqual(ns.site_key("https://m.qidian.com/book/1"), "qidian.com")
+        self.assertNotEqual(ns.site_key(self.OTHER_URL), ns.site_key(BOOK_URL))
+
+    def test_generic_html_index_and_chapter_extraction(self):
+        from app import novel_sources as ns
+        pages = self._spa_pages()
+        source = ns.detect_source(FakeClient(pages), pages[self.OTHER_URL], self.OTHER_URL)
+        self.assertEqual(source.info["title"], "测试之书")
+        self.assertEqual(source.info["author"], "作者乙")
+        self.assertEqual(len(source.chapters), 3)
+        text, title = source.extract_chapter(FakeClient(pages), source.chapters[0])
+        self.assertIn("来自章节接口的测试正文", text)
+        self.assertEqual(title, "第1章 试读")
+        self.assertEqual(novels.validate_chapter_text(text), [])
+
+    def test_generic_html_content_container(self):
+        from app import novel_sources as ns
+        body = "普通段落里的正文内容。" * 20
+        html = (
+            '<html><body><nav><a href="/">首页</a></nav>'
+            '<article class="chapter-content"><p>' + body + '</p></article>'
+            '<h1>第一章 正文</h1></body></html>'
+        )
+        parsed = ns.parse_generic_chapter(html)
+        self.assertTrue(parsed["found"])
+        self.assertEqual(parsed["title"], "第一章 正文")
+        self.assertIn("普通段落里的正文内容", parsed["text"])
+
+    def test_multi_source_job_with_chapter_limit(self):
+        pages = self._spa_pages()
+        with db.db() as conn:
+            job_id = ni.create_job(conn, self.OTHER_URL, "skip", limit=1)
+        client = FakeClient(pages)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            chapters = novels.list_chapters(conn, novel["id"])
+            content = novels.get_chapter(conn, novel["id"], 1)["content"]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual((job["total"], job["added"], job["failed"]), (1, 1, 0))
+        self.assertEqual(job["site_key"], "other.org")
+        self.assertEqual(job["chapter_limit"], 1)
+        self.assertEqual(len(chapters), 1)
+        self.assertIn("来自章节接口的测试正文", content)
+
+
+
+    def test_different_sites_can_run_concurrently(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        with patch.object(ni, "spawn_job"), TestClient(app) as client:
+            first = client.post("/novels/imports", json={"url": BOOK_URL},
+                                headers={"Accept": "application/json"})
+            self.assertEqual(first.status_code, 201)
+            second = client.post("/novels/imports", json={"url": self.OTHER_URL},
+                                 headers={"Accept": "application/json"})
+            self.assertEqual(second.status_code, 201)
+            self.assertNotEqual(first.json()["job_id"], second.json()["job_id"])
+            # 同站点再来一个仍被拦截
+            third = client.post("/novels/imports", json={"url": self.OTHER_URL + "/x"},
+                                headers={"Accept": "application/json"})
+            self.assertEqual(third.status_code, 409)
+            self.assertEqual(third.json()["active_job_id"], second.json()["job_id"])
+            with db.db() as conn:
+                self.assertEqual(len(ni.active_jobs(conn)), 2)
+                r = client.get("/novels")
+                self.assertEqual(r.text.count('data-job-banner='), 2)
+                ni.update_job(conn, 1, status="done")
+                ni.update_job(conn, 2, status="done")
+            # 不同站点的限速器互不共享
+            a = ni.get_limiter("site-a.org", 0.4)
+            b = ni.get_limiter("site-b.org", 0.4)
+            self.assertIsNot(a, b)
+
+    def test_limit_form_and_validation(self):
+        from fastapi.testclient import TestClient
+        from app.main import app
+        with TestClient(app) as client:
+            r = client.get("/novels/import?" + urlencode({"url": self.OTHER_URL, "limit": 10}))
+            self.assertIn('name="limit"', r.text)
+            bad = client.post("/novels/imports", json={"url": self.OTHER_URL, "limit": -3},
+                              headers={"Accept": "application/json"})
+            self.assertEqual(bad.status_code, 400)
+            with db.db() as conn:
+                self.assertEqual(ni.recent_jobs(conn, 10), [])
+
+
 if __name__ == "__main__":
     unittest.main()

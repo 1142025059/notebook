@@ -772,6 +772,8 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
 CREATE TABLE IF NOT EXISTS novel_import_jobs (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     url           TEXT NOT NULL,
+    site_key      TEXT NOT NULL DEFAULT '',
+    chapter_limit INTEGER NOT NULL DEFAULT 0,
     mode          TEXT NOT NULL DEFAULT 'skip' CHECK (mode IN ('skip', 'overwrite')),
     status        TEXT NOT NULL DEFAULT 'pending'
                   CHECK (status IN ('pending', 'running', 'done', 'failed', 'cancelled')),
@@ -893,6 +895,24 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_rag(conn)
     _migrate_ai_provider_models(conn)
     _migrate_novel_cover_style(conn)
+    _migrate_novel_import_multi_site(conn)
+
+
+def _migrate_novel_import_multi_site(conn: sqlite3.Connection) -> None:
+    """导入任务补站点隔离键与章节上限列，并按 url 回填老任务的 site_key。"""
+    from .novel_sources import site_key
+
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(novel_import_jobs)")}
+    if not cols:
+        return
+    if "site_key" not in cols:
+        conn.execute("ALTER TABLE novel_import_jobs ADD COLUMN site_key TEXT NOT NULL DEFAULT ''")
+    if "chapter_limit" not in cols:
+        conn.execute("ALTER TABLE novel_import_jobs ADD COLUMN chapter_limit INTEGER NOT NULL DEFAULT 0")
+    rows = conn.execute("SELECT id, url FROM novel_import_jobs WHERE site_key = ''").fetchall()
+    for row in rows:
+        conn.execute("UPDATE novel_import_jobs SET site_key = ? WHERE id = ?",
+                     (site_key(row["url"]), row["id"]))
 
 
 def _migrate_novel_cover_style(conn: sqlite3.Connection) -> None:

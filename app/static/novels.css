@@ -552,13 +552,15 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
   font-weight: 600;
   color: var(--text);
 }
-.import-field input[type="url"] {
+.import-field input[type="url"],
+.import-field input[type="number"] {
   width: 100%;
   height: 44px;
   padding: 0 14px;
   font-size: 14px;
   border-radius: 10px;
 }
+.import-limit-field input[type="number"] { max-width: 220px; }
 .import-field-hint { margin: 0; font-size: 12.5px; color: var(--muted); }
 
 .import-mode-field { min-width: 0; margin: 0; padding: 0; border: 0; }

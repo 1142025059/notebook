@@ -7574,9 +7574,10 @@ def daily_slot_delete(slot_id: int):
 def novels_home(request: Request):
     with db() as conn:
         books = novel_service.list_novels(conn)
-        active = novel_import.active_job(conn)
+        actives = novel_import.active_jobs(conn)
     return page(request, "novels.html", novels=books,
-                active_job=novel_import.job_payload(active) if active else None,
+                active_jobs=[novel_import.job_payload(j) for j in actives],
+                active_job=novel_import.job_payload(actives[0]) if actives else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7587,11 +7588,14 @@ def novel_import_new(request: Request):
     mode = request.query_params.get("mode", "skip")
     if mode not in novel_import.ALLOWED_MODES:
         mode = "skip"
+    form_url = request.query_params.get("url", "")
     with db() as conn:
-        active = novel_import.active_job(conn)
+        site = novel_import.site_key(form_url) if form_url else None
+        active = novel_import.active_job(conn, site) if site else novel_import.active_job(conn)
     return page(request, "novel_import_form.html",
-                form_url=request.query_params.get("url", ""),
+                form_url=form_url,
                 form_mode=mode,
+                form_limit=request.query_params.get("limit", ""),
                 active_job=novel_import.job_payload(active) if active else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
@@ -7633,6 +7637,11 @@ async def novel_import_create(request: Request):
         data = {key: str(value) for key, value in form.items()}
     book_url = str(data.get("url") or "").strip()
     mode = str(data.get("mode") or "skip").strip()
+    raw_limit = data.get("limit", "")
+    try:
+        limit = int(str(raw_limit).strip() or 0)
+    except (TypeError, ValueError):
+        limit = -1
 
     def fail(message: str, status: int = 400, **extra):
         if wants_json:
@@ -7641,18 +7650,18 @@ async def novel_import_create(request: Request):
         if active_url:
             return redirect(active_url + "?" + urlencode({"error": message}))
         return redirect("/novels/import?" + urlencode(
-            {"error": message, "url": book_url, "mode": mode}))
+            {"error": message, "url": book_url, "mode": mode, "limit": raw_limit}))
 
     if not book_url:
         return fail("请填写书页链接")
     with db() as conn:
-        active = novel_import.active_job(conn)
+        active = novel_import.active_job(conn, novel_import.site_key(book_url))
         if active is not None:
-            return fail("已有一个导入任务正在进行，等它结束或先取消再提交",
+            return fail("该站点已有导入任务正在进行，等它结束或先取消再提交；其他站点可同时导入",
                         status=409, active_job_id=active["id"],
                         active_job_url=f"/novels/imports/{active['id']}")
         try:
-            job_id = novel_import.create_job(conn, book_url, mode)
+            job_id = novel_import.create_job(conn, book_url, mode, limit=limit)
         except novel_import.NovelImportError as exc:
             return fail(str(exc), status=400)
     novel_import.spawn_job(job_id)
@@ -7718,10 +7727,10 @@ def novel_import_resume(job_id: int):
             return redirect("/novels/imports")
         if job["status"] in ("pending", "running"):
             return redirect(f"/novels/imports/{job_id}")
-        active = novel_import.active_job(conn)
+        active = novel_import.active_job(conn, novel_import.site_key(job["url"]))
         if active is not None:
             return redirect(f"/novels/imports/{job_id}?" + urlencode(
-                {"error": f"任务 #{active['id']} 正在进行，等它结束或先停止再重试"}))
+                {"error": f"同站点任务 #{active['id']} 正在进行，等它结束或先停止再重试"}))
         novel_import.reset_job_for_resume(conn, job_id)
     novel_import.spawn_job(job_id)
     return redirect(f"/novels/imports/{job_id}?" + urlencode(

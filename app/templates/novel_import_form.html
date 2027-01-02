@@ -9,7 +9,7 @@
 <div class="page-head">
   <div>
     <h1>导入书籍</h1>
-    <p class="muted">把书页（目录页）链接交给后台，按规则抓取整本书：只取正文、清掉广告，逐章校验后存入本地书架。</p>
+    <p class="muted">把书页（目录页）链接交给后台，自动识别站点结构抓取：只取正文、清掉广告，逐章校验后存入本地书架。不同站点可同时导入。</p>
   </div>
   <div class="head-actions">
     <a class="btn" href="/novels">‹ 返回书架</a>
@@ -53,6 +53,14 @@
       </label>
     </div>
   </fieldset>
+
+  <div class="import-field import-limit-field">
+    <label for="import-limit">只导入前 N 章（选填）</label>
+    <input id="import-limit" type="number" name="limit" min="1" max="10000" step="1"
+           value="{{ form_limit }}" placeholder="留空则导入整本"
+           {% if active_job %}disabled{% endif %}>
+    <p class="import-field-hint">想先试几章时填个数字，例如 10；留空导入整本书。</p>
+  </div>
 
   <div class="import-form-error" data-import-error role="alert" hidden></div>
 

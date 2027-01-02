@@ -19,15 +19,15 @@
 
 {{ ui.toasts([('ok', note), ('err', error)]) }}
 
-{% if active_job %}
-<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}"
-   data-job-banner="{{ active_job.id }}" data-job-status="{{ active_job.status }}">
+{% for job in active_jobs %}
+<a class="novel-job-banner" href="/novels/imports/{{ job.id }}"
+   data-job-banner="{{ job.id }}" data-job-status="{{ job.status }}">
   <span class="novel-job-dot" aria-hidden="true"></span>
-  <span>正在导入{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}：
-    <b data-banner-done>{{ active_job.done }}</b> / <b data-banner-total>{{ active_job.total or '…' }}</b> 章（<span data-banner-percent>{{ active_job.percent_text }}</span>%）</span>
+  <span>正在导入{% if job.title %}《{{ job.title }}》{% else %}新书{% endif %}：
+    <b data-banner-done>{{ job.done }}</b> / <b data-banner-total>{{ job.total or '…' }}</b> 章（<span data-banner-percent>{{ job.percent_text }}</span>%）</span>
   <span class="novel-job-link push-right">查看进度 ›</span>
 </a>
-{% endif %}
+{% endfor %}
 
 {% if novels %}
 <div class="shelf">

@@ -7,8 +7,7 @@
 (function () {
   var reader = document.querySelector('[data-reader]');
   if (reader) initReader(reader);
-  var banner = document.querySelector('[data-job-banner]');
-  if (banner) initJobBanner(banner);
+  document.querySelectorAll('[data-job-banner]').forEach(initJobBanner);
   var jobRoot = document.querySelector('[data-import-job]');
   if (jobRoot) initImportJob(jobRoot);
   var taskList = document.querySelector('[data-task-list]');
@@ -263,7 +262,8 @@
       var data = new FormData(form);
       var payload = {
         url: (data.get('url') || '').toString().trim(),
-        mode: (data.get('mode') || 'skip').toString()
+        mode: (data.get('mode') || 'skip').toString(),
+        limit: (data.get('limit') || '').toString().trim()
       };
       if (!/^https?:\/\//i.test(payload.url)) {
         showError('链接需要以 http:// 或 https:// 开头');

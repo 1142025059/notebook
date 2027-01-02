@@ -8,7 +8,8 @@
 - 单章失败不拖垮整本书：写进 failed_detail 继续往后抓；连续失败达到阈值才中止。
 - 安全提速：小并发预取（同时在途最多 FETCH_WORKERS 个请求），但全局请求启动
   间隔不小于 delay 秒（默认约 2.5 请求/秒）；遇到 403 / 429 立即停止任务。
-- 同一时间只允许一个导入任务在跑（页面会引导到正在跑的任务）。
+- 同一站点同一时间只允许一个任务在跑；不同站点互不限制、可并行导入，
+  请求限速也按站点独立，避免一个站点的限速拖慢另一个站点。
 - 取消靠线程事件，已落库的章节保留；服务重启（含开发热重载）时残留的
   pending / running 任务会在启动后自动接着抓（同一任务 id，skip 模式跳过已抓章节）。
 - 进度写在 novel_import_jobs 表，页面按 id 轮询 /novels/imports/{id}/status。
@@ -22,7 +23,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from . import novel_sources as sources
 from . import novels as novel_service
+from .novel_sources import site_key
 from .db import db, now
 
 HEADERS = {
@@ -33,8 +36,8 @@ HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9",
 }
-# 正文明令禁止残留的站点标识（validate_chapter_text 之外再兜一层）
-FORBIDDEN_FRAGMENTS = ("51shucheng", "无忧书城", "adsbygoogle", "<script", "本章未完")
+# 正文明令禁止残留的通用噪声（validate_chapter_text 之外再兜一层）
+FORBIDDEN_FRAGMENTS = ("adsbygoogle", "<script", "本章未完")
 DEFAULT_DELAY = 0.4          # 全局最小请求间隔（秒），控制整体速率上限
 FETCH_WORKERS = 3            # 章节预取并发（仅在途请求数，写库仍单线程按顺序）
 MAX_CONSECUTIVE_FAILURES = 10
@@ -44,10 +47,24 @@ RATE_LIMIT_STATUSES = (403, 429)
 _JOB_COLUMNS = {
     "title", "novel_id", "total", "done", "added", "updated", "skipped", "failed",
     "current_idx", "current_title", "status", "message", "failed_detail", "finished_at",
+    "site_key", "chapter_limit",
 }
 _registry_lock = threading.Lock()
 _cancel_events: dict[int, threading.Event] = {}
 _threads: dict[int, threading.Thread] = {}
+_limiter_lock = threading.Lock()
+_site_limiters = {}   # site_key -> _RateLimiter（在下方类定义后使用）
+
+
+def get_limiter(site: str, delay: float) -> "_RateLimiter":
+    """每个站点一套节流器：多站点并行时互不排队，同站点仍守住请求间隔。"""
+    site = site or "_default"
+    with _limiter_lock:
+        limiter = _site_limiters.get(site)
+        if limiter is None or (limiter.interval > 0 and delay == 0):
+            limiter = _RateLimiter(delay)
+            _site_limiters[site] = limiter
+        return limiter
 
 
 class NovelImportError(RuntimeError):
@@ -82,13 +99,13 @@ class _RateLimiter:
 
 
 def _fetch_entry(client, entry: dict, retries: int, limiter: _RateLimiter,
-                 cancel_event: threading.Event) -> str | None:
+                 cancel_event: threading.Event, source: sources.Source | None = None) -> str | None:
     """线程池里的单章任务：限速后抓取清洗；取消返回 None。"""
     if cancel_event.is_set():
         return None
     if not limiter.wait(cancel_event):
         return None
-    return fetch_clean_chapter(client, entry, retries=retries)
+    return fetch_clean_chapter(client, entry, retries=retries, source=source)
 
 
 # ---------- 抓取与清洗（与脚本共用） ----------
@@ -132,21 +149,29 @@ def fetch_html(client, url: str, retries: int = 3, backoff: float = 1.0) -> str:
     raise RuntimeError(f"抓取失败（{retries} 次重试）：{url}：{last_error}")
 
 
-def fetch_clean_chapter(client, entry: dict, retries: int = 3, attempts: int = 2) -> str:
-    """抓取并清洗一章；校验不通过时再试一次，仍失败抛出可读错误。"""
+def fetch_clean_chapter(client, entry: dict, retries: int = 3, attempts: int = 2,
+                        source: sources.Source | None = None) -> str:
+    """抓取并清洗一章；校验不通过时再试一次，仍失败抛出可读错误。
+
+    source 为空时沿用旧的 #neirong 规则（兼容旧调用与测试）；
+    传入 source 时由其按站点结构选用 HTML 容器或 JSON 接口。
+    """
     last_error: Exception | None = None
     for attempt in range(attempts):
         try:
-            html = fetch_html(client, entry["url"], retries=retries)
-            parsed = novel_service.parse_chapter_page(html)
-            if not parsed["found"]:
-                raise NovelImportError("页面里找不到正文容器 #neirong")
-            cleaned = novel_service.clean_chapter_text(parsed["raw_text"])
-            page_title = parsed["title"] or entry["title"]
-            if normalize_title(page_title) != normalize_title(entry["title"]):
-                raise NovelImportError(
-                    f"章节页标题与目录不一致：目录「{entry['title']}」 / 页面「{page_title}」"
-                )
+            if source is not None:
+                cleaned, page_title = source.extract_chapter(client, entry, retries=retries)
+            else:
+                html = fetch_html(client, entry["url"], retries=retries)
+                parsed = novel_service.parse_chapter_page(html)
+                if not parsed["found"]:
+                    raise NovelImportError("页面里找不到正文容器 #neirong")
+                cleaned = novel_service.clean_chapter_text(parsed["raw_text"])
+                page_title = parsed["title"] or entry["title"]
+                if normalize_title(page_title) != normalize_title(entry["title"]):
+                    raise NovelImportError(
+                        f"章节页标题与目录不一致：目录「{entry['title']}」 / 页面「{page_title}」"
+                    )
             issues = novel_service.validate_chapter_text(cleaned)
             for bad in FORBIDDEN_FRAGMENTS:
                 if bad.lower() in cleaned.lower():
@@ -165,22 +190,28 @@ def fetch_clean_chapter(client, entry: dict, retries: int = 3, attempts: int = 2
 
 # ---------- 任务表读写 ----------
 
-def create_job(conn, url: str, mode: str = "skip") -> int:
+def create_job(conn, url: str, mode: str = "skip", limit: int = 0) -> int:
     url = (url or "").strip()
     if not url.startswith(("http://", "https://")):
         raise NovelImportError("请填写 http:// 或 https:// 开头的书页链接")
     try:
         if not urlsplit(url).netloc:
-            raise NovelImportError("链接格式不对，应该形如 https://www.51shucheng.net/wangluo/guzhenren")
+            raise NovelImportError("链接格式不对，请填写完整的 http:// 或 https:// 书页链接")
     except ValueError as exc:
         raise NovelImportError("链接格式不对，请检查后重试") from exc
     if mode not in ALLOWED_MODES:
         raise NovelImportError("重复章节处理方式只能是 skip 或 overwrite")
+    try:
+        limit = int(limit or 0)
+    except (TypeError, ValueError) as exc:
+        raise NovelImportError("只导入前 N 章里的 N 必须是数字") from exc
+    if limit < 0 or limit > 10000:
+        raise NovelImportError("只导入前 N 章里的 N 需在 0 到 10000 之间（0 表示整本）")
     ts = now()
     cur = conn.execute(
-        "INSERT INTO novel_import_jobs (url, mode, status, created_at, updated_at) "
-        "VALUES (?, ?, 'pending', ?, ?)",
-        (canonical_url(url), mode, ts, ts),
+        "INSERT INTO novel_import_jobs (url, site_key, chapter_limit, mode, status, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+        (canonical_url(url), sources.site_key(url), limit, mode, ts, ts),
     )
     return cur.lastrowid
 
@@ -190,12 +221,27 @@ def get_job(conn, job_id: int):
     return dict(row) if row else None
 
 
-def active_job(conn):
-    row = conn.execute(
-        "SELECT * FROM novel_import_jobs WHERE status IN ('pending', 'running') "
-        "ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+def active_job(conn, site: str | None = None):
+    """查进行中的任务；传 site 时只看同站点（不同站点允许并行）。"""
+    if site:
+        row = conn.execute(
+            "SELECT * FROM novel_import_jobs WHERE status IN ('pending', 'running') "
+            "AND site_key = ? ORDER BY id DESC LIMIT 1",
+            (site,),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT * FROM novel_import_jobs WHERE status IN ('pending', 'running') "
+            "ORDER BY id DESC LIMIT 1"
+        ).fetchone()
     return dict(row) if row else None
+
+
+def active_jobs(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM novel_import_jobs WHERE status IN ('pending', 'running') "
+        "ORDER BY id DESC"
+    ).fetchall()]
 
 
 def recent_jobs(conn, limit: int = 5) -> list[dict]:
@@ -275,9 +321,9 @@ def job_payload(job: dict) -> dict:
     done = int(job.get("done") or 0)
     percent = min(100.0, round(done * 100 / total, 1)) if total else 0.0
     payload = {k: job.get(k) for k in (
-        "id", "url", "mode", "status", "title", "novel_id", "total", "done", "added",
-        "updated", "skipped", "failed", "current_idx", "current_title", "message",
-        "created_at", "updated_at", "finished_at",
+        "id", "url", "site_key", "chapter_limit", "mode", "status", "title", "novel_id",
+        "total", "done", "added", "updated", "skipped", "failed", "current_idx",
+        "current_title", "message", "created_at", "updated_at", "finished_at",
     )}
     payload["percent"] = percent
     payload["percent_text"] = job_percent(job)
@@ -329,7 +375,7 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
             client_factory=None, cancel_event: threading.Event | None = None) -> None:
     """执行一个导入任务。正常由后台线程调用；测试里可同步调用并注入假客户端。
 
-    delay 是全局最小请求启动间隔（秒），workers 是同时在途的预取请求数；
+    delay 是单站点最小请求启动间隔（秒），workers 是同时在途的预取请求数；
     写库和进度更新仍按目录顺序在单线程里完成。
     """
     cancel_event = cancel_event or threading.Event()
@@ -339,6 +385,8 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
         if job is None or job["status"] not in ("pending", "running"):
             return
         url, mode = job["url"], job["mode"]
+        site = job.get("site_key") or sources.site_key(url)
+        chapter_limit = int(job.get("chapter_limit") or 0)
         # 每次执行（含重启后自动续传、手动重跑）计数都清零重算：skip 模式会很快把已有章节计进「跳过」
         update_job(conn, job_id, status="running", message="正在读取目录…",
                    done=0, added=0, updated=0, skipped=0, failed=0,
@@ -352,10 +400,10 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
         client = factory()
         try:
             index_html = fetch_html(client, url, retries=retries)
-            info = novel_service.parse_book_index(index_html, url)
-            if not info["title"] or not info["chapters"]:
-                raise NovelImportError("目录页里找不到书名或章节列表")
-            chapters = info["chapters"]
+            source = sources.detect_source(client, index_html, url, retries=retries)
+            source.prepare(client, retries=retries)
+            info = source.info
+            chapters = source.chapters[:chapter_limit] if chapter_limit else source.chapters
 
             with db() as conn:
                 novel_id = novel_service.upsert_novel(
@@ -385,7 +433,7 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
                 entry for entry in chapters
                 if not (mode == "skip" and entry["idx"] in existing)
             ]
-            limiter = _RateLimiter(delay)
+            limiter = get_limiter(site, delay)
             inflight: deque = deque()
             next_pos = 0
             executor = ThreadPoolExecutor(max_workers=workers,
@@ -397,7 +445,7 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
                     entry = pending[next_pos]
                     next_pos += 1
                     future = executor.submit(
-                        _fetch_entry, client, entry, retries, limiter, cancel_event
+                        _fetch_entry, client, entry, retries, limiter, cancel_event, source
                     )
                     inflight.append((entry, future))
 
