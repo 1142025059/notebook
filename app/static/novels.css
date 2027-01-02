@@ -536,7 +536,15 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
 .novel-job-link { font-weight: 600; color: var(--primary); }
 
 /* ---------- 导入书籍页 ---------- */
-.import-form-head { margin-bottom: 18px; }
+.import-form-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.import-form-head-main { flex: 1 1 320px; min-width: 0; }
 .import-form-head h1 { margin: 0 0 6px; font-size: 24px; }
 .import-form-head p { margin: 0; max-width: 660px; font-size: 13.5px; line-height: 1.7; }
 
@@ -740,6 +748,7 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
   .import-card { padding: 16px 14px 18px; }
   .import-head { flex-direction: column; gap: 8px; }
   .import-form { padding: 18px 16px 18px; }
+  .import-form-head .head-actions { flex: 0 0 100%; justify-content: flex-start; margin-left: 0; }
   .import-mode-options { grid-template-columns: 1fr; }
   .import-form-foot { align-items: stretch; }
   .import-submit { width: 100%; }

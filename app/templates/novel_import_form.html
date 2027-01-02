@@ -13,8 +13,13 @@
 </div>
 
 <div class="import-form-head">
-  <h1>导入书籍</h1>
-  <p class="muted">把书页（目录页）链接交给后台，按规则抓取整本书：只取正文、清掉广告，逐章校验后存入本地书架。</p>
+  <div class="import-form-head-main">
+    <h1>导入书籍</h1>
+    <p class="muted">把书页（目录页）链接交给后台，按规则抓取整本书：只取正文、清掉广告，逐章校验后存入本地书架。</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/novels">‹ 返回书架</a>
+  </div>
 </div>
 
 {{ ui.toasts([('ok', note), ('err', error)]) }}

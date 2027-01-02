@@ -298,6 +298,7 @@ class ImportRouteTest(ImportBase):
         self.assertIn('value="skip"', r.text)
         self.assertIn('value="overwrite"', r.text)
         self.assertIn("开始导入", r.text)
+        self.assertIn('href="/novels">‹ 返回书架</a>', r.text)
 
     def test_create_job_redirects_to_progress_and_status_json(self):
         r = self.client.post("/novels/imports", data={
@@ -413,8 +414,9 @@ class ImportRouteTest(ImportBase):
         self.assertNotIn("data-task-row=\"%d\"" % done_id, r.text)
         self.assertIn("12.5%", r.text)
         self.assertIn("《旧任务》", r.text)
-        # 导入任务页面仍属于小说模块：侧栏高亮「小说」
+        # 导入任务页面仍属于小说模块：侧栏高亮「小说」，页头带返回书架按钮
         self.assertIn('class="nav-link active" href="/novels"', r.text)
+        self.assertIn('href="/novels">‹ 返回书架</a>', r.text)
 
     def test_resume_route_restarts_failed_job(self):
         with db.db() as conn:
