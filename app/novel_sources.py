@@ -474,6 +474,8 @@ class Source:
 
         if self.strict_title:
             return self._parse_legacy(client, entry, retries)
+        if not self._prepared:
+            self.prepare(client, retries=retries)
 
         if self._use_json:
             api_url = self._json_url(entry)
