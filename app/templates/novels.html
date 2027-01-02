@@ -12,6 +12,7 @@
     <p class="muted">本地书架：封面、目录与阅读进度都保存在本机，原站页面上的广告不会带进来。</p>
   </div>
   <div class="head-actions">
+    <a class="btn task-entry" href="/novels/imports">导入任务{% if novel_import_active_count %}<span class="btn-badge" title="正在进行 {{ novel_import_active_count }} 个导入任务">{{ novel_import_active_count }}</span>{% endif %}</a>
     <a class="btn primary" href="/novels/import">＋ 导入书籍</a>
   </div>
 </div>
@@ -19,11 +20,11 @@
 {{ ui.toasts([('ok', note), ('err', error)]) }}
 
 {% if active_job %}
-{% set job_percent = (active_job.done * 100 // active_job.total) if active_job.total else 0 %}
-<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}">
+<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}"
+   data-job-banner="{{ active_job.id }}" data-job-status="{{ active_job.status }}">
   <span class="novel-job-dot" aria-hidden="true"></span>
   <span>正在导入{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}：
-    <b>{{ active_job.done }}</b> / <b>{{ active_job.total or '…' }}</b> 章（{{ job_percent }}%）</span>
+    <b data-banner-done>{{ active_job.done }}</b> / <b data-banner-total>{{ active_job.total or '…' }}</b> 章（<span data-banner-percent>{{ active_job.percent_text }}</span>%）</span>
   <span class="novel-job-link push-right">查看进度 ›</span>
 </a>
 {% endif %}
@@ -59,4 +60,8 @@
   <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取。</p>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
 {% endblock %}

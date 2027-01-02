@@ -744,3 +744,88 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
   .import-form-foot { align-items: stretch; }
   .import-submit { width: 100%; }
 }
+
+/* ---------- 导入任务列表 ---------- */
+.task-list { display: flex; flex-direction: column; gap: 10px; }
+.task-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  color: var(--text);
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.task-card:hover { text-decoration: none; border-color: var(--primary-border); box-shadow: var(--shadow); }
+.task-card.is-active { border-color: var(--primary-border); }
+.task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+.task-title-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.task-title {
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.task-url { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-progress-row { display: flex; align-items: center; gap: 10px; }
+.task-progress { flex: 1; height: 8px; }
+.task-percent {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.task-meta b { color: var(--text-2); font-weight: 600; }
+.task-time { margin-left: auto; color: var(--faint); }
+.task-msg {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-open { flex: none; font-size: 13px; font-weight: 600; color: var(--primary); }
+@media (max-width: 640px) {
+  .task-card { padding: 12px 14px; gap: 10px; }
+  .task-open { display: none; }
+  .task-time { margin-left: 0; }
+}
+
+/* 书架页「导入任务」按钮：有任务进行时左上角红色数字角标 */
+.task-entry { position: relative; overflow: visible; }
+.task-entry .btn-badge {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  background: #e03131;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--surface);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}

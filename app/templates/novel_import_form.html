@@ -20,11 +20,11 @@
 {{ ui.toasts([('ok', note), ('err', error)]) }}
 
 {% if active_job %}
-{% set job_percent = (active_job.done * 100 // active_job.total) if active_job.total else 0 %}
-<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}">
+<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}"
+   data-job-banner="{{ active_job.id }}" data-job-status="{{ active_job.status }}">
   <span class="novel-job-dot" aria-hidden="true"></span>
   <span>已有导入任务在进行：{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}，
-    <b>{{ active_job.done }}</b> / <b>{{ active_job.total or '…' }}</b> 章（{{ job_percent }}%）</span>
+    <b data-banner-done>{{ active_job.done }}</b> / <b data-banner-total>{{ active_job.total or '…' }}</b> 章（<span data-banner-percent>{{ active_job.percent_text }}</span>%）</span>
   <span class="novel-job-link push-right">查看进度 ›</span>
 </a>
 {% endif %}

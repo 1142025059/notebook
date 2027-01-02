@@ -230,17 +230,37 @@ class ImportWorkerTest(ImportBase):
         self.assertIn("导入失败", job["message"])
         self.assertIn("抓取失败", job["message"])
 
-    def test_mark_interrupted_closes_stale_jobs(self):
+    def test_resume_interrupted_requeues_active_jobs(self):
         running = self.new_job()
+        pending = self.new_job()
         done = self.new_job()
         with db.db() as conn:
-            ni.update_job(conn, running, status="running")
+            ni.update_job(conn, running, status="running", done=5)
             ni.update_job(conn, done, status="done")
-            changed = ni.mark_interrupted(conn)
-            self.assertEqual(changed, 1)
-            self.assertEqual(ni.get_job(conn, running)["status"], "failed")
-            self.assertIn("中断", ni.get_job(conn, running)["message"])
+            ids = ni.resume_interrupted(conn)
+            self.assertEqual(ids, [running, pending])
+            row = ni.get_job(conn, running)
+            self.assertEqual(row["status"], "pending")
+            self.assertIn("自动继续", row["message"])
             self.assertEqual(ni.get_job(conn, done)["status"], "done")
+
+    def test_job_percent_and_reset_for_resume(self):
+        self.assertEqual(ni.job_percent({"total": 0, "done": 0}), "0")
+        self.assertEqual(ni.job_percent({"total": 1000, "done": 9}), "0.9")
+        self.assertEqual(ni.job_percent({"total": 1000, "done": 500}), "50")
+        self.assertEqual(ni.job_percent({"total": 1000, "done": 1000}), "100")
+        job_id = self.new_job()
+        with db.db() as conn:
+            ni.update_job(conn, job_id, status="failed", done=10, added=8, failed=2,
+                          current_idx=10, current_title="第十章", finished_at="2027-01-02 10:00:00",
+                          failed_detail='[{"idx": 2}]', message="失败")
+            ni.reset_job_for_resume(conn, job_id)
+            row = ni.get_job(conn, job_id)
+        self.assertEqual(row["status"], "pending")
+        self.assertEqual((row["done"], row["added"], row["failed"]), (0, 0, 0))
+        self.assertEqual(row["failed_detail"], "[]")
+        self.assertEqual(row["finished_at"], "")
+        self.assertEqual(row["current_idx"], 0)
 
 
 class ImportRouteTest(ImportBase):
@@ -261,10 +281,13 @@ class ImportRouteTest(ImportBase):
     def test_shelf_has_import_button_and_form_page(self):
         r = self.client.get("/novels")
         self.assertEqual(r.status_code, 200)
-        # 书架只放一个按钮，表单在单独的导入页
+        # 书架放两个按钮：导入任务（小说模块内的按钮，不是独立侧栏模块）和导入书籍
         self.assertIn('href="/novels/import"', r.text)
         self.assertIn("导入书籍", r.text)
+        self.assertIn('class="btn task-entry" href="/novels/imports"', r.text)
         self.assertNotIn('data-import-form', r.text)
+        self.assertNotIn('class="nav-link active" href="/novels/imports"', r.text)
+        self.assertNotIn('class="nav-link " href="/novels/imports"', r.text)
 
         r = self.client.get("/novels/import")
         self.assertEqual(r.status_code, 200)
@@ -298,8 +321,14 @@ class ImportRouteTest(ImportBase):
         self.assertEqual(status.status_code, 200)
         data = status.json()
         self.assertEqual(data["status"], "pending")
-        self.assertEqual(data["percent"], 0)
+        self.assertEqual(data["percent"], 0.0)
+        self.assertEqual(data["percent_text"], "0")
         self.assertEqual(data["failed_detail"], [])
+        with db.db() as conn:
+            ni.update_job(conn, 1, total=1000, done=9)
+        data = self.client.get("/novels/imports/1/status").json()
+        self.assertEqual(data["percent_text"], "0.9")
+        self.assertEqual(data["percent"], 0.9)
 
     def test_json_submit_returns_job_immediately(self):
         r = self.client.post("/novels/imports", json={"url": BOOK_URL, "mode": "overwrite"},
@@ -352,12 +381,80 @@ class ImportRouteTest(ImportBase):
         with db.db() as conn:
             self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
 
-    def test_shelf_banner_when_job_active(self):
+    def test_shelf_banner_and_badge_when_job_active(self):
+        r = self.client.get("/novels")
+        self.assertNotIn("btn-badge", r.text)
         self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
                          follow_redirects=False)
         r = self.client.get("/novels")
         self.assertIn("正在导入", r.text)
         self.assertIn('href="/novels/imports/1"', r.text)
+        # 导入任务按钮左上角出现红色数字角标
+        self.assertIn('class="btn-badge"', r.text)
+        self.assertIn('data-job-banner="1"', r.text)
+        with db.db() as conn:
+            ni.update_job(conn, 1, status="done")
+        r = self.client.get("/novels")
+        self.assertNotIn("btn-badge", r.text)
+
+    def test_task_list_page_and_active_job_row(self):
+        with db.db() as conn:
+            done_id = ni.create_job(conn, BOOK_URL, "overwrite")
+            ni.update_job(conn, done_id, status="done", title="旧任务", total=10, done=10,
+                          added=10, message="导入完成")
+            active_id = ni.create_job(conn, "https://example.com/other", "skip")
+            ni.update_job(conn, active_id, status="running", title="正在抓的书",
+                          total=200, done=25, added=20, skipped=5)
+        r = self.client.get("/novels/imports")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("导入任务", r.text)
+        self.assertIn("《正在抓的书》", r.text)
+        self.assertIn("data-task-row=\"%d\"" % active_id, r.text)
+        self.assertNotIn("data-task-row=\"%d\"" % done_id, r.text)
+        self.assertIn("12.5%", r.text)
+        self.assertIn("《旧任务》", r.text)
+        # 导入任务页面仍属于小说模块：侧栏高亮「小说」
+        self.assertIn('class="nav-link active" href="/novels"', r.text)
+
+    def test_resume_route_restarts_failed_job(self):
+        with db.db() as conn:
+            job_id = ni.create_job(conn, BOOK_URL, "skip")
+            ni.update_job(conn, job_id, status="failed", done=10, added=8, failed=2,
+                          message="导入失败")
+        with patch.object(ni, "spawn_job") as spawn:
+            r = self.client.post(f"/novels/imports/{job_id}/resume", follow_redirects=False)
+            spawn.assert_called_once_with(job_id)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("/novels/imports/1", r.headers["location"])
+        self.assertIn("note=", r.headers["location"])
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["status"], "pending")
+        self.assertEqual(job["done"], 0)
+        # 任务页在失败状态时提供「继续抓取」按钮
+        with db.db() as conn:
+            ni.update_job(conn, job_id, status="failed", message="中断")
+        page = self.client.get(f"/novels/imports/{job_id}")
+        self.assertIn("继续抓取（跳过已存在）", page.text)
+
+    def test_resume_route_blocked_by_another_active_job(self):
+        with db.db() as conn:
+            running_id = ni.create_job(conn, BOOK_URL, "skip")
+            ni.update_job(conn, running_id, status="running")
+            failed_id = ni.create_job(conn, "https://example.com/other", "skip")
+            ni.update_job(conn, failed_id, status="failed")
+        with patch.object(ni, "spawn_job") as spawn:
+            r = self.client.post(f"/novels/imports/{failed_id}/resume", follow_redirects=False)
+            spawn.assert_not_called()
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("error=", r.headers["location"])
+        with db.db() as conn:
+            self.assertEqual(ni.get_job(conn, failed_id)["status"], "failed")
+        # 对已经在跑的任务再点恢复：不重复起线程
+        with patch.object(ni, "spawn_job") as spawn:
+            r = self.client.post(f"/novels/imports/{running_id}/resume", follow_redirects=False)
+            spawn.assert_not_called()
+        self.assertEqual(r.status_code, 303)
 
     def test_import_page_shows_active_job_banner_and_prefill(self):
         self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
@@ -419,7 +516,7 @@ class ImportRouteTest(ImportBase):
     def test_missing_job_redirects_and_status_404(self):
         r = self.client.get("/novels/imports/999", follow_redirects=False)
         self.assertEqual(r.status_code, 303)
-        self.assertEqual(r.headers["location"], "/novels")
+        self.assertEqual(r.headers["location"], "/novels/imports")
         self.assertEqual(self.client.get("/novels/imports/999/status").status_code, 404)
 
 

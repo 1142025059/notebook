@@ -2,15 +2,40 @@
    1) 阅读器：字号 / 阅读背景 / 目录抽屉 / 顶部阅读进度，偏好存 localStorage；
    2) 导入书籍页：异步提交（POST JSON 立刻返回 job_id，随后跳到进度页轮询），
       出错时原地显示错误（如已有任务在跑时给出进度页链接）；
-   3) 导入任务页：未结束时每秒轮询 /novels/imports/{id}/status 刷新进度，
-      进入终态后整页刷新渲染最终结果。 */
+   3) 导入进度页 / 任务列表 / 顶部进行中横幅：每 500ms 轮询 status 刷新数字与进度条，
+      任务进入终态后整页刷新渲染最终结果（侧栏红色角标也随之更新）。 */
 (function () {
   var reader = document.querySelector('[data-reader]');
   if (reader) initReader(reader);
+  var banner = document.querySelector('[data-job-banner]');
+  if (banner) initJobBanner(banner);
   var jobRoot = document.querySelector('[data-import-job]');
   if (jobRoot) initImportJob(jobRoot);
+  var taskList = document.querySelector('[data-task-list]');
+  if (taskList) initTaskList(taskList);
   var importForm = document.querySelector('[data-import-form]');
   if (importForm) initImportForm(importForm);
+
+  var POLL_MS = 500;
+
+  function fetchStatus(jobId) {
+    return fetch('/novels/imports/' + jobId + '/status', {
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store'
+    }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+
+  function isActiveStatus(status) {
+    return status === 'pending' || status === 'running';
+  }
+
+  function setText(root, selector, value) {
+    var el = root.querySelector(selector);
+    if (el && value !== undefined && value !== null) el.textContent = value;
+  }
 
   function initReader(reader) {
     var content = reader.querySelector('.reader-content');
@@ -102,60 +127,103 @@
     window.addEventListener('resize', updateProgress);
   }
 
+  /* 书架 / 导入页顶部的「正在导入」横幅：实时刷新数字，结束后重载页面更新角标和横幅 */
+  function initJobBanner(banner) {
+    var jobId = banner.getAttribute('data-job-banner');
+    var status = banner.getAttribute('data-job-status');
+    if (!jobId || !isActiveStatus(status)) return;
+    var stopped = false;
+
+    function poll() {
+      fetchStatus(jobId).then(function (data) {
+        if (!isActiveStatus(data.status)) {
+          stopped = true;
+          location.reload();
+          return;
+        }
+        setText(banner, '[data-banner-done]', data.done);
+        setText(banner, '[data-banner-total]', data.total || '…');
+        setText(banner, '[data-banner-percent]', data.percent_text);
+      }).catch(function () {
+        /* 网络抖动或服务重载中：忽略，下一轮继续 */
+      }).then(function () {
+        if (!stopped) setTimeout(poll, POLL_MS);
+      });
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  /* 导入进度页 */
   function initImportJob(jobRoot) {
     var jobId = jobRoot.getAttribute('data-import-job');
     var status = jobRoot.getAttribute('data-job-status');
-    if (status !== 'pending' && status !== 'running') return;
-
+    if (!isActiveStatus(status)) return;
     var stopped = false;
-    function field(name) { return jobRoot.querySelector('[data-job-' + name + ']'); }
-    function setField(name, value) {
-      var el = field(name);
-      if (el && value !== undefined && value !== null) el.textContent = value;
-    }
 
     function poll() {
-      fetch('/novels/imports/' + jobId + '/status', {
-        headers: { 'Accept': 'application/json' },
-        cache: 'no-store'
-      })
-        .then(function (res) {
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          return res.json();
-        })
-        .then(function (data) {
-          if (data.status !== 'pending' && data.status !== 'running') {
+      fetchStatus(jobId).then(function (data) {
+        if (!isActiveStatus(data.status)) {
+          stopped = true;
+          location.reload();
+          return;
+        }
+        ['done', 'total', 'added', 'updated', 'skipped', 'failed'].forEach(function (key) {
+          setText(jobRoot, '[data-job-' + key + ']', data[key]);
+        });
+        setText(jobRoot, '[data-job-percent]', data.percent_text + '%');
+        var bar = jobRoot.querySelector('[data-job-progress]');
+        if (bar) bar.style.width = data.percent + '%';
+        var track = jobRoot.querySelector('[data-job-bar]');
+        if (track) track.setAttribute('aria-valuenow', String(data.percent));
+        var current = jobRoot.querySelector('[data-job-current]');
+        if (current) {
+          current.textContent = data.current_idx
+            ? '正在处理：第 ' + data.current_idx + ' 章 · ' + data.current_title
+            : (data.message || '准备中…');
+        }
+        setText(jobRoot, '[data-job-message]', data.message);
+      }).catch(function () {
+        /* 网络抖动或服务重载中：忽略，下一轮继续 */
+      }).then(function () {
+        if (!stopped) setTimeout(poll, POLL_MS);
+      });
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  /* 导入任务列表：只对进行中的那一行轮询，结束后整页刷新 */
+  function initTaskList(root) {
+    root.querySelectorAll('[data-task-row]').forEach(function (row) {
+      var jobId = row.getAttribute('data-task-row');
+      var stopped = false;
+
+      function poll() {
+        fetchStatus(jobId).then(function (data) {
+          if (!isActiveStatus(data.status)) {
             stopped = true;
             location.reload();
             return;
           }
-          setField('done', data.done);
-          setField('total', data.total);
-          setField('added', data.added);
-          setField('updated', data.updated);
-          setField('skipped', data.skipped);
-          setField('failed', data.failed);
-          setField('percent', data.percent + '%');
-          var bar = field('progress');
+          setText(row, '[data-task-done]', data.done);
+          setText(row, '[data-task-total]', data.total || '…');
+          setText(row, '[data-task-added]', data.added);
+          setText(row, '[data-task-updated]', data.updated);
+          setText(row, '[data-task-skipped]', data.skipped);
+          setText(row, '[data-task-failed]', data.failed);
+          setText(row, '[data-task-percent]', data.percent_text + '%');
+          var bar = row.querySelector('[data-task-progress]');
           if (bar) bar.style.width = data.percent + '%';
-          var track = field('bar');
-          if (track) track.setAttribute('aria-valuenow', String(data.percent));
-          var current = field('current');
-          if (current) {
-            current.textContent = data.current_idx
-              ? '正在处理：第 ' + data.current_idx + ' 章 · ' + data.current_title
-              : (data.message || '准备中…');
-          }
-          var message = field('message');
-          if (message && data.message) message.textContent = data.message;
-        })
-        .catch(function () { /* 网络抖动不打断页面，下一次继续 */ })
-        .then(function () {
-          if (!stopped) setTimeout(poll, 1000);
+        }).catch(function () {
+          /* 忽略，下一轮继续 */
+        }).then(function () {
+          if (!stopped) setTimeout(poll, POLL_MS);
         });
-    }
-    setTimeout(poll, 700);
+      }
+      setTimeout(poll, POLL_MS);
+    });
   }
+
+  /* 导入书籍页：异步提交 */
   function initImportForm(form) {
     var errorBox = form.querySelector('[data-import-error]');
     var button = form.querySelector('button[type="submit"]');

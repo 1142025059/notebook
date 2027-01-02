@@ -7,11 +7,13 @@
 {% endblock %}
 {% block content %}
 {% set status_text = {'pending': '排队中', 'running': '抓取中', 'done': '已完成', 'failed': '失败', 'cancelled': '已取消'} %}
-{% set percent = (job.done * 100 // job.total) if job.total else 0 %}
+{% set can_resume = job.status in ('failed', 'cancelled') or (job.status == 'done' and job.failed > 0) %}
 <div class="breadcrumb">
   <a href="/novels">小说</a>
   <span>/</span>
-  <span>导入任务 #{{ job.id }}</span>
+  <a href="/novels/imports">导入任务</a>
+  <span>/</span>
+  <span>#{{ job.id }}</span>
 </div>
 
 {{ ui.toasts([('ok', note), ('err', error)]) }}
@@ -26,12 +28,12 @@
   </div>
 
   <div class="import-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100"
-       aria-valuenow="{{ percent }}" data-job-bar>
-    <span data-job-progress style="width: {{ percent }}%"></span>
+       aria-valuenow="{{ job.percent }}" data-job-bar>
+    <span data-job-progress style="width: {{ job.percent }}%"></span>
   </div>
   <div class="import-progress-meta">
     <span>已处理 <b data-job-done>{{ job.done }}</b> / <b data-job-total>{{ job.total or '…' }}</b> 章</span>
-    <span data-job-percent>{{ percent }}%</span>
+    <span data-job-percent>{{ job.percent_text }}%</span>
   </div>
 
   <div class="import-stats">
@@ -74,9 +76,18 @@
     </form>
     <span class="muted import-auto-hint">进度会自动刷新，关掉页面任务也会在后台继续</span>
     {% endif %}
+    {% if can_resume %}
+    <form method="post" action="/novels/imports/{{ job.id }}/resume"
+          data-confirm="重新开始任务 #{{ job.id }}？{{ '已存在的章节会自动跳过，只抓缺失或失败的章节。' if job.mode == 'skip' else '覆盖模式会重新抓取并覆盖全部章节。' }}">
+      <button class="btn primary" type="submit">
+        {{ '继续抓取（跳过已存在）' if job.mode == 'skip' and job.status != 'done' else ('补抓失败章节' if job.mode == 'skip' else '重新执行（覆盖）') }}
+      </button>
+    </form>
+    {% endif %}
     {% if novel %}
     <a class="btn primary" href="/novels/{{ novel.id }}">查看《{{ novel.title }}》</a>
     {% endif %}
+    <a class="btn" href="/novels/imports">全部任务</a>
     <a class="btn" href="/novels">返回书架</a>
   </div>
 

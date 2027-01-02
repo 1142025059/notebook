@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}导入任务 · 小说 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+{% set status_text = {'pending': '排队中', 'running': '抓取中', 'done': '已完成', 'failed': '失败', 'cancelled': '已取消'} %}
+<div class="page-head">
+  <div>
+    <h1>导入任务</h1>
+    <p class="muted">每一次整本书导入的记录都在这里；进行中的任务实时刷新，点进去可以看详情、停止或重新执行。</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn primary" href="/novels/import">＋ 导入书籍</a>
+  </div>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+{% if jobs %}
+<div class="task-list" data-task-list>
+  {% for j in jobs %}
+  {% set active = j.status in ('pending', 'running') %}
+  <a class="task-card{% if active %} is-active{% endif %}" href="/novels/imports/{{ j.id }}"
+     {% if active %}data-task-row="{{ j.id }}"{% endif %}>
+    <div class="task-main">
+      <div class="task-title-line">
+        <span class="task-title">{% if j.title %}《{{ j.title }}》{% else %}读取目录中…{% endif %}</span>
+        <span class="import-status import-status-{{ j.status }}">{{ status_text.get(j.status, j.status) }}</span>
+      </div>
+      <div class="task-url">{{ j.url }}</div>
+      <div class="task-progress-row">
+        <div class="import-progress task-progress"><span data-task-progress style="width: {{ j.percent }}%"></span></div>
+        <span class="task-percent" data-task-percent>{{ j.percent_text }}%</span>
+      </div>
+      <div class="task-meta">
+        <span>已处理 <b data-task-done>{{ j.done }}</b> / <b data-task-total>{{ j.total or '…' }}</b> 章</span>
+        <span>新增 <b data-task-added>{{ j.added }}</b></span>
+        <span>更新 <b data-task-updated>{{ j.updated }}</b></span>
+        <span>跳过 <b data-task-skipped>{{ j.skipped }}</b></span>
+        <span>失败 <b data-task-failed>{{ j.failed }}</b></span>
+        <span class="task-time">#{{ j.id }} · {{ j.created_at }}</span>
+      </div>
+      {% if j.message %}<div class="task-msg">{{ j.message }}</div>{% endif %}
+    </div>
+    <span class="task-open">查看 ›</span>
+  </a>
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+  <p>还没有导入任务。</p>
+  <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始。</p>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
+{% endblock %}

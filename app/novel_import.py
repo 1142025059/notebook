@@ -7,8 +7,8 @@
   `overwrite` 模式重新抓取并覆盖正文。
 - 单章失败不拖垮整本书：写进 failed_detail 继续往后抓；连续失败达到阈值才中止。
 - 同一时间只允许一个导入任务在跑（页面会引导到正在跑的任务）。
-- 取消靠线程事件，已落库的章节保留；服务重启时残留的 pending / running
-  任务会被标记为失败并提示重新发起（选 skip 即可接着抓）。
+- 取消靠线程事件，已落库的章节保留；服务重启（含开发热重载）时残留的
+  pending / running 任务会在启动后自动接着抓（同一任务 id，skip 模式跳过已抓章节）。
 - 进度写在 novel_import_jobs 表，页面按 id 轮询 /novels/imports/{id}/status。
 """
 import json
@@ -171,27 +171,64 @@ def parse_failed_detail(raw: str) -> list[dict]:
         return []
 
 
-def mark_interrupted(conn) -> int:
-    """服务启动时调用：上次进程留下的未完成任务已不可能继续，标成失败。"""
-    ts = now()
-    cur = conn.execute(
-        "UPDATE novel_import_jobs SET status = 'failed', message = ?, finished_at = ?, "
-        "updated_at = ? WHERE status IN ('pending', 'running')",
-        ("服务重启，任务已中断；重新导入并选择「跳过已存在章节」即可接着抓", ts, ts),
+def active_count() -> int:
+    """正在进行（排队 / 抓取中）的导入任务数；侧栏红色角标用它。"""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS c FROM novel_import_jobs WHERE status IN ('pending', 'running')"
+        ).fetchone()
+        return int(row["c"])
+
+
+def resume_interrupted(conn) -> list[int]:
+    """服务启动时调用：上次进程留下的排队 / 抓取中任务自动接续（同一个任务 id）。
+
+    skip 模式会跳过已抓到的章节，基本无缝续传；overwrite 模式则从头重抓。
+    """
+    rows = conn.execute(
+        "SELECT id FROM novel_import_jobs WHERE status IN ('pending', 'running') ORDER BY id"
+    ).fetchall()
+    ids = [r["id"] for r in rows]
+    if ids:
+        conn.execute(
+            "UPDATE novel_import_jobs SET status = 'pending', message = ?, updated_at = ? "
+            "WHERE status IN ('pending', 'running')",
+            ("服务重启，自动继续抓取…", now()),
+        )
+    return ids
+
+
+def reset_job_for_resume(conn, job_id: int) -> None:
+    """把失败 / 取消（或还有失败章节）的任务重新排回队列，计数清零后重跑。"""
+    update_job(
+        conn, job_id, status="pending", message="准备重新开始…", finished_at="",
+        done=0, added=0, updated=0, skipped=0, failed=0, current_idx=0,
+        current_title="", failed_detail="[]",
     )
-    return cur.rowcount
+
+
+def job_percent(job: dict) -> str:
+    """进度百分比文案：保留 1 位小数并去掉多余的 0，大书前几章也能看到变化。"""
+    total = int(job.get("total") or 0)
+    done = int(job.get("done") or 0)
+    if total <= 0:
+        return "0"
+    value = min(100.0, round(done * 100 / total, 1))
+    text = f"{value:.1f}"
+    return text.rstrip("0").rstrip(".") or "0"
 
 
 def job_payload(job: dict) -> dict:
     total = int(job.get("total") or 0)
     done = int(job.get("done") or 0)
-    percent = int(done * 100 / total) if total else 0
+    percent = min(100.0, round(done * 100 / total, 1)) if total else 0.0
     payload = {k: job.get(k) for k in (
         "id", "url", "mode", "status", "title", "novel_id", "total", "done", "added",
         "updated", "skipped", "failed", "current_idx", "current_title", "message",
         "created_at", "updated_at", "finished_at",
     )}
-    payload["percent"] = min(percent, 100)
+    payload["percent"] = percent
+    payload["percent_text"] = job_percent(job)
     payload["failed_detail"] = parse_failed_detail(job.get("failed_detail") or "[]")
     return payload
 
@@ -246,7 +283,10 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
         if job is None or job["status"] not in ("pending", "running"):
             return
         url, mode = job["url"], job["mode"]
-        update_job(conn, job_id, status="running", message="正在读取目录…")
+        # 每次执行（含重启后自动续传、手动重跑）计数都清零重算：skip 模式会很快把已有章节计进「跳过」
+        update_job(conn, job_id, status="running", message="正在读取目录…",
+                   done=0, added=0, updated=0, skipped=0, failed=0,
+                   current_idx=0, current_title="", failed_detail="[]")
 
     started = time.time()
     counts = {"done": 0, "added": 0, "updated": 0, "skipped": 0, "failed": 0}
@@ -273,8 +313,16 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
                         "SELECT idx FROM novel_chapters WHERE novel_id = ?", (novel_id,)
                     ).fetchall()
                 }
+                # skip 模式先把已存在章节直接计进「跳过」：续传时进度不会从 0 重新爬，
+                # 也省掉逐章写库
+                skip_count = 0
+                if mode == "skip":
+                    skip_count = sum(1 for entry in chapters if entry["idx"] in existing)
+                    counts["skipped"] = skip_count
+                    counts["done"] = skip_count
                 update_job(conn, job_id, title=info["title"], novel_id=novel_id,
-                           total=len(chapters), message="正在抓取章节…")
+                           total=len(chapters), done=counts["done"],
+                           skipped=counts["skipped"], message="正在抓取章节…")
 
             for entry in chapters:
                 if cancel_event.is_set():
@@ -283,12 +331,7 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
                 idx, toc_title = entry["idx"], entry["title"]
 
                 if mode == "skip" and idx in existing:
-                    counts["skipped"] += 1
-                    counts["done"] += 1
                     consecutive_failures = 0
-                    with db() as conn:
-                        update_job(conn, job_id, done=counts["done"], skipped=counts["skipped"],
-                                   current_idx=idx, current_title=toc_title)
                     continue
 
                 try:

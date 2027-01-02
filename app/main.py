@@ -211,8 +211,10 @@ async def lifespan(_: FastAPI):
         promptgen_service.sync_wh40k_defaults(conn)
         # 只补不删：往已有槽位里追加后来新增的示例片段（例如新的风格）
         promptgen_service.sync_extra_fragments(conn)
-        # 上次进程退出时没跑完的小说导入任务已无法继续，标成失败并提示重新发起
-        novel_import.mark_interrupted(conn)
+        # 上次进程退出时没跑完的小说导入任务：重启后在后台自动接着抓（同一个任务 id）
+        resume_jobs = novel_import.resume_interrupted(conn)
+    for job_id in resume_jobs:
+        novel_import.spawn_job(job_id)
     _start_rag_warmup()
     yield
 
@@ -263,6 +265,9 @@ def page(request: Request, template: str, **ctx):
     ctx.setdefault("status_labels", STATUS_LABELS)
     ctx.setdefault("score_labels", SCORE_LABELS)
     ctx.setdefault("type_labels", TYPE_LABELS)
+    # 侧栏「导入任务」的红色数字角标：全站每个页面都用，统一在渲染入口补上
+    if "novel_import_active_count" not in ctx:
+        ctx["novel_import_active_count"] = novel_import.active_count()
     return templates.TemplateResponse(request, template, ctx)
 
 
@@ -7568,8 +7573,9 @@ def daily_slot_delete(slot_id: int):
 def novels_home(request: Request):
     with db() as conn:
         books = novel_service.list_novels(conn)
-        active_job = novel_import.active_job(conn)
-    return page(request, "novels.html", novels=books, active_job=active_job,
+        active = novel_import.active_job(conn)
+    return page(request, "novels.html", novels=books,
+                active_job=novel_import.job_payload(active) if active else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7582,10 +7588,23 @@ def novel_import_new(request: Request):
         mode = "skip"
     with db() as conn:
         active = novel_import.active_job(conn)
-    active_job = novel_import.job_payload(active) if active else None
     return page(request, "novel_import_form.html",
                 form_url=request.query_params.get("url", ""),
-                form_mode=mode, active_job=active_job,
+                form_mode=mode,
+                active_job=novel_import.job_payload(active) if active else None,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.get("/novels/imports")
+def novel_import_list(request: Request):
+    """导入任务列表：看所有任务及其进度，点进某一条看详情 / 停止 / 重试。"""
+    with db() as conn:
+        jobs = novel_import.recent_jobs(conn, limit=100)
+    for job in jobs:
+        job["percent"] = min(100.0, round(job["done"] * 100 / job["total"], 1)) if job["total"] else 0.0
+        job["percent_text"] = novel_import.job_percent(job)
+    return page(request, "novel_import_list.html", jobs=jobs,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7651,10 +7670,11 @@ def novel_import_page(request: Request, job_id: int):
     with db() as conn:
         job = novel_import.get_job(conn, job_id)
         if job is None:
-            return redirect("/novels")
+            return redirect("/novels/imports")
         novel = novel_service.get_novel(conn, job["novel_id"]) if job["novel_id"] else None
+    job = novel_import.job_payload(job)
     return page(request, "novel_import.html", job=job, novel=novel,
-                failed_detail=novel_import.parse_failed_detail(job["failed_detail"]),
+                failed_detail=job["failed_detail"],
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7673,7 +7693,7 @@ def novel_import_cancel(job_id: int):
     with db() as conn:
         job = novel_import.get_job(conn, job_id)
     if job is None:
-        return redirect("/novels")
+        return redirect("/novels/imports")
     if job["status"] in ("pending", "running"):
         if novel_import.request_cancel(job_id):
             with db() as conn:
@@ -7686,6 +7706,25 @@ def novel_import_cancel(job_id: int):
                                     message="已取消", finished_at=now())
         return redirect(f"/novels/imports/{job_id}?" + urlencode({"note": "已取消"}))
     return redirect(f"/novels/imports/{job_id}")
+
+
+@app.post("/novels/imports/{job_id}/resume")
+def novel_import_resume(job_id: int):
+    """重新执行失败 / 取消的任务（skip 模式会跳过已抓到的章节继续补）。"""
+    with db() as conn:
+        job = novel_import.get_job(conn, job_id)
+        if job is None:
+            return redirect("/novels/imports")
+        if job["status"] in ("pending", "running"):
+            return redirect(f"/novels/imports/{job_id}")
+        active = novel_import.active_job(conn)
+        if active is not None:
+            return redirect(f"/novels/imports/{job_id}?" + urlencode(
+                {"error": f"任务 #{active['id']} 正在进行，等它结束或先停止再重试"}))
+        novel_import.reset_job_for_resume(conn, job_id)
+    novel_import.spawn_job(job_id)
+    return redirect(f"/novels/imports/{job_id}?" + urlencode(
+        {"note": "已重新开始任务，已抓到的章节会自动跳过"}))
 
 
 @app.get("/novels/{novel_id}")
