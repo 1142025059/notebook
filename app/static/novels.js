@@ -305,64 +305,165 @@
     });
   }
 
-  /* 双层书架拖拽：把小说卡片拖到书架卡片 / 其他书架 / 未分类区，调用接口移动后刷新 */
+  /* 书架与小说同级：拖拽排序 + 把书拖到书架上收纳
+     规则：
+       - 拖书架 → 可放到任意同级元素（书架或小说）之前/之后，实现书架与小说换位；
+       - 拖小说 → 放到书架上 = 收纳进书架；放到同网格的另一个位置上 = 调整顺序。 */
   function initShelfDnD() {
-    var cards = document.querySelectorAll('[data-novel-id]');
-    var targets = document.querySelectorAll('[data-shelf-drop]');
-    if (!cards.length || !targets.length) return;
-    var draggedId = null;
+    var grids = document.querySelectorAll('[data-root-grid], [data-shelf-grid]');
+    if (!grids.length) return;
+    var dragged = null;   // { el, kind, id, grid }
+    var dropPlan = null;  // { target, mode: 'into'|'before'|'after' }
 
-    function clearTargets() {
-      targets.forEach(function (t) { t.classList.remove('is-drop-target'); });
+    function clearMarks() {
+      document.querySelectorAll('.is-drop-before, .is-drop-after, .is-drop-into')
+        .forEach(function (el) {
+          el.classList.remove('is-drop-before', 'is-drop-after', 'is-drop-into');
+        });
     }
 
-    cards.forEach(function (card) {
-      card.addEventListener('dragstart', function (e) {
-        draggedId = card.getAttribute('data-novel-id');
+    document.querySelectorAll('[data-drag-kind]').forEach(function (item) {
+      item.addEventListener('dragstart', function (e) {
+        var grid = item.closest('[data-root-grid], [data-shelf-grid]');
+        if (!grid) return;
+        var kind = item.getAttribute('data-drag-kind');
+        var id = Number(kind === 'shelf'
+          ? item.getAttribute('data-shelf-id')
+          : item.getAttribute('data-novel-id'));
+        dragged = { el: item, kind: kind, id: id, grid: grid };
+        dropPlan = null;
+        item.classList.add('is-dragging');
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
-          try { e.dataTransfer.setData('text/plain', draggedId); } catch (err) { /* 忽略 */ }
+          try { e.dataTransfer.setData('text/plain', kind + ':' + id); } catch (err) { /* 忽略 */ }
         }
-        card.classList.add('is-dragging');
       });
-      card.addEventListener('dragend', function () {
-        card.classList.remove('is-dragging');
-        draggedId = null;
-        clearTargets();
+      item.addEventListener('dragend', function () {
+        item.classList.remove('is-dragging');
+        dragged = null;
+        dropPlan = null;
+        clearMarks();
       });
     });
 
-    targets.forEach(function (target) {
-      target.addEventListener('dragover', function (e) {
-        if (!draggedId) return;
+    function resolveTarget(node) {
+      var el = node && node.closest ? node.closest('[data-drag-kind]') : null;
+      if (!el || !dragged || el === dragged.el) return null;
+      if (el.closest('[data-root-grid], [data-shelf-grid]') !== dragged.grid) return null;
+      return el;
+    }
+
+    function planFor(target, e) {
+      var targetKind = target.getAttribute('data-drag-kind');
+      if (dragged.kind === 'novel' && targetKind === 'shelf' && dragged.grid.hasAttribute('data-root-grid')) {
+        return 'into';
+      }
+      var rect = target.getBoundingClientRect();
+      return e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+    }
+
+    grids.forEach(function (grid) {
+      grid.addEventListener('dragover', function (e) {
+        if (!dragged) return;
+        var target = resolveTarget(e.target);
+        if (!target) return;
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-        target.classList.add('is-drop-target');
+        var mode = planFor(target, e);
+        if (dropPlan && dropPlan.target === target && dropPlan.mode === mode) return;
+        clearMarks();
+        dropPlan = { target: target, mode: mode };
+        target.classList.add('is-drop-' + mode);
       });
-      target.addEventListener('dragleave', function () {
-        target.classList.remove('is-drop-target');
-      });
-      target.addEventListener('drop', function (e) {
-        e.preventDefault();
-        target.classList.remove('is-drop-target');
-        var rawId = draggedId;
-        if (!rawId && e.dataTransfer) {
-          try { rawId = e.dataTransfer.getData('text/plain'); } catch (err) { rawId = ''; }
+
+      grid.addEventListener('dragleave', function (e) {
+        if (!grid.contains(e.relatedTarget)) {
+          clearMarks();
+          dropPlan = null;
         }
-        if (!rawId || !/^\d+$/.test(rawId)) return;
-        var shelfRaw = target.getAttribute('data-shelf-drop') || '';
-        var shelfId = /^\d+$/.test(shelfRaw) ? Number(shelfRaw) : null;
-        moveNovelToShelf(rawId, shelfId, target);
+      });
+
+      grid.addEventListener('drop', function (e) {
+        if (!dragged) return;
+        var target = resolveTarget(e.target);
+        if (!target) return;
+        e.preventDefault();
+        var mode = planFor(target, e);
+        var current = dragged;
+        clearMarks();
+        dropPlan = null;
+        if (mode === 'into') {
+          moveNovelToShelf(current.id, target.getAttribute('data-shelf-id'));
+          return;
+        }
+        var reference = mode === 'before' ? target : target.nextSibling;
+        current.grid.insertBefore(current.el, reference);
+        persistOrder(current.grid);
+      });
+    });
+
+    // 书架页把书拖到面包屑「小说」上 = 移出书架，回到根级混合列表
+    document.querySelectorAll('[data-root-drop]').forEach(function (zone) {
+      zone.addEventListener('dragover', function (e) {
+        if (!dragged || dragged.kind !== 'novel') return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        zone.classList.add('is-drop-into');
+      });
+      zone.addEventListener('dragleave', function () {
+        zone.classList.remove('is-drop-into');
+      });
+      zone.addEventListener('drop', function (e) {
+        if (!dragged || dragged.kind !== 'novel') return;
+        e.preventDefault();
+        zone.classList.remove('is-drop-into');
+        moveNovelToShelf(dragged.id, null);
       });
     });
   }
 
-  function moveNovelToShelf(novelId, shelfId, target) {
-    target.classList.add('is-busy');
+  function persistOrder(grid) {
+    var payload;
+    if (grid.hasAttribute('data-shelf-grid')) {
+      var ids = [];
+      grid.querySelectorAll('[data-drag-kind="novel"]').forEach(function (el) {
+        ids.push(Number(el.getAttribute('data-novel-id')));
+      });
+      payload = { scope: 'shelf', shelf_id: Number(grid.getAttribute('data-shelf-grid')), ids: ids };
+    } else {
+      var items = [];
+      Array.prototype.forEach.call(grid.children, function (el) {
+        if (!el.getAttribute || !el.getAttribute('data-drag-kind')) return;
+        var kind = el.getAttribute('data-drag-kind');
+        items.push({
+          kind: kind,
+          id: Number(kind === 'shelf' ? el.getAttribute('data-shelf-id') : el.getAttribute('data-novel-id'))
+        });
+      });
+      payload = { scope: 'root', items: items };
+    }
+    fetch('/novels/reorder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (!res.ok || !body.ok) throw new Error(body.error || ('HTTP ' + res.status));
+          return body;
+        });
+      })
+      .catch(function (err) {
+        window.alert('调整顺序失败：' + (err.message || '请稍后再试'));
+        location.reload();
+      });
+  }
+
+  function moveNovelToShelf(novelId, shelfId) {
     fetch('/novels/' + novelId + '/shelf', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ shelf_id: shelfId })
+      body: JSON.stringify({ shelf_id: shelfId ? Number(shelfId) : null })
     })
       .then(function (res) {
         return res.json().catch(function () { return {}; }).then(function (body) {
@@ -372,28 +473,33 @@
       })
       .then(function () { location.reload(); })
       .catch(function (err) {
-        target.classList.remove('is-busy');
         window.alert('移动失败：' + (err.message || '请稍后再试'));
       });
   }
 
-  /* 新建书架弹窗 */
-  function initShelfDialog() {
-    var dialog = document.querySelector('[data-shelf-dialog]');
+  /* 新建 / 重命名书架弹窗 */
+  function bindDialog(dialog, openSelector, closeSelector) {
     if (!dialog) return;
-    document.querySelectorAll('[data-open-shelf-dialog]').forEach(function (btn) {
+    document.querySelectorAll(openSelector).forEach(function (btn) {
       btn.addEventListener('click', function () {
         if (typeof dialog.showModal === 'function') dialog.showModal();
         else dialog.setAttribute('open', '');
         var input = dialog.querySelector('input[name="name"]');
-        if (input) input.focus();
+        if (input) { input.focus(); input.select && input.select(); }
       });
     });
-    document.querySelectorAll('[data-close-shelf-dialog]').forEach(function (btn) {
+    document.querySelectorAll(closeSelector).forEach(function (btn) {
       btn.addEventListener('click', function () { dialog.close(); });
     });
     dialog.addEventListener('click', function (e) {
       if (e.target === dialog) dialog.close();
     });
+  }
+
+  function initShelfDialog() {
+    bindDialog(document.querySelector('[data-shelf-dialog]'),
+      '[data-open-shelf-dialog]', '[data-close-shelf-dialog]');
+    bindDialog(document.querySelector('[data-shelf-rename-dialog]'),
+      '[data-open-shelf-rename]', '[data-close-shelf-rename]');
   }
 })();

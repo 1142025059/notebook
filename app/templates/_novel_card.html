@@ -1,5 +1,5 @@
 <a class="shelf-book" href="/novels/{{ n.id }}" title="打开《{{ n.title }}》"
-   {% if drag is not defined or drag %}draggable="true" data-novel-id="{{ n.id }}"{% endif %}>
+   draggable="true" data-drag-kind="novel" data-novel-id="{{ n.id }}">
   <div class="shelf-cover">
     {% if n.cover_path %}
     <img src="/novels/{{ n.id }}/cover?v={{ cover_v(n) }}" alt="《{{ n.title }}》封面" loading="lazy">

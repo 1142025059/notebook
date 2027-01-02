@@ -740,9 +740,11 @@ CREATE INDEX IF NOT EXISTS idx_daily_slots_day
 -- 封面落盘 data/files/novels/<id>/，cover_path 存相对路径；
 -- last_chapter_idx 记读到第几章（0 表示还没读过）。
 -- shelf_id 为空表示散书（和书架同级），否则挂在某个书架下（两层结构：书架 → 小说）。
+-- sort_order 是同一层里的手动排序值（根级的书架与散书共用一套序号，书架内的书再各自一套）。
 CREATE TABLE IF NOT EXISTS novel_shelves (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     name       TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -756,6 +758,7 @@ CREATE TABLE IF NOT EXISTS novels (
     cover_style      INTEGER NOT NULL DEFAULT -1,
     source_url       TEXT NOT NULL DEFAULT '',
     shelf_id         INTEGER REFERENCES novel_shelves(id) ON DELETE SET NULL,
+    sort_order       INTEGER NOT NULL DEFAULT 0,
     last_chapter_idx INTEGER NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL
@@ -906,6 +909,44 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_novel_cover_style(conn)
     _migrate_novel_import_multi_site(conn)
     _migrate_novel_shelves(conn)
+    _migrate_novel_sort_order(conn)
+
+
+def _migrate_novel_sort_order(conn: sqlite3.Connection) -> None:
+    """书架与小说补 sort_order 列；老数据首次排一次序（书架在前、散书在后）。"""
+    shelf_cols = {r["name"] for r in conn.execute("PRAGMA table_info(novel_shelves)")}
+    if shelf_cols and "sort_order" not in shelf_cols:
+        conn.execute("ALTER TABLE novel_shelves ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+    novel_cols = {r["name"] for r in conn.execute("PRAGMA table_info(novels)")}
+    if novel_cols and "sort_order" not in novel_cols:
+        conn.execute("ALTER TABLE novels ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+    max_shelf = conn.execute(
+        "SELECT COALESCE(MAX(sort_order), 0) AS m FROM novel_shelves"
+    ).fetchone()["m"]
+    max_novel = conn.execute(
+        "SELECT COALESCE(MAX(sort_order), 0) AS m FROM novels"
+    ).fetchone()["m"]
+    if max_shelf or max_novel:
+        return
+    seq = 0
+    shelf_ids = []
+    for row in conn.execute("SELECT id FROM novel_shelves ORDER BY id").fetchall():
+        seq += 10
+        shelf_ids.append(row["id"])
+        conn.execute("UPDATE novel_shelves SET sort_order = ? WHERE id = ?", (seq, row["id"]))
+    for row in conn.execute(
+        "SELECT id FROM novels WHERE shelf_id IS NULL ORDER BY updated_at DESC, id DESC"
+    ).fetchall():
+        seq += 10
+        conn.execute("UPDATE novels SET sort_order = ? WHERE id = ?", (seq, row["id"]))
+    for shelf_id in shelf_ids:
+        inner = 0
+        for row in conn.execute(
+            "SELECT id FROM novels WHERE shelf_id = ? ORDER BY updated_at DESC, id DESC",
+            (shelf_id,),
+        ).fetchall():
+            inner += 10
+            conn.execute("UPDATE novels SET sort_order = ? WHERE id = ?", (inner, row["id"]))
 
 
 def _migrate_novel_shelves(conn: sqlite3.Connection) -> None:

@@ -409,7 +409,7 @@ def list_novels(conn, shelf_id="all") -> list[dict]:
         "(SELECT COUNT(*) FROM novel_chapters c WHERE c.novel_id = n.id) AS chapter_count, "
         "(SELECT COALESCE(SUM(c.word_count), 0) FROM novel_chapters c WHERE c.novel_id = n.id) "
         "AS total_words "
-        f"FROM novels n {where} ORDER BY n.updated_at DESC, n.id DESC",
+        f"FROM novels n {where} ORDER BY n.sort_order ASC, n.updated_at DESC, n.id DESC",
         params,
     ).fetchall()
     return [dict(r) for r in rows]
@@ -420,8 +420,26 @@ def get_novel(conn, novel_id: int):
 
 
 # ---------- 书架（两层结构：书架 → 小说；不建书架的小说散放在根级） ----------
+# 根级的书架和散书共用同一套 sort_order 序号，所以它们可以任意混排、互相换位。
 
 MAX_SHELF_NAME = 40
+
+
+def _scalar(conn, sql: str, params=()) -> int:
+    row = conn.execute(sql, params).fetchone()
+    return int(row[0] or 0) if row else 0
+
+
+def _next_root_order(conn) -> int:
+    """根级混合列表末尾的下一个排序值（书架与散书共用）。"""
+    shelf_max = _scalar(conn, "SELECT COALESCE(MAX(sort_order), 0) FROM novel_shelves")
+    book_max = _scalar(conn, "SELECT COALESCE(MAX(sort_order), 0) FROM novels WHERE shelf_id IS NULL")
+    return max(shelf_max, book_max) + 10
+
+
+def _next_shelf_order(conn, shelf_id: int) -> int:
+    return _scalar(conn, "SELECT COALESCE(MAX(sort_order), 0) FROM novels WHERE shelf_id = ?",
+                   (shelf_id,)) + 10
 
 
 def _validate_shelf_name(conn, name: str, exclude_id: int | None = None) -> str:
@@ -444,14 +462,14 @@ def list_shelves(conn) -> list[dict]:
     rows = conn.execute(
         "SELECT s.*, "
         "(SELECT COUNT(*) FROM novels n WHERE n.shelf_id = s.id) AS book_count "
-        "FROM novel_shelves s ORDER BY s.id"
+        "FROM novel_shelves s ORDER BY s.sort_order ASC, s.id ASC"
     ).fetchall()
     shelves = [dict(r) for r in rows]
     covers: dict[int, list[dict]] = {}
     for row in conn.execute(
         "SELECT id, shelf_id, cover_path FROM novels "
         "WHERE shelf_id IS NOT NULL AND cover_path != '' "
-        "ORDER BY updated_at DESC, id DESC"
+        "ORDER BY sort_order ASC, updated_at DESC, id DESC"
     ):
         bucket = covers.setdefault(row["shelf_id"], [])
         if len(bucket) < 3:
@@ -459,6 +477,60 @@ def list_shelves(conn) -> list[dict]:
     for shelf in shelves:
         shelf["cover_novels"] = covers.get(shelf["id"], [])
     return shelves
+
+
+def list_root_items(conn) -> list[dict]:
+    """根级混合列表：书架与散书同级，按统一 sort_order 排序。
+
+    每项形如 {"kind": "shelf"|"novel", "sort_order": int, "shelf"|"novel": dict}。
+    """
+    items: list[dict] = []
+    for shelf in list_shelves(conn):
+        items.append({"kind": "shelf", "sort_order": shelf.get("sort_order", 0), "shelf": shelf})
+    for book in list_novels(conn, None):
+        items.append({"kind": "novel", "sort_order": book.get("sort_order", 0), "novel": book})
+    items.sort(key=lambda it: (int(it["sort_order"] or 0), 0 if it["kind"] == "shelf" else 1))
+    return items
+
+
+def reorder_root(conn, items: list[dict]) -> int:
+    """按给定顺序重写根级（书架 + 散书）的 sort_order；返回实际更新的条数。"""
+    updated = 0
+    for i, item in enumerate(items, 1):
+        kind = str(item.get("kind") or "")
+        try:
+            ref_id = int(item.get("id"))
+        except (TypeError, ValueError):
+            continue
+        order = i * 10
+        if kind == "shelf":
+            cur = conn.execute("UPDATE novel_shelves SET sort_order = ? WHERE id = ?",
+                               (order, ref_id))
+        elif kind == "novel":
+            cur = conn.execute(
+                "UPDATE novels SET sort_order = ? WHERE id = ? AND shelf_id IS NULL",
+                (order, ref_id),
+            )
+        else:
+            continue
+        updated += cur.rowcount
+    return updated
+
+
+def reorder_shelf_novels(conn, shelf_id: int, novel_ids: list[int]) -> int:
+    """按给定顺序重写某个书架内小说的 sort_order。"""
+    updated = 0
+    for i, raw_id in enumerate(novel_ids, 1):
+        try:
+            nid = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        cur = conn.execute(
+            "UPDATE novels SET sort_order = ? WHERE id = ? AND shelf_id = ?",
+            (i * 10, nid, int(shelf_id)),
+        )
+        updated += cur.rowcount
+    return updated
 
 
 def get_shelf(conn, shelf_id: int):
@@ -469,8 +541,8 @@ def create_shelf(conn, name: str) -> int:
     name = _validate_shelf_name(conn, name)
     ts = now()
     cur = conn.execute(
-        "INSERT INTO novel_shelves (name, created_at, updated_at) VALUES (?, ?, ?)",
-        (name, ts, ts),
+        "INSERT INTO novel_shelves (name, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?)",
+        (name, _next_root_order(conn), ts, ts),
     )
     return cur.lastrowid
 
@@ -484,22 +556,42 @@ def rename_shelf(conn, shelf_id: int, name: str) -> None:
 
 
 def delete_shelf(conn, shelf_id: int) -> None:
-    """删书架不删书：里面的小说回到根级，变成散书。"""
+    """删书架不删书：里面的小说按原顺序追加到根级，变成散书。"""
     if get_shelf(conn, shelf_id) is None:
         raise NovelError("书架不存在")
-    conn.execute("UPDATE novels SET shelf_id = NULL WHERE shelf_id = ?", (shelf_id,))
+    books = conn.execute(
+        "SELECT id FROM novels WHERE shelf_id = ? ORDER BY sort_order ASC, id ASC",
+        (shelf_id,),
+    ).fetchall()
+    order = _next_root_order(conn)
+    for row in books:
+        conn.execute("UPDATE novels SET shelf_id = NULL, sort_order = ? WHERE id = ?",
+                     (order, row["id"]))
+        order += 10
     conn.execute("DELETE FROM novel_shelves WHERE id = ?", (shelf_id,))
 
 
 def set_novel_shelf(conn, novel_id: int, shelf_id: int | None) -> None:
-    """把小说放进书架；shelf_id 为 None 表示移出书架、回到根级。"""
-    if get_novel(conn, novel_id) is None:
+    """把小说放进书架；shelf_id 为 None 表示移出书架、回到根级。
+
+    换到新位置时排到目标列表末尾，之后仍可拖动调整。
+    """
+    novel = get_novel(conn, novel_id)
+    if novel is None:
         raise NovelError("书不存在")
     if shelf_id is not None:
         shelf_id = int(shelf_id)
         if get_shelf(conn, shelf_id) is None:
             raise NovelError("目标书架不存在")
-    conn.execute("UPDATE novels SET shelf_id = ? WHERE id = ?", (shelf_id, novel_id))
+        if novel["shelf_id"] == shelf_id:
+            return
+        order = _next_shelf_order(conn, shelf_id)
+    else:
+        if novel["shelf_id"] is None:
+            return
+        order = _next_root_order(conn)
+    conn.execute("UPDATE novels SET shelf_id = ?, sort_order = ? WHERE id = ?",
+                 (shelf_id, order, novel_id))
 
 
 def list_chapters(conn, novel_id: int) -> list[dict]:
@@ -597,8 +689,9 @@ def upsert_novel(conn, *, title: str, author: str = "", description: str = "",
         return existing["id"]
     cur = conn.execute(
         "INSERT INTO novels (title, author, description, cover_path, source_url, "
-        "last_chapter_idx, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)",
-        (title, author.strip(), description.strip(), cover_path, source_url.strip(), ts, ts),
+        "sort_order, last_chapter_idx, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)",
+        (title, author.strip(), description.strip(), cover_path, source_url.strip(),
+         _next_root_order(conn), ts, ts),
     )
     return cur.lastrowid
 

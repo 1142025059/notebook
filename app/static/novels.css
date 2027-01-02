@@ -997,3 +997,46 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
   border-radius: 10px;
 }
 .shelf-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }
+
+/* 根级混合列表：书架与小说同级同网格，只靠卡片形态区分 */
+.shelf-mixed {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(164px, 1fr));
+  gap: 28px 24px;
+  padding: 4px 2px 12px;
+  align-items: start;
+}
+.shelf-mixed .shelf-folder {
+  padding: 12px 12px 2px;
+  gap: 0;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 8px 10px 10px 8px;
+}
+.shelf-mixed .shelf-folder-covers {
+  height: auto;
+  aspect-ratio: 3 / 4;
+  margin-bottom: 10px;
+}
+.shelf-mixed .shelf-folder-covers.is-empty { border-radius: 6px; }
+.shelf-mixed .folder-cover { width: 45%; height: 62%; }
+.shelf-mixed .folder-cover.cover-1 { transform: translateX(-22%) rotate(-7deg); }
+.shelf-mixed .folder-cover.cover-2 { transform: translateY(-3%); }
+.shelf-mixed .folder-cover.cover-3 { transform: translateX(22%) rotate(7deg); }
+.shelf-mixed .shelf-folder-info { padding: 0 2px 10px; }
+.shelf-mixed .shelf-folder-name { font-size: 14px; }
+.shelf-mixed .shelf-folder-count { font-size: 12px; }
+
+/* 拖拽排序：插入到某元素前/后，以及书拖进书架的接收高亮 */
+.shelf-book, .shelf-folder { transition: box-shadow .12s ease, transform .12s ease; }
+.is-dragging { opacity: .4; }
+.is-drop-before { box-shadow: -5px 0 0 0 var(--primary), 0 8px 20px rgba(16, 24, 40, .12); }
+.is-drop-after { box-shadow: 5px 0 0 0 var(--primary), 0 8px 20px rgba(16, 24, 40, .12); }
+.is-drop-into {
+  border-color: var(--primary) !important;
+  background: color-mix(in srgb, var(--primary) 12%, var(--surface)) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent) !important;
+}
+/* 书架页保留「返回书架」与批量操作按钮的紧凑间距 */
+.head-actions form { display: inline-flex; }
+.shelf-cover img, .folder-cover { -webkit-user-drag: none; user-drag: none; user-select: none; }

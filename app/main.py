@@ -7573,29 +7573,51 @@ def daily_slot_delete(slot_id: int):
 @app.get("/novels")
 def novels_home(request: Request):
     with db() as conn:
-        shelves = novel_service.list_shelves(conn)
-        books = novel_service.list_novels(conn)
+        items = novel_service.list_root_items(conn)
         actives = novel_import.active_jobs(conn)
-    # 两层结构：根级同时放书架与散书；书架里的书只挂在书架下
-    root_books = [b for b in books if not b["shelf_id"]]
-    return page(request, "novels.html", novels=root_books, shelves=shelves,
+    # 根级是混合列表：书架和散书同级，按各自 sort_order 混排
+    return page(request, "novels.html", items=items,
                 active_jobs=[novel_import.job_payload(j) for j in actives],
                 active_job=novel_import.job_payload(actives[0]) if actives else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
 
+@app.post("/novels/reorder")
+async def novels_reorder(request: Request):
+    """拖拽排序：根级混合列表（书架 + 散书）或某个书架内的小说顺序。"""
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    scope = str(data.get("scope") or "root")
+    with db() as conn:
+        if scope == "shelf":
+            try:
+                shelf_id = int(data.get("shelf_id"))
+            except (TypeError, ValueError):
+                return JSONResponse({"ok": False, "error": "缺少书架编号"}, status_code=400)
+            if novel_service.get_shelf(conn, shelf_id) is None:
+                return JSONResponse({"ok": False, "error": "书架不存在"}, status_code=404)
+            ids = data.get("ids") if isinstance(data.get("ids"), list) else []
+            updated = novel_service.reorder_shelf_novels(conn, shelf_id, ids)
+        else:
+            items = data.get("items") if isinstance(data.get("items"), list) else []
+            updated = novel_service.reorder_root(conn, items)
+    return JSONResponse({"ok": True, "updated": updated})
+
+
 @app.get("/novels/shelves/{shelf_id}")
 def novel_shelf_page(request: Request, shelf_id: int):
-    """书架详情：只列这个书架里的小说，可拖走或继续新建。"""
+    """书架详情：只列这个书架里的小说，可拖动调整顺序。"""
     with db() as conn:
         shelf = novel_service.get_shelf(conn, shelf_id)
         if shelf is None:
             return redirect("/novels")
         books = novel_service.list_novels(conn, shelf_id)
-        other_shelves = [s for s in novel_service.list_shelves(conn) if s["id"] != shelf_id]
     return page(request, "novel_shelf.html", shelf=shelf, novels=books,
-                other_shelves=other_shelves,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7646,7 +7668,7 @@ def novel_shelf_delete(shelf_id: int):
             novel_service.delete_shelf(conn, shelf_id)
         except novel_service.NovelError:
             return redirect("/novels")
-    return redirect("/novels?" + urlencode({"note": "书架已删除，里面的书已放回未分类"}))
+    return redirect("/novels?" + urlencode({"note": "书架已删除，里面的小说已回到列表"}))
 
 
 @app.post("/novels/{novel_id}/shelf")

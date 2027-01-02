@@ -30,60 +30,42 @@
 </a>
 {% endfor %}
 
-{% if shelves %}
-<section class="shelf-section">
-  <div class="shelf-section-head">
-    <h2>书架</h2>
-    <span class="muted">{{ shelves|length }} 个 · 把小说拖到书架上就能收纳</span>
-  </div>
-  <div class="shelf-folders">
-    {% for s in shelves %}
-    <a class="shelf-folder" href="/novels/shelves/{{ s.id }}" data-shelf-drop="{{ s.id }}"
-       title="打开书架「{{ s.name }}」，也可以把书拖到这里">
-      <div class="shelf-folder-covers{% if not s.cover_novels %} is-empty{% endif %}">
-        {% for cn in s.cover_novels %}
-        <img class="folder-cover cover-{{ loop.index }}" src="/novels/{{ cn.id }}/cover?v={{ cover_v(cn) }}" alt="" loading="lazy">
-        {% endfor %}
-        {% if not s.cover_novels %}
-        <span class="folder-empty-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-        </span>
-        {% endif %}
-      </div>
-      <div class="shelf-folder-info">
-        <div class="shelf-folder-name">{{ s.name }}</div>
-        <div class="shelf-folder-count muted">{{ s.book_count }} 本</div>
-      </div>
-    </a>
-    {% endfor %}
-  </div>
-</section>
+{% if items %}
+<div class="shelf-mixed" data-root-grid>
+  {% for item in items %}
+    {% if item.kind == 'shelf' %}
+      {% set s = item.shelf %}
+      <a class="shelf-folder" href="/novels/shelves/{{ s.id }}"
+         draggable="true" data-drag-kind="shelf" data-shelf-id="{{ s.id }}"
+         data-shelf-drop="{{ s.id }}"
+         title="打开书架「{{ s.name }}」；拖动可调整位置，把书拖进来即收纳">
+        <div class="shelf-folder-covers{% if not s.cover_novels %} is-empty{% endif %}">
+          {% for cn in s.cover_novels %}
+          <img class="folder-cover cover-{{ loop.index }}" src="/novels/{{ cn.id }}/cover?v={{ cover_v(cn) }}" alt="" loading="lazy">
+          {% endfor %}
+          {% if not s.cover_novels %}
+          <span class="folder-empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          </span>
+          {% endif %}
+        </div>
+        <div class="shelf-folder-info">
+          <div class="shelf-folder-name">{{ s.name }}</div>
+          <div class="shelf-folder-count muted">{{ s.book_count }} 本</div>
+        </div>
+      </a>
+    {% else %}
+      {% set n = item.novel %}
+      {% include "_novel_card.html" %}
+    {% endif %}
+  {% endfor %}
+</div>
+{% else %}
+<div class="empty-state">
+  <p>书架还是空的。</p>
+  <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取；也可以先新建书架分类收纳。</p>
+</div>
 {% endif %}
-
-<section class="shelf-section">
-  <div class="shelf-section-head">
-    <h2>{{ '未分类' if shelves else '全部小说' }}</h2>
-    <span class="muted">{{ novels|length }} 本{% if shelves and novels %} · 把书拖到上面的书架可收纳{% endif %}</span>
-  </div>
-  {% if novels %}
-  <div class="shelf">
-    {% for n in novels %}
-    {% set drag = true %}
-    {% include "_novel_card.html" %}
-    {% endfor %}
-  </div>
-  {% elif shelves %}
-  <div class="shelf-drop-root" data-shelf-drop="">
-    <span class="shelf-drop-root-icon" aria-hidden="true">＋</span>
-    <span>把书架里的书拖到这里，就移出书架、放回未分类</span>
-  </div>
-  {% else %}
-  <div class="empty-state">
-    <p>书架还是空的。</p>
-    <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取；也可以先新建书架分类收纳。</p>
-  </div>
-  {% endif %}
-</section>
 
 <dialog class="shelf-dialog" data-shelf-dialog>
   <form class="shelf-dialog-form" method="post" action="/novels/shelves">

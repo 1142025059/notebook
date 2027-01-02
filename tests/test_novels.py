@@ -355,8 +355,66 @@ class NovelShelfRouteTest(NovelTestBase):
         self.assertNotIn("散书", r.text)
         self.assertIn(f'action="/novels/shelves/{self.shelf_id}/rename"', r.text)
         self.assertIn(f'action="/novels/shelves/{self.shelf_id}/delete"', r.text)
-        self.assertIn('data-shelf-drop=""', r.text)
+        self.assertIn(f'data-shelf-grid="{self.shelf_id}"', r.text)
+        # 旧版的管理大卡片、移架区块、分区标题都已移除
+        self.assertNotIn("移到其他书架", r.text)
+        self.assertNotIn("这个书架有", r.text)
         self.assertEqual(self.client.get("/novels/shelves/999", follow_redirects=False).status_code, 303)
+
+    def test_home_mixed_grid_and_reorder(self):
+        # 新建书架与散书在同级混合列表中，按统一 sort_order 排序
+        with db.db() as conn:
+            shelf2 = novels.create_shelf(conn, "待读")
+            book2 = novels.upsert_novel(conn, title="后来的书")
+        r = self.client.get("/novels")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("<h2>书架</h2>", r.text)
+        self.assertNotIn("未分类", r.text)
+        self.assertIn('data-root-grid', r.text)
+        html = r.text
+        # 默认按创建/导入顺序追加：旧书架 → 旧散书 → 新书架 → 新书
+        positions = [html.index(f'href="/novels/shelves/{self.shelf_id}"'),
+                     html.index(f'href="/novels/{self.root_id}"'),
+                     html.index(f'href="/novels/shelves/{shelf2}"'),
+                     html.index(f'href="/novels/{book2}"')]
+        self.assertEqual(positions, sorted(positions))
+
+        # 把书架拖到最前、书拖到书架前：根级混合重排
+        r = self.client.post("/novels/reorder", json={
+            "scope": "root",
+            "items": [
+                {"kind": "shelf", "id": shelf2},
+                {"kind": "novel", "id": book2},
+                {"kind": "shelf", "id": self.shelf_id},
+                {"kind": "novel", "id": self.root_id},
+            ],
+        })
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(r.json()["ok"])
+        html = self.client.get("/novels").text
+        positions = [html.index(f'href="/novels/shelves/{shelf2}"'),
+                     html.index(f'href="/novels/{book2}"'),
+                     html.index(f'href="/novels/shelves/{self.shelf_id}"'),
+                     html.index(f'href="/novels/{self.root_id}"')]
+        self.assertEqual(positions, sorted(positions))
+        with db.db() as conn:
+            orders = [(s["name"], s["sort_order"]) for s in novels.list_shelves(conn)]
+            self.assertEqual([n for n, _ in orders], ["待读", "玄幻"])
+
+    def test_shelf_books_reorder(self):
+        with db.db() as conn:
+            second = novels.upsert_novel(conn, title="架内第二本")
+            novels.set_novel_shelf(conn, second, self.shelf_id)
+        r = self.client.post("/novels/reorder", json={
+            "scope": "shelf", "shelf_id": self.shelf_id,
+            "ids": [second, self.in_id],
+        })
+        self.assertEqual(r.status_code, 200)
+        with db.db() as conn:
+            order = [b["id"] for b in novels.list_novels(conn, self.shelf_id)]
+        self.assertEqual(order, [second, self.in_id])
+        bad = self.client.post("/novels/reorder", json={"scope": "shelf", "shelf_id": 999, "ids": []})
+        self.assertEqual(bad.status_code, 404)
 
     def test_create_rename_and_delete_shelf(self):
         r = self.client.post("/novels/shelves", data={"name": "待读"},
