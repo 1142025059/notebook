@@ -65,6 +65,11 @@ def _norm_title(text: str) -> str:
     return "".join((text or "").split())
 
 
+def _is_blocked(exc: Exception) -> bool:
+    """源站 403 / 429：探测与发现阶段也不能悄悄当「接口不存在」吞掉。"""
+    return getattr(exc, "status", None) in (403, 429)
+
+
 class _IndexParser(HTMLParser):
     """提取目录页标题/作者/简介元信息与所有章节候选链接。"""
 
@@ -319,14 +324,18 @@ def discover_chapter_api(client, scripts: list[str], chapter_url: str,
             data = json.loads(fetch_html(client, origin + path, retries=1))
             if _extract_json_text(data, "", min_chars=1) is not None:
                 return path.replace(tail, "${id}")
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_blocked(exc):
+                raise
             continue
     if not scan_scripts:
         return None
     for src in same_origin[:MAX_SCRIPT_CHUNKS]:
         try:
             code = fetch_html(client, src, retries=1)
-        except Exception:  # noqa: BLE001 - 脚本非关键路径，失败继续
+        except Exception as exc:  # noqa: BLE001 - 脚本非关键路径，失败继续
+            if _is_blocked(exc):
+                raise
             continue
         for m in re.finditer(r'["\'`](/[^"\'`\s]{0,80}(?:chapters?|chapter)[^"\'`\s]{0,80})["\'`]',
                              code, re.IGNORECASE):
@@ -342,7 +351,9 @@ def discover_chapter_api(client, scripts: list[str], chapter_url: str,
                     data = json.loads(probe)
                     if _extract_json_text(data, "", min_chars=1) is not None:
                         return raw
-                except Exception:  # noqa: BLE001
+                except Exception as exc:  # noqa: BLE001
+                    if _is_blocked(exc):
+                        raise
                     continue
     return None
 
@@ -370,7 +381,9 @@ def _catalog_from_api(client, url: str, html_chapters: list[dict],
         try:
             data = json.loads(fetch_html(client, api + "?offset=0&limit=500", retries=1))
             break
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            if _is_blocked(exc):
+                raise
             continue
     if not isinstance(data, dict):
         return None

@@ -38,11 +38,14 @@ HEADERS = {
 }
 # 正文明令禁止残留的通用噪声（validate_chapter_text 之外再兜一层）
 FORBIDDEN_FRAGMENTS = ("adsbygoogle", "<script", "本章未完")
-DEFAULT_DELAY = 0.4          # 全局最小请求间隔（秒），控制整体速率上限
+DEFAULT_DELAY = 0.4          # 单站点最小请求间隔（秒），控制整体速率上限
 FETCH_WORKERS = 3            # 章节预取并发（仅在途请求数，写库仍单线程按顺序）
 MAX_CONSECUTIVE_FAILURES = 10
 ALLOWED_MODES = ("skip", "overwrite")
 RATE_LIMIT_STATUSES = (403, 429)
+RATE_LIMIT_WAIT = 20.0       # 遇到 429 时默认冷却秒数（站点给了 Retry-After 优先用它）
+RATE_LIMIT_MAX_RETRIES = 2   # 429 冷却后最多重试次数，仍 429 才判定任务失败
+MAX_SITE_DELAY = 2.0         # 被限流后自动放慢的单站点请求间隔上限（秒）
 
 _JOB_COLUMNS = {
     "title", "novel_id", "total", "done", "added", "updated", "skipped", "failed",
@@ -72,7 +75,13 @@ class NovelImportError(RuntimeError):
 
 
 class RateLimitError(NovelImportError):
-    """源站返回限流 / 拒绝状态码：任务立刻停止，不再继续发请求。"""
+    """源站返回限流 / 拒绝状态码。403 立刻停止；429 先冷却重试，持续 429 才停止。"""
+
+    def __init__(self, message: str, *, status: int | None = None,
+                 retry_after: float | None = None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 class _RateLimiter:
@@ -84,8 +93,6 @@ class _RateLimiter:
         self._next_at = 0.0
 
     def wait(self, cancel_event: threading.Event | None = None) -> bool:
-        if self.interval <= 0:
-            return True
         with self._lock:
             slot = max(time.monotonic(), self._next_at)
             self._next_at = slot + self.interval
@@ -97,15 +104,47 @@ class _RateLimiter:
                 return False
             time.sleep(min(0.05, remaining))
 
+    def cooldown(self, seconds: float) -> None:
+        """遇到 429 时把整个站点的下一次请求时间往后推，所有线程一起暂停。"""
+        seconds = max(0.0, float(seconds or 0))
+        if seconds <= 0:
+            return
+        with self._lock:
+            self._next_at = max(self._next_at, time.monotonic() + seconds)
+
+    def tighten(self, factor: float = 1.6, cap: float = MAX_SITE_DELAY) -> None:
+        """被限流后自动放慢该站点的请求节奏，降低再次触发限流的概率。"""
+        with self._lock:
+            if self.interval > 0:
+                self.interval = min(cap, self.interval * factor)
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(str(value).strip()))
+    except (TypeError, ValueError):
+        return None
+
 
 def _fetch_entry(client, entry: dict, retries: int, limiter: _RateLimiter,
                  cancel_event: threading.Event, source: sources.Source | None = None) -> str | None:
-    """线程池里的单章任务：限速后抓取清洗；取消返回 None。"""
-    if cancel_event.is_set():
-        return None
-    if not limiter.wait(cancel_event):
-        return None
-    return fetch_clean_chapter(client, entry, retries=retries, source=source)
+    """线程池里的单章任务：限速后抓取清洗；429 冷却重试；取消返回 None。"""
+    for round_no in range(RATE_LIMIT_MAX_RETRIES + 1):
+        if cancel_event.is_set():
+            return None
+        if not limiter.wait(cancel_event):
+            return None
+        try:
+            return fetch_clean_chapter(client, entry, retries=retries, source=source)
+        except RateLimitError as exc:
+            if exc.status != 429 or round_no >= RATE_LIMIT_MAX_RETRIES:
+                raise
+            wait_s = exc.retry_after if exc.retry_after is not None else RATE_LIMIT_WAIT
+            limiter.cooldown(wait_s * (round_no + 1))
+            limiter.tighten()
+    return None
 
 
 # ---------- 抓取与清洗（与脚本共用） ----------
@@ -132,9 +171,14 @@ def fetch_html(client, url: str, retries: int = 3, backoff: float = 1.0) -> str:
         try:
             resp = client.get(url)
             if resp.status_code in RATE_LIMIT_STATUSES:
+                headers = getattr(resp, "headers", None)
+                retry_after = None
+                if resp.status_code == 429 and headers is not None:
+                    retry_after = _parse_retry_after(headers.get("Retry-After"))
                 raise RateLimitError(
                     f"站点返回 HTTP {resp.status_code}，可能触发了访问限制，任务已停止"
-                    "（稍后可重新导入并选择「跳过已存在章节」继续）"
+                    "（稍后可重新导入并选择「跳过已存在章节」继续）",
+                    status=resp.status_code, retry_after=retry_after,
                 )
             resp.raise_for_status()
             if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
@@ -296,13 +340,19 @@ def resume_interrupted(conn) -> list[int]:
     return ids
 
 
-def reset_job_for_resume(conn, job_id: int) -> None:
-    """把失败 / 取消（或还有失败章节）的任务重新排回队列，计数清零后重跑。"""
-    update_job(
-        conn, job_id, status="pending", message="准备重新开始…", finished_at="",
+def reset_job_for_resume(conn, job_id: int, *, clear_limit: bool = False) -> None:
+    """把失败 / 取消（或还有失败章节）的任务重新排回队列，计数清零后重跑。
+
+    clear_limit=True 时同时清掉「只导入前 N 章」的限制，改成继续导入整本。
+    """
+    fields = dict(
+        status="pending", message="准备重新开始…", finished_at="",
         done=0, added=0, updated=0, skipped=0, failed=0, current_idx=0,
         current_title="", failed_detail="[]",
     )
+    if clear_limit:
+        fields["chapter_limit"] = 0
+    update_job(conn, job_id, **fields)
 
 
 def job_percent(job: dict) -> str:

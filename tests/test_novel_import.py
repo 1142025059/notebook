@@ -303,11 +303,11 @@ class ImportConcurrencyTest(ImportBase):
         self.assertGreaterEqual(client.max_active, 2)  # 确实并发在途
         self.assertLessEqual(client.max_active, 3)     # 并发上限受 workers 约束
 
-    def test_rate_limit_status_stops_job_without_retrying(self):
+    def test_forbidden_status_stops_job_without_retrying(self):
         job_id = self.new_job("overwrite")
         pages = self.make_pages(["第一章", "第二章", "第三章"])
 
-        class RateLimitedClient(FakeClient):
+        class ForbiddenClient(FakeClient):
             def __init__(self, mapping):
                 super().__init__(mapping)
                 self.calls = []
@@ -316,20 +316,86 @@ class ImportConcurrencyTest(ImportBase):
                 self.calls.append(url)
                 if url == BOOK_URL:
                     return FakeResponse(pages[url])
-                return FakeResponse("too many requests", status=429)
+                return FakeResponse("forbidden", status=403)
 
-        client = RateLimitedClient(pages)
+        client = ForbiddenClient(pages)
         ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
             novel = novels.get_novel(conn, job["novel_id"]) if job["novel_id"] else None
             chapter_count = len(novels.list_chapters(conn, novel["id"])) if novel else 0
         self.assertEqual(job["status"], "failed")
-        self.assertIn("429", job["message"])
+        self.assertIn("403", job["message"])
         self.assertIn("访问限制", job["message"])
-        # 404/429 不重试，也不继续请求后面的章节
+        # 403 明确拒绝：不重试，也不继续请求后面的章节
         self.assertEqual(client.calls, [BOOK_URL, f"{BOOK_URL}/1.html"])
         self.assertEqual(chapter_count, 0)
+
+    def test_429_cools_down_then_continues(self):
+        job_id = self.new_job("overwrite")
+        pages = self.make_pages(["第一章", "第二章"])
+        calls = []
+
+        class ThrottleOnceClient(FakeClient):
+            def __init__(self, mapping):
+                super().__init__(mapping)
+                self.hit = 0
+
+            def get(self, url):
+                calls.append(url)
+                if url != BOOK_URL and self.hit == 0:
+                    self.hit += 1
+                    return FakeResponse("too many requests", status=429)
+                return super().get(url)
+
+        with patch.object(ni, "RATE_LIMIT_WAIT", 0.0):
+            client = ThrottleOnceClient(pages)
+            ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            chapters = novels.list_chapters(conn, job["novel_id"])
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(len(chapters), 2)
+        # 第一次遇 429 后冷却重试同一章，不丢章节
+        self.assertEqual(calls.count(f"{BOOK_URL}/1.html"), 2)
+
+    def test_persistent_429_retries_then_stops(self):
+        job_id = self.new_job("overwrite")
+        pages = self.make_pages(["第一章", "第二章"])
+        calls = []
+
+        class Always429Client(FakeClient):
+            def get(self, url):
+                calls.append(url)
+                if url == BOOK_URL:
+                    return FakeResponse(pages[url])
+                return FakeResponse("too many requests", status=429)
+
+        with patch.object(ni, "RATE_LIMIT_WAIT", 0.0):
+            ni.run_job(job_id, delay=0, workers=1,
+                       client_factory=lambda: Always429Client(pages))
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("429", job["message"])
+        # 目录 1 次 + 同一章重试 RATE_LIMIT_MAX_RETRIES + 1 次，随后判失败
+        expected_attempts = ni.RATE_LIMIT_MAX_RETRIES + 1
+        self.assertEqual(calls, [BOOK_URL] + [f"{BOOK_URL}/1.html"] * expected_attempts)
+
+    def test_limiter_cooldown_and_tighten(self):
+        limiter = ni._RateLimiter(0)
+        self.assertTrue(limiter.wait())
+        limiter.cooldown(0.08)
+        start = time.monotonic()
+        dist = threading.Event()
+        self.assertTrue(limiter.wait(dist))
+        self.assertGreaterEqual(time.monotonic() - start, 0.05)
+        slow = ni._RateLimiter(0.4)
+        slow.tighten()
+        self.assertAlmostEqual(slow.interval, 0.64, places=2)
+        for _ in range(10):
+            slow.tighten()
+        self.assertLessEqual(slow.interval, ni.MAX_SITE_DELAY)
 
     def test_rate_limit_on_index_aborts_without_retry(self):
         job_id = self.new_job()
@@ -535,6 +601,32 @@ class ImportRouteTest(ImportBase):
             ni.update_job(conn, job_id, status="failed", message="中断")
         page = self.client.get(f"/novels/imports/{job_id}")
         self.assertIn("继续抓取（跳过已存在）", page.text)
+
+    def test_resume_full_clears_chapter_limit(self):
+        with db.db() as conn:
+            job_id = ni.create_job(conn, BOOK_URL, "skip", limit=2)
+            ni.update_job(conn, job_id, status="done", total=2, done=2, added=2,
+                          title="导入之书", message="导入完成")
+        # 继续抓取整本：清掉 chapter_limit，skip 仍保留
+        with patch.object(ni, "spawn_job") as spawn:
+            r = self.client.post(f"/novels/imports/{job_id}/resume", data={"full": "1"},
+                                 follow_redirects=False)
+            spawn.assert_called_once_with(job_id)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["chapter_limit"], 0)
+        self.assertEqual(job["mode"], "skip")
+        self.assertEqual(job["status"], "pending")
+        # 任务页在有限制时给出「继续导入整本」按钮
+        with db.db() as conn:
+            limited = ni.create_job(conn, BOOK_URL, "skip", limit=11)
+            ni.update_job(conn, limited, status="failed", done=11, failed=1,
+                          title="导入之书", message="中断")
+        page = self.client.get(f"/novels/imports/{limited}")
+        self.assertIn("本次仅导入前 11 章", page.text)
+        self.assertIn("继续导入整本", page.text)
+        self.assertEqual(page.text.count('name="full"'), 1)
 
     def test_resume_route_blocked_by_another_active_job(self):
         with db.db() as conn:

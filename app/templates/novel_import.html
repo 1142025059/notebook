@@ -8,6 +8,7 @@
 {% block content %}
 {% set status_text = {'pending': '排队中', 'running': '抓取中', 'done': '已完成', 'failed': '失败', 'cancelled': '已取消'} %}
 {% set can_resume = job.status in ('failed', 'cancelled') or (job.status == 'done' and job.failed > 0) %}
+{% set can_resume_full = job.chapter_limit > 0 and job.status in ('done', 'failed', 'cancelled') %}
 <div class="breadcrumb">
   <a href="/novels">小说</a>
   <span>/</span>
@@ -55,7 +56,7 @@
     </div>
   </div>
   <div class="import-mode muted">
-    重复章节处理：{{ '跳过已存在章节' if job.mode == 'skip' else '重新抓取并覆盖' }}
+    重复章节处理：{{ '跳过已存在章节' if job.mode == 'skip' else '重新抓取并覆盖' }}{% if job.chapter_limit %} · 本次仅导入前 {{ job.chapter_limit }} 章{% endif %}
   </div>
 
   {% if job.status in ('pending', 'running') %}
@@ -76,10 +77,17 @@
     </form>
     <span class="muted import-auto-hint">进度会自动刷新，关掉页面任务也会在后台继续</span>
     {% endif %}
+    {% if can_resume_full %}
+    <form method="post" action="/novels/imports/{{ job.id }}/resume"
+          data-confirm="去掉「仅前 {{ job.chapter_limit }} 章」的限制，把整本书剩余章节也抓下来？已抓到的章节会自动跳过。">
+      <input type="hidden" name="full" value="1">
+      <button class="btn primary" type="submit">继续导入整本</button>
+    </form>
+    {% endif %}
     {% if can_resume %}
     <form method="post" action="/novels/imports/{{ job.id }}/resume"
           data-confirm="重新开始任务 #{{ job.id }}？{{ '已存在的章节会自动跳过，只抓缺失或失败的章节。' if job.mode == 'skip' else '覆盖模式会重新抓取并覆盖全部章节。' }}">
-      <button class="btn primary" type="submit">
+      <button class="btn{% if not can_resume_full %} primary{% endif %}" type="submit">
         {{ '继续抓取（跳过已存在）' if job.mode == 'skip' and job.status != 'done' else ('补抓失败章节' if job.mode == 'skip' else '重新执行（覆盖）') }}
       </button>
     </form>

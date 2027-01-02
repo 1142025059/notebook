@@ -7831,8 +7831,13 @@ def novel_import_cancel(job_id: int):
 
 
 @app.post("/novels/imports/{job_id}/resume")
-def novel_import_resume(job_id: int):
-    """重新执行失败 / 取消的任务（skip 模式会跳过已抓到的章节继续补）。"""
+async def novel_import_resume(request: Request, job_id: int):
+    """重新执行失败 / 取消的任务（skip 模式会跳过已抓到的章节继续补）。
+
+    表单带 full=1 时，同时清除「只导入前 N 章」的限制，继续把整本抓完。
+    """
+    form = await request.form()
+    full = str(form.get("full") or "") in ("1", "true", "on", "yes")
     with db() as conn:
         job = novel_import.get_job(conn, job_id)
         if job is None:
@@ -7843,10 +7848,11 @@ def novel_import_resume(job_id: int):
         if active is not None:
             return redirect(f"/novels/imports/{job_id}?" + urlencode(
                 {"error": f"同站点任务 #{active['id']} 正在进行，等它结束或先停止再重试"}))
-        novel_import.reset_job_for_resume(conn, job_id)
+        novel_import.reset_job_for_resume(conn, job_id, clear_limit=full)
     novel_import.spawn_job(job_id)
-    return redirect(f"/novels/imports/{job_id}?" + urlencode(
-        {"note": "已重新开始任务，已抓到的章节会自动跳过"}))
+    note = ("已改为导入整本，已抓到的章节会自动跳过" if full
+            else "已重新开始任务，已抓到的章节会自动跳过")
+    return redirect(f"/novels/imports/{job_id}?" + urlencode({"note": note}))
 
 
 @app.get("/novels/{novel_id}")
