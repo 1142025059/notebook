@@ -1,12 +1,16 @@
 /* 小说模块交互：
    1) 阅读器：字号 / 阅读背景 / 目录抽屉 / 顶部阅读进度，偏好存 localStorage；
-   2) 导入任务页：任务未结束时每秒轮询 /novels/imports/{id}/status 刷新进度，
+   2) 导入书籍页：异步提交（POST JSON 立刻返回 job_id，随后跳到进度页轮询），
+      出错时原地显示错误（如已有任务在跑时给出进度页链接）；
+   3) 导入任务页：未结束时每秒轮询 /novels/imports/{id}/status 刷新进度，
       进入终态后整页刷新渲染最终结果。 */
 (function () {
   var reader = document.querySelector('[data-reader]');
   if (reader) initReader(reader);
   var jobRoot = document.querySelector('[data-import-job]');
   if (jobRoot) initImportJob(jobRoot);
+  var importForm = document.querySelector('[data-import-form]');
+  if (importForm) initImportForm(importForm);
 
   function initReader(reader) {
     var content = reader.querySelector('.reader-content');
@@ -151,5 +155,83 @@
         });
     }
     setTimeout(poll, 700);
+  }
+  function initImportForm(form) {
+    var errorBox = form.querySelector('[data-import-error]');
+    var button = form.querySelector('button[type="submit"]');
+    var radios = form.querySelectorAll('input[name="mode"]');
+
+    function syncModeCards() {
+      radios.forEach(function (radio) {
+        var card = radio.closest('.import-mode-card');
+        if (card) card.classList.toggle('is-active', radio.checked);
+      });
+    }
+    radios.forEach(function (radio) { radio.addEventListener('change', syncModeCards); });
+
+    function showError(message, jobUrl) {
+      if (!errorBox) return;
+      errorBox.textContent = message;
+      if (jobUrl) {
+        errorBox.appendChild(document.createTextNode(' '));
+        var link = document.createElement('a');
+        link.href = jobUrl;
+        link.textContent = '查看正在进行中的任务 ›';
+        errorBox.appendChild(link);
+      }
+      errorBox.hidden = false;
+    }
+
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (errorBox) {
+        errorBox.hidden = true;
+        errorBox.textContent = '';
+      }
+      if (!form.checkValidity()) {
+        form.reportValidity();
+        return;
+      }
+      var data = new FormData(form);
+      var payload = {
+        url: (data.get('url') || '').toString().trim(),
+        mode: (data.get('mode') || 'skip').toString()
+      };
+      if (!/^https?:\/\//i.test(payload.url)) {
+        showError('链接需要以 http:// 或 https:// 开头');
+        return;
+      }
+      var original = button ? button.textContent : '';
+      if (button) {
+        button.disabled = true;
+        button.textContent = '提交中…';
+      }
+      fetch('/novels/imports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (body) {
+            if (!res.ok || !body.ok) {
+              var err = new Error(body.error || ('HTTP ' + res.status));
+              err.payload = body;
+              throw err;
+            }
+            return body;
+          });
+        })
+        .then(function (body) {
+          location.href = body.page_url || ('/novels/imports/' + body.job_id);
+        })
+        .catch(function (err) {
+          var body = err.payload || {};
+          showError(body.error || '提交失败，请稍后再试', body.active_job_url);
+          if (button) {
+            button.disabled = false;
+            button.textContent = original;
+          }
+        });
+    });
   }
 })();

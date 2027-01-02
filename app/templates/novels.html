@@ -11,47 +11,21 @@
     <h1>小说</h1>
     <p class="muted">本地书架：封面、目录与阅读进度都保存在本机，原站页面上的广告不会带进来。</p>
   </div>
+  <div class="head-actions">
+    <a class="btn primary" href="/novels/import">＋ 导入书籍</a>
+  </div>
 </div>
 
 {{ ui.toasts([('ok', note), ('err', error)]) }}
 
 {% if active_job %}
 {% set job_percent = (active_job.done * 100 // active_job.total) if active_job.total else 0 %}
-<div class="novel-job-banner">
+<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}">
   <span class="novel-job-dot" aria-hidden="true"></span>
   <span>正在导入{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}：
     <b>{{ active_job.done }}</b> / <b>{{ active_job.total or '…' }}</b> 章（{{ job_percent }}%）</span>
-  <a class="novel-job-link push-right" href="/novels/imports/{{ active_job.id }}">查看进度 ›</a>
-</div>
-{% endif %}
-
-<form class="card novel-import" method="post" action="/novels/imports" data-submit-lock>
-  <div class="novel-import-fields">
-    <label class="novel-import-url">书页链接
-      <input type="url" name="url" value="{{ form_url }}" required
-             placeholder="https://www.51shucheng.net/wangluo/guzhenren">
-    </label>
-    <label class="novel-import-mode">重复章节
-      <select name="mode">
-        <option value="skip">跳过（已存在的不再抓取，可断点续传）</option>
-        <option value="overwrite">覆盖（重新抓取并更新正文）</option>
-      </select>
-    </label>
-  </div>
-  <button class="btn primary" type="submit" data-busy-text="提交中…"
-          {% if active_job %}disabled title="已有导入任务在进行"{% endif %}>导入整本书</button>
-</form>
-<p class="novel-import-hint muted">
-  按规则抓取整本书：只取正文、清掉广告，逐章校验后入库；单章失败会跳过并记录，之后重新提交选「跳过」即可补齐。
-</p>
-
-{% if recent_jobs %}
-<div class="novel-jobs-recent muted">
-  最近任务：
-  {% for j in recent_jobs %}
-  <a href="/novels/imports/{{ j.id }}">#{{ j.id }} {{ j.title or j.url }}</a>
-  {% endfor %}
-</div>
+  <span class="novel-job-link push-right">查看进度 ›</span>
+</a>
 {% endif %}
 
 {% if novels %}
@@ -82,7 +56,7 @@
 {% else %}
 <div class="empty-state">
   <p>书架还是空的。</p>
-  <p class="muted">在上面填一本书的目录页链接，点「导入整本书」就可以开始抓取。</p>
+  <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取。</p>
 </div>
 {% endif %}
 {% endblock %}

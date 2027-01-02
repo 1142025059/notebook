@@ -258,12 +258,23 @@ class ImportRouteTest(ImportBase):
         self.client.__exit__(None, None, None)
         super().tearDown()
 
-    def test_shelf_has_import_form(self):
+    def test_shelf_has_import_button_and_form_page(self):
         r = self.client.get("/novels")
         self.assertEqual(r.status_code, 200)
+        # 书架只放一个按钮，表单在单独的导入页
+        self.assertIn('href="/novels/import"', r.text)
+        self.assertIn("导入书籍", r.text)
+        self.assertNotIn('data-import-form', r.text)
+
+        r = self.client.get("/novels/import")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('data-import-form', r.text)
         self.assertIn('action="/novels/imports"', r.text)
+        self.assertIn('name="url"', r.text)
         self.assertIn('name="mode"', r.text)
-        self.assertIn("导入整本书", r.text)
+        self.assertIn('value="skip"', r.text)
+        self.assertIn('value="overwrite"', r.text)
+        self.assertIn("开始导入", r.text)
 
     def test_create_job_redirects_to_progress_and_status_json(self):
         r = self.client.post("/novels/imports", data={
@@ -290,6 +301,20 @@ class ImportRouteTest(ImportBase):
         self.assertEqual(data["percent"], 0)
         self.assertEqual(data["failed_detail"], [])
 
+    def test_json_submit_returns_job_immediately(self):
+        r = self.client.post("/novels/imports", json={"url": BOOK_URL, "mode": "overwrite"},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 201)
+        data = r.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["job_id"], 1)
+        self.assertEqual(data["page_url"], "/novels/imports/1")
+        self.assertEqual(data["status_url"], "/novels/imports/1/status")
+        with db.db() as conn:
+            job = ni.get_job(conn, 1)
+        self.assertEqual(job["mode"], "overwrite")
+        self.assertEqual(job["status"], "pending")
+
     def test_only_one_active_job_and_invalid_url(self):
         first = self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
                                  follow_redirects=False)
@@ -303,17 +328,27 @@ class ImportRouteTest(ImportBase):
         with db.db() as conn:
             self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
 
-        r = self.client.post("/novels/imports", data={"url": "ftp://x", "mode": "skip"},
-                             follow_redirects=False)
-        self.assertEqual(r.status_code, 303)
-        self.assertIn("/novels/imports/1", r.headers["location"])
-        # 把进行中的任务结束掉，再验证非法链接报错回书架
+        # JSON 路径：已有任务在跑返回 409，并给出进行中任务的地址
+        r = self.client.post("/novels/imports", json={"url": "https://example.com/other"},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 409)
+        body = r.json()
+        self.assertFalse(body["ok"])
+        self.assertEqual(body["active_job_id"], 1)
+        self.assertEqual(body["active_job_url"], "/novels/imports/1")
+
+        # 把进行中的任务结束掉，再验证非法链接
         with db.db() as conn:
             ni.update_job(conn, 1, status="done")
         r = self.client.post("/novels/imports", data={"url": "ftp://x", "mode": "skip"},
                              follow_redirects=False)
         self.assertEqual(r.status_code, 303)
-        self.assertTrue(r.headers["location"].startswith("/novels?error="))
+        self.assertTrue(r.headers["location"].startswith("/novels/import?error="))
+        r = self.client.post("/novels/imports", json={"url": "ftp://x", "mode": "skip"},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["ok"])
+        self.assertIn("http", r.json()["error"])
         with db.db() as conn:
             self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
 
@@ -322,8 +357,26 @@ class ImportRouteTest(ImportBase):
                          follow_redirects=False)
         r = self.client.get("/novels")
         self.assertIn("正在导入", r.text)
+        self.assertIn('href="/novels/imports/1"', r.text)
+
+    def test_import_page_shows_active_job_banner_and_prefill(self):
+        self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                         follow_redirects=False)
+        r = self.client.get("/novels/import")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("已有导入任务在进行", r.text)
         self.assertIn("/novels/imports/1", r.text)
         self.assertIn("disabled", r.text)
+
+        # 错误回显时保留刚才填的链接和所选方式
+        with db.db() as conn:
+            ni.update_job(conn, 1, status="done")
+        r = self.client.get("/novels/import?" + urlencode({
+            "error": "链接格式不对", "url": "https://x/book", "mode": "overwrite",
+        }))
+        self.assertIn("https://x/book", r.text)
+        self.assertIn("链接格式不对", r.text)
+        self.assertIn('value="overwrite" checked', r.text)
 
     def test_cancel_route(self):
         self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},

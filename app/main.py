@@ -7569,29 +7569,80 @@ def novels_home(request: Request):
     with db() as conn:
         books = novel_service.list_novels(conn)
         active_job = novel_import.active_job(conn)
-        recent_jobs = novel_import.recent_jobs(conn, limit=3)
     return page(request, "novels.html", novels=books, active_job=active_job,
-                recent_jobs=recent_jobs, form_url=request.query_params.get("url", ""),
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.get("/novels/import")
+def novel_import_new(request: Request):
+    """导入书籍页：填链接 + 选重复处理方式的地方（书架上的按钮跳到这里）。"""
+    mode = request.query_params.get("mode", "skip")
+    if mode not in novel_import.ALLOWED_MODES:
+        mode = "skip"
+    with db() as conn:
+        active = novel_import.active_job(conn)
+    active_job = novel_import.job_payload(active) if active else None
+    return page(request, "novel_import_form.html",
+                form_url=request.query_params.get("url", ""),
+                form_mode=mode, active_job=active_job,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
 
 @app.post("/novels/imports")
-def novel_import_create(request: Request, url: str = Form(""), mode: str = Form("skip")):
-    """提交整本书导入：落一条任务记录后起后台线程，页面跳到任务进度页。"""
-    book_url = (url or "").strip()
+async def novel_import_create(request: Request):
+    """受理整本导入任务：只建任务、起后台线程，立刻返回。
+
+    - 前端 fetch（Accept: application/json）：立即返回 JSON（201 / 400 / 409），
+      前端拿到 job_id 后跳进度页并轮询 /novels/imports/{id}/status；
+    - 无 JS 表单直提：303 跳到进度页或回导入页带错误信息。
+    """
+    content_type = request.headers.get("content-type", "")
+    accept = request.headers.get("accept", "")
+    wants_json = "application/json" in content_type or "application/json" in accept
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    else:
+        form = await request.form()
+        data = {key: str(value) for key, value in form.items()}
+    book_url = str(data.get("url") or "").strip()
+    mode = str(data.get("mode") or "skip").strip()
+
+    def fail(message: str, status: int = 400, **extra):
+        if wants_json:
+            return JSONResponse({"ok": False, "error": message, **extra}, status_code=status)
+        active_url = extra.get("active_job_url")
+        if active_url:
+            return redirect(active_url + "?" + urlencode({"error": message}))
+        return redirect("/novels/import?" + urlencode(
+            {"error": message, "url": book_url, "mode": mode}))
+
     if not book_url:
-        return redirect("/novels?" + urlencode({"error": "请填写书页链接"}))
+        return fail("请填写书页链接")
     with db() as conn:
         active = novel_import.active_job(conn)
         if active is not None:
-            return redirect(f"/novels/imports/{active['id']}?" + urlencode(
-                {"error": "已有一个导入任务正在进行，等它结束或先取消再提交"}))
+            return fail("已有一个导入任务正在进行，等它结束或先取消再提交",
+                        status=409, active_job_id=active["id"],
+                        active_job_url=f"/novels/imports/{active['id']}")
         try:
             job_id = novel_import.create_job(conn, book_url, mode)
         except novel_import.NovelImportError as exc:
-            return redirect("/novels?" + urlencode({"error": str(exc), "url": book_url}))
+            return fail(str(exc), status=400)
     novel_import.spawn_job(job_id)
+    if wants_json:
+        return JSONResponse({
+            "ok": True,
+            "job_id": job_id,
+            "page_url": f"/novels/imports/{job_id}",
+            "status_url": f"/novels/imports/{job_id}/status",
+        }, status_code=201)
     return redirect(f"/novels/imports/{job_id}")
 
 

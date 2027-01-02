@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}导入书籍 · 小说 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/novels">小说</a>
+  <span>/</span>
+  <span>导入书籍</span>
+</div>
+
+<div class="import-form-head">
+  <h1>导入书籍</h1>
+  <p class="muted">把书页（目录页）链接交给后台，按规则抓取整本书：只取正文、清掉广告，逐章校验后存入本地书架。</p>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+{% if active_job %}
+{% set job_percent = (active_job.done * 100 // active_job.total) if active_job.total else 0 %}
+<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}">
+  <span class="novel-job-dot" aria-hidden="true"></span>
+  <span>已有导入任务在进行：{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}，
+    <b>{{ active_job.done }}</b> / <b>{{ active_job.total or '…' }}</b> 章（{{ job_percent }}%）</span>
+  <span class="novel-job-link push-right">查看进度 ›</span>
+</a>
+{% endif %}
+
+<form class="card import-form" method="post" action="/novels/imports" data-import-form>
+  <div class="import-field">
+    <label for="import-url">书页链接</label>
+    <input id="import-url" type="url" name="url" value="{{ form_url }}" required
+           autocomplete="off" spellcheck="false"
+           placeholder="https://www.51shucheng.net/wangluo/guzhenren"
+           {% if active_job %}disabled{% endif %}>
+    <p class="import-field-hint">填小说的目录页地址，也就是能看到章节列表的那一页。</p>
+  </div>
+
+  <fieldset class="import-mode-field" {% if active_job %}disabled{% endif %}>
+    <legend>重复章节怎么处理</legend>
+    <div class="import-mode-options">
+      <label class="import-mode-card{% if form_mode == 'skip' %} is-active{% endif %}">
+        <input type="radio" name="mode" value="skip" {% if form_mode == 'skip' %}checked{% endif %}>
+        <span class="import-mode-title">跳过已存在章节 <span class="import-mode-tag">推荐</span></span>
+        <span class="import-mode-desc">已抓过的章节不再请求原站，适合中断后继续抓，或只补齐失败的章节。</span>
+      </label>
+      <label class="import-mode-card{% if form_mode == 'overwrite' %} is-active{% endif %}">
+        <input type="radio" name="mode" value="overwrite" {% if form_mode == 'overwrite' %}checked{% endif %}>
+        <span class="import-mode-title">覆盖已存在章节</span>
+        <span class="import-mode-desc">重新抓取全部章节并更新正文，适合源站修过内容后整体刷新。</span>
+      </label>
+    </div>
+  </fieldset>
+
+  <div class="import-form-error" data-import-error role="alert" hidden></div>
+
+  <div class="import-form-foot">
+    <p class="muted">提交后由后台抓取，页面会直接进入进度页；可以随时停止，已经抓到的章节会保留。</p>
+    <button class="btn primary import-submit" type="submit" data-busy-text="提交中…"
+            {% if active_job %}disabled{% endif %}>开始导入</button>
+  </div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
+{% endblock %}
