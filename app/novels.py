@@ -397,19 +397,109 @@ def novel_cover_version(novel) -> str:
     return str(int(path.stat().st_mtime)) if path else ""
 
 
-def list_novels(conn) -> list[dict]:
+def list_novels(conn, shelf_id="all") -> list[dict]:
+    """列出小说；shelf_id 为 "all" 全部、None 只列散书（根目录）、整数只列该书架。"""
+    where, params = "", ()
+    if shelf_id is None:
+        where, params = "WHERE n.shelf_id IS NULL", ()
+    elif shelf_id != "all":
+        where, params = "WHERE n.shelf_id = ?", (int(shelf_id),)
     rows = conn.execute(
         "SELECT n.*, "
         "(SELECT COUNT(*) FROM novel_chapters c WHERE c.novel_id = n.id) AS chapter_count, "
         "(SELECT COALESCE(SUM(c.word_count), 0) FROM novel_chapters c WHERE c.novel_id = n.id) "
         "AS total_words "
-        "FROM novels n ORDER BY n.updated_at DESC, n.id DESC"
+        f"FROM novels n {where} ORDER BY n.updated_at DESC, n.id DESC",
+        params,
     ).fetchall()
     return [dict(r) for r in rows]
 
 
 def get_novel(conn, novel_id: int):
     return conn.execute("SELECT * FROM novels WHERE id = ?", (novel_id,)).fetchone()
+
+
+# ---------- 书架（两层结构：书架 → 小说；不建书架的小说散放在根级） ----------
+
+MAX_SHELF_NAME = 40
+
+
+def _validate_shelf_name(conn, name: str, exclude_id: int | None = None) -> str:
+    name = (name or "").strip()
+    if not name:
+        raise NovelError("书架名称不能为空")
+    if len(name) > MAX_SHELF_NAME:
+        raise NovelError(f"书架名称最多 {MAX_SHELF_NAME} 个字")
+    row = conn.execute(
+        "SELECT id FROM novel_shelves WHERE name = ?" + (" AND id != ?" if exclude_id else ""),
+        (name, exclude_id) if exclude_id else (name,),
+    ).fetchone()
+    if row is not None:
+        raise NovelError(f"已经有叫「{name}」的书架了")
+    return name
+
+
+def list_shelves(conn) -> list[dict]:
+    """书架列表，带上书数与最多 3 本带封面的书（首页书架卡片叠放用）。"""
+    rows = conn.execute(
+        "SELECT s.*, "
+        "(SELECT COUNT(*) FROM novels n WHERE n.shelf_id = s.id) AS book_count "
+        "FROM novel_shelves s ORDER BY s.id"
+    ).fetchall()
+    shelves = [dict(r) for r in rows]
+    covers: dict[int, list[dict]] = {}
+    for row in conn.execute(
+        "SELECT id, shelf_id, cover_path FROM novels "
+        "WHERE shelf_id IS NOT NULL AND cover_path != '' "
+        "ORDER BY updated_at DESC, id DESC"
+    ):
+        bucket = covers.setdefault(row["shelf_id"], [])
+        if len(bucket) < 3:
+            bucket.append({"id": row["id"], "cover_path": row["cover_path"]})
+    for shelf in shelves:
+        shelf["cover_novels"] = covers.get(shelf["id"], [])
+    return shelves
+
+
+def get_shelf(conn, shelf_id: int):
+    return conn.execute("SELECT * FROM novel_shelves WHERE id = ?", (shelf_id,)).fetchone()
+
+
+def create_shelf(conn, name: str) -> int:
+    name = _validate_shelf_name(conn, name)
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO novel_shelves (name, created_at, updated_at) VALUES (?, ?, ?)",
+        (name, ts, ts),
+    )
+    return cur.lastrowid
+
+
+def rename_shelf(conn, shelf_id: int, name: str) -> None:
+    if get_shelf(conn, shelf_id) is None:
+        raise NovelError("书架不存在")
+    name = _validate_shelf_name(conn, name, exclude_id=shelf_id)
+    conn.execute("UPDATE novel_shelves SET name = ?, updated_at = ? WHERE id = ?",
+                 (name, now(), shelf_id))
+
+
+def delete_shelf(conn, shelf_id: int) -> None:
+    """删书架不删书：里面的小说回到根级，变成散书。"""
+    if get_shelf(conn, shelf_id) is None:
+        raise NovelError("书架不存在")
+    conn.execute("UPDATE novels SET shelf_id = NULL WHERE shelf_id = ?", (shelf_id,))
+    conn.execute("DELETE FROM novel_shelves WHERE id = ?", (shelf_id,))
+
+
+def set_novel_shelf(conn, novel_id: int, shelf_id: int | None) -> None:
+    """把小说放进书架；shelf_id 为 None 表示移出书架、回到根级。"""
+    if get_novel(conn, novel_id) is None:
+        raise NovelError("书不存在")
+    if shelf_id is not None:
+        shelf_id = int(shelf_id)
+        if get_shelf(conn, shelf_id) is None:
+            raise NovelError("目标书架不存在")
+    conn.execute("UPDATE novels SET shelf_id = ? WHERE id = ?", (shelf_id, novel_id))
 
 
 def list_chapters(conn, novel_id: int) -> list[dict]:

@@ -14,6 +14,8 @@
   if (taskList) initTaskList(taskList);
   var importForm = document.querySelector('[data-import-form]');
   if (importForm) initImportForm(importForm);
+  initShelfDnD();
+  initShelfDialog();
 
   var POLL_MS = 500;
 
@@ -300,6 +302,98 @@
             button.textContent = original;
           }
         });
+    });
+  }
+
+  /* 双层书架拖拽：把小说卡片拖到书架卡片 / 其他书架 / 未分类区，调用接口移动后刷新 */
+  function initShelfDnD() {
+    var cards = document.querySelectorAll('[data-novel-id]');
+    var targets = document.querySelectorAll('[data-shelf-drop]');
+    if (!cards.length || !targets.length) return;
+    var draggedId = null;
+
+    function clearTargets() {
+      targets.forEach(function (t) { t.classList.remove('is-drop-target'); });
+    }
+
+    cards.forEach(function (card) {
+      card.addEventListener('dragstart', function (e) {
+        draggedId = card.getAttribute('data-novel-id');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', draggedId); } catch (err) { /* 忽略 */ }
+        }
+        card.classList.add('is-dragging');
+      });
+      card.addEventListener('dragend', function () {
+        card.classList.remove('is-dragging');
+        draggedId = null;
+        clearTargets();
+      });
+    });
+
+    targets.forEach(function (target) {
+      target.addEventListener('dragover', function (e) {
+        if (!draggedId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        target.classList.add('is-drop-target');
+      });
+      target.addEventListener('dragleave', function () {
+        target.classList.remove('is-drop-target');
+      });
+      target.addEventListener('drop', function (e) {
+        e.preventDefault();
+        target.classList.remove('is-drop-target');
+        var rawId = draggedId;
+        if (!rawId && e.dataTransfer) {
+          try { rawId = e.dataTransfer.getData('text/plain'); } catch (err) { rawId = ''; }
+        }
+        if (!rawId || !/^\d+$/.test(rawId)) return;
+        var shelfRaw = target.getAttribute('data-shelf-drop') || '';
+        var shelfId = /^\d+$/.test(shelfRaw) ? Number(shelfRaw) : null;
+        moveNovelToShelf(rawId, shelfId, target);
+      });
+    });
+  }
+
+  function moveNovelToShelf(novelId, shelfId, target) {
+    target.classList.add('is-busy');
+    fetch('/novels/' + novelId + '/shelf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ shelf_id: shelfId })
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return {}; }).then(function (body) {
+          if (!res.ok || !body.ok) throw new Error(body.error || ('HTTP ' + res.status));
+          return body;
+        });
+      })
+      .then(function () { location.reload(); })
+      .catch(function (err) {
+        target.classList.remove('is-busy');
+        window.alert('移动失败：' + (err.message || '请稍后再试'));
+      });
+  }
+
+  /* 新建书架弹窗 */
+  function initShelfDialog() {
+    var dialog = document.querySelector('[data-shelf-dialog]');
+    if (!dialog) return;
+    document.querySelectorAll('[data-open-shelf-dialog]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+        var input = dialog.querySelector('input[name="name"]');
+        if (input) input.focus();
+      });
+    });
+    document.querySelectorAll('[data-close-shelf-dialog]').forEach(function (btn) {
+      btn.addEventListener('click', function () { dialog.close(); });
+    });
+    dialog.addEventListener('click', function (e) {
+      if (e.target === dialog) dialog.close();
     });
   }
 })();

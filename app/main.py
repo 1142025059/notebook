@@ -7573,13 +7573,125 @@ def daily_slot_delete(slot_id: int):
 @app.get("/novels")
 def novels_home(request: Request):
     with db() as conn:
+        shelves = novel_service.list_shelves(conn)
         books = novel_service.list_novels(conn)
         actives = novel_import.active_jobs(conn)
-    return page(request, "novels.html", novels=books,
+    # 两层结构：根级同时放书架与散书；书架里的书只挂在书架下
+    root_books = [b for b in books if not b["shelf_id"]]
+    return page(request, "novels.html", novels=root_books, shelves=shelves,
                 active_jobs=[novel_import.job_payload(j) for j in actives],
                 active_job=novel_import.job_payload(actives[0]) if actives else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
+
+
+@app.get("/novels/shelves/{shelf_id}")
+def novel_shelf_page(request: Request, shelf_id: int):
+    """书架详情：只列这个书架里的小说，可拖走或继续新建。"""
+    with db() as conn:
+        shelf = novel_service.get_shelf(conn, shelf_id)
+        if shelf is None:
+            return redirect("/novels")
+        books = novel_service.list_novels(conn, shelf_id)
+        other_shelves = [s for s in novel_service.list_shelves(conn) if s["id"] != shelf_id]
+    return page(request, "novel_shelf.html", shelf=shelf, novels=books,
+                other_shelves=other_shelves,
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/novels/shelves")
+async def novel_shelf_create(request: Request):
+    content_type = request.headers.get("content-type", "")
+    wants_json = ("application/json" in content_type
+                  or "application/json" in request.headers.get("accept", ""))
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    else:
+        form = await request.form()
+        data = {key: str(value) for key, value in form.items()}
+    try:
+        with db() as conn:
+            shelf_id = novel_service.create_shelf(conn, str(data.get("name") or ""))
+    except novel_service.NovelError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return redirect("/novels?" + urlencode({"error": str(exc)}))
+    if wants_json:
+        return JSONResponse({"ok": True, "shelf_id": shelf_id}, status_code=201)
+    return redirect(f"/novels/shelves/{shelf_id}?" + urlencode({"note": "书架已创建"}))
+
+
+@app.post("/novels/shelves/{shelf_id}/rename")
+async def novel_shelf_rename(request: Request, shelf_id: int):
+    form = await request.form()
+    name = str(form.get("name") or "")
+    try:
+        with db() as conn:
+            novel_service.rename_shelf(conn, shelf_id, name)
+    except novel_service.NovelError as exc:
+        return redirect(f"/novels/shelves/{shelf_id}?" + urlencode({"error": str(exc)}))
+    return redirect(f"/novels/shelves/{shelf_id}?" + urlencode({"note": "已重命名"}))
+
+
+@app.post("/novels/shelves/{shelf_id}/delete")
+def novel_shelf_delete(shelf_id: int):
+    with db() as conn:
+        try:
+            novel_service.delete_shelf(conn, shelf_id)
+        except novel_service.NovelError:
+            return redirect("/novels")
+    return redirect("/novels?" + urlencode({"note": "书架已删除，里面的书已放回未分类"}))
+
+
+@app.post("/novels/{novel_id}/shelf")
+async def novel_set_shelf(request: Request, novel_id: int):
+    """把小说移入某个书架，或移出书架回到根级（支持 JSON 与普通表单两种提交）。"""
+    content_type = request.headers.get("content-type", "")
+    wants_json = ("application/json" in content_type
+                  or "application/json" in request.headers.get("accept", ""))
+    if "application/json" in content_type:
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+    else:
+        form = await request.form()
+        data = {key: str(value) for key, value in form.items()}
+    raw = data.get("shelf_id")
+    shelf_id = None
+    if raw not in (None, "", "null", "0", 0):
+        try:
+            shelf_id = int(raw)
+        except (TypeError, ValueError):
+            if wants_json:
+                return JSONResponse({"ok": False, "error": "目标书架编号不对"}, status_code=400)
+            return redirect("/novels?" + urlencode({"error": "目标书架编号不对"}))
+    try:
+        with db() as conn:
+            novel_service.set_novel_shelf(conn, novel_id, shelf_id)
+            shelf = novel_service.get_shelf(conn, shelf_id) if shelf_id is not None else None
+    except novel_service.NovelError as exc:
+        if wants_json:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        return redirect("/novels?" + urlencode({"error": str(exc)}))
+    if wants_json:
+        return JSONResponse({
+            "ok": True, "novel_id": novel_id, "shelf_id": shelf_id,
+            "shelf_name": shelf["name"] if shelf else "",
+        })
+    back = str(data.get("back") or "/novels")
+    if not back.startswith("/novels"):
+        back = "/novels"
+    note = f"已移入《{shelf['name']}》" if shelf else "已移出书架，放回未分类"
+    return redirect(back + ("&" if "?" in back else "?") + urlencode({"note": note}))
 
 
 @app.get("/novels/import")
@@ -7745,6 +7857,8 @@ def novel_detail(request: Request, novel_id: int):
             return redirect("/novels")
         chapters = novel_service.list_chapters(conn, novel_id)
         size_bytes = novel_service.novel_size_bytes(conn, novel_id)
+        shelf = novel_service.get_shelf(conn, novel["shelf_id"]) if novel["shelf_id"] else None
+        all_shelves = novel_service.list_shelves(conn)
     total_words = sum(c["word_count"] for c in chapters)
     last_idx = novel["last_chapter_idx"] if chapters else 0
     current = next((c for c in chapters if c["idx"] == last_idx), None)
@@ -7753,7 +7867,8 @@ def novel_detail(request: Request, novel_id: int):
     resume_idx = current["idx"] if current else 0
     return page(request, "novel_detail.html", novel=novel, chapters=chapters,
                 total_words=total_words, size_bytes=size_bytes,
-                size_text=novel_service.format_size(size_bytes),
+                size_text=novel_service.format_size(size_bytes), shelf=shelf,
+                all_shelves=all_shelves,
                 note=request.query_params.get("note", ""),
                 resume_idx=resume_idx,
                 resume_title=current["title"] if current else "",

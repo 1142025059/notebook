@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}{{ shelf.name }} · 书架 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+  <a href="/novels">小说</a>
+  <span>/</span>
+  <span>{{ shelf.name }}</span>
+</div>
+
+<div class="page-head">
+  <div>
+    <h1>{{ shelf.name }}</h1>
+    <p class="muted">这个书架有 {{ novels|length }} 本小说 · 把书拖到其他书架或下方「未分类」区域就能移动</p>
+  </div>
+  <div class="head-actions">
+    <a class="btn" href="/novels">‹ 返回书架</a>
+  </div>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+<section class="card shelf-manage-card">
+  <form class="shelf-rename-form" method="post" action="/novels/shelves/{{ shelf.id }}/rename">
+    <label class="shelf-manage-label" for="shelf-rename">书架名称</label>
+    <input id="shelf-rename" type="text" name="name" value="{{ shelf.name }}" maxlength="40" required>
+    <button class="btn" type="submit">重命名</button>
+  </form>
+  <form method="post" action="/novels/shelves/{{ shelf.id }}/delete"
+        onsubmit="return confirm('删除书架「{{ shelf.name }}」？书架里的小说会放回未分类，不会被删除。');">
+    <button class="btn danger" type="submit">删除书架</button>
+  </form>
+</section>
+
+{% if other_shelves %}
+<section class="shelf-section">
+  <div class="shelf-section-head">
+    <h2>移到其他书架</h2>
+    <span class="muted">把书拖到下面的书架名上</span>
+  </div>
+  <div class="shelf-drop-chips">
+    {% for s in other_shelves %}
+    <span class="shelf-drop-chip" data-shelf-drop="{{ s.id }}">{{ s.name }} · {{ s.book_count }} 本</span>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<section class="shelf-section">
+  <div class="shelf-section-head">
+    <h2>小说</h2>
+    <span class="muted">{{ novels|length }} 本</span>
+  </div>
+  {% if novels %}
+  <div class="shelf">
+    {% for n in novels %}
+    {% set drag = true %}
+    {% include "_novel_card.html" %}
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state"><p class="muted">这个书架还是空的。</p></div>
+  {% endif %}
+  <div class="shelf-drop-root" data-shelf-drop="">
+    <span class="shelf-drop-root-icon" aria-hidden="true">↩</span>
+    <span>把书拖到这里：移出书架，放回未分类</span>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
+{% endblock %}

@@ -827,3 +827,173 @@ a.novel-job-banner:hover { text-decoration: none; border-color: var(--primary); 
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
+
+/* ============================================================
+   双层书架：书架（文件夹卡片）→ 小说，支持拖拽收纳
+   ============================================================ */
+.shelf-section { margin-top: 22px; }
+.shelf-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.shelf-section-head h2 { margin: 0; font-size: 16px; }
+.shelf-section-head .muted { font-size: 12.5px; }
+
+/* 书架卡片：叠放的封面 + 名称 + 数量 */
+.shelf-folders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 16px;
+}
+.shelf-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 14px 12px;
+  color: inherit;
+  text-decoration: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.shelf-folder:hover {
+  text-decoration: none;
+  border-color: var(--primary);
+  box-shadow: 0 8px 20px rgba(16, 24, 40, .1);
+  transform: translateY(-2px);
+}
+.shelf-folder-covers {
+  position: relative;
+  height: 96px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.shelf-folder-covers.is-empty {
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.folder-empty-icon svg { width: 34px; height: 34px; display: block; }
+.folder-cover {
+  position: absolute;
+  width: 58px;
+  height: 78px;
+  object-fit: cover;
+  border-radius: 3px 5px 5px 3px;
+  box-shadow: 0 3px 10px rgba(16, 24, 40, .22);
+  background: #1c2b26;
+}
+.folder-cover.cover-1 { transform: translateX(-26px) rotate(-7deg); z-index: 1; }
+.folder-cover.cover-2 { transform: translateY(-4px); z-index: 2; }
+.folder-cover.cover-3 { transform: translateX(26px) rotate(7deg); z-index: 1; }
+.shelf-folder-info { min-width: 0; }
+.shelf-folder-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-folder-count { margin-top: 2px; font-size: 12px; }
+
+/* 拖拽状态：源卡片变淡，可放置目标高亮 */
+.shelf-book.is-dragging { opacity: .45; }
+.shelf-folder.is-drop-target,
+.shelf-drop-chip.is-drop-target,
+.shelf-drop-root.is-drop-target {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent);
+}
+
+/* 「未分类」拖放区 */
+.shelf-drop-root {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 16px;
+  font-size: 13px;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 12px;
+  transition: border-color .15s ease, background .15s ease;
+}
+.shelf-drop-root-icon { font-size: 15px; line-height: 1; }
+
+/* 书架详情页：其他书架拖放 chip 与管理表单 */
+.shelf-drop-chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.shelf-drop-chip {
+  padding: 8px 14px;
+  font-size: 13px;
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  cursor: default;
+  transition: border-color .15s ease, background .15s ease;
+}
+.shelf-manage-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.shelf-rename-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.shelf-manage-label { font-size: 13px; font-weight: 600; color: var(--text-2); }
+.shelf-rename-form input[type="text"] {
+  height: 38px;
+  min-width: 200px;
+  padding: 0 12px;
+  font-size: 14px;
+  border-radius: 8px;
+}
+.shelf-move-form { display: inline-flex; align-items: center; gap: 6px; }
+.shelf-move-form select {
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+/* 新建书架弹窗 */
+.shelf-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 60px rgba(16, 24, 40, .28);
+}
+.shelf-dialog::backdrop { background: rgba(15, 23, 32, .42); }
+.shelf-dialog-form {
+  width: min(420px, calc(100vw - 32px));
+  padding: 22px 22px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.shelf-dialog-form h2 { margin: 0; font-size: 17px; }
+.shelf-dialog-form input[type="text"] {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  font-size: 14px;
+  border-radius: 10px;
+}
+.shelf-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; }

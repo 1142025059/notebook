@@ -280,6 +280,147 @@ class NovelRouteTest(NovelTestBase):
         self.assertEqual(self.client.get("/novels/999/cover").status_code, 404)
 
 
+class NovelShelfServiceTest(NovelTestBase):
+    def test_shelf_crud_and_membership(self):
+        with db.db() as conn:
+            nid = novels.upsert_novel(conn, title="书甲")
+            sid = novels.create_shelf(conn, "玄幻")
+            self.assertEqual(novels.get_shelf(conn, sid)["name"], "玄幻")
+            with self.assertRaises(novels.NovelError):
+                novels.create_shelf(conn, "玄幻")
+            with self.assertRaises(novels.NovelError):
+                novels.create_shelf(conn, "   ")
+            novels.rename_shelf(conn, sid, "玄幻精选")
+            self.assertEqual(novels.get_shelf(conn, sid)["name"], "玄幻精选")
+
+            novels.set_novel_shelf(conn, nid, sid)
+            self.assertEqual(novels.list_novels(conn, sid)[0]["id"], nid)
+            self.assertEqual(novels.list_novels(conn, None), [])
+            shelves = novels.list_shelves(conn)
+            self.assertEqual(shelves[0]["book_count"], 1)
+            self.assertEqual(novels.list_novels(conn, "all")[0]["shelf_id"], sid)
+
+            novels.set_novel_shelf(conn, nid, None)
+            self.assertEqual(novels.list_novels(conn, sid), [])
+            self.assertEqual(novels.list_novels(conn, None)[0]["id"], nid)
+
+            with self.assertRaises(novels.NovelError):
+                novels.set_novel_shelf(conn, nid, 999)
+
+    def test_delete_shelf_keeps_books_at_root(self):
+        with db.db() as conn:
+            nid = novels.upsert_novel(conn, title="书乙")
+            sid = novels.create_shelf(conn, "待读")
+            novels.set_novel_shelf(conn, nid, sid)
+            novels.delete_shelf(conn, sid)
+            self.assertIsNone(novels.get_shelf(conn, sid))
+            row = novels.get_novel(conn, nid)
+            self.assertIsNotNone(row)
+            self.assertIsNone(row["shelf_id"])
+
+
+class NovelShelfRouteTest(NovelTestBase):
+    def setUp(self):
+        super().setUp()
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app)
+        self.client.__enter__()
+        with db.db() as conn:
+            self.shelf_id = novels.create_shelf(conn, "玄幻")
+            self.in_id = novels.upsert_novel(conn, title="架内书")
+            self.root_id = novels.upsert_novel(conn, title="散书")
+            novels.set_novel_shelf(conn, self.in_id, self.shelf_id)
+
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        super().tearDown()
+
+    def test_home_shows_shelves_and_root_books_as_siblings(self):
+        r = self.client.get("/novels")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('href="/novels/shelves/%d"' % self.shelf_id, r.text)
+        self.assertIn('data-shelf-drop="%d"' % self.shelf_id, r.text)
+        self.assertIn('data-open-shelf-dialog', r.text)
+        # 根级只放散书，架内书不重复出现在根级
+        self.assertIn("散书", r.text)
+        self.assertNotIn("架内书", r.text)
+        self.assertIn('draggable="true"', r.text)
+        self.assertIn('data-novel-id="%d"' % self.root_id, r.text)
+
+    def test_shelf_page_lists_only_its_books(self):
+        r = self.client.get(f"/novels/shelves/{self.shelf_id}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("架内书", r.text)
+        self.assertNotIn("散书", r.text)
+        self.assertIn(f'action="/novels/shelves/{self.shelf_id}/rename"', r.text)
+        self.assertIn(f'action="/novels/shelves/{self.shelf_id}/delete"', r.text)
+        self.assertIn('data-shelf-drop=""', r.text)
+        self.assertEqual(self.client.get("/novels/shelves/999", follow_redirects=False).status_code, 303)
+
+    def test_create_rename_and_delete_shelf(self):
+        r = self.client.post("/novels/shelves", data={"name": "待读"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("/novels/shelves/", r.headers["location"])
+        new_id = int(r.headers["location"].split("/shelves/")[1].split("?")[0])
+        # 重名被拦下并带错误
+        r = self.client.post("/novels/shelves", data={"name": "待读"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("error=", r.headers["location"])
+
+        r = self.client.post(f"/novels/shelves/{new_id}/rename", data={"name": "已读"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            self.assertEqual(novels.get_shelf(conn, new_id)["name"], "已读")
+
+        r = self.client.post(f"/novels/shelves/{self.shelf_id}/delete",
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            self.assertIsNone(novels.get_shelf(conn, self.shelf_id))
+            self.assertIsNone(novels.get_novel(conn, self.in_id)["shelf_id"])
+
+    def test_move_novel_between_root_and_shelf(self):
+        # JSON：散书移入书架
+        r = self.client.post(f"/novels/{self.root_id}/shelf",
+                             json={"shelf_id": self.shelf_id},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["shelf_id"], self.shelf_id)
+        self.assertEqual(body["shelf_name"], "玄幻")
+        # JSON：架内书移出书架
+        r = self.client.post(f"/novels/{self.root_id}/shelf", json={"shelf_id": None},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIsNone(r.json()["shelf_id"])
+        # 表单兜底：带 back 回原页
+        r = self.client.post(f"/novels/{self.root_id}/shelf",
+                             data={"shelf_id": str(self.shelf_id),
+                                   "back": f"/novels/{self.root_id}"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertTrue(r.headers["location"].startswith(f"/novels/{self.root_id}?"))
+        with db.db() as conn:
+            self.assertEqual(novels.get_novel(conn, self.root_id)["shelf_id"], self.shelf_id)
+        # 不存在的书架返回 400
+        r = self.client.post(f"/novels/{self.root_id}/shelf", json={"shelf_id": 999},
+                             headers={"Accept": "application/json"})
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(r.json()["ok"])
+
+    def test_detail_shows_shelf_breadcrumb_and_move_form(self):
+        r = self.client.get(f"/novels/{self.in_id}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(f'href="/novels/shelves/{self.shelf_id}"', r.text)
+        self.assertIn("移动书架", r.text)
+        self.assertIn(f'action="/novels/{self.in_id}/shelf"', r.text)
+
+
 class ImportScriptTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

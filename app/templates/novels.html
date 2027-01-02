@@ -13,6 +13,7 @@
   </div>
   <div class="head-actions">
     <a class="btn task-entry" href="/novels/imports">导入任务{% if novel_import_active_count %}<span class="btn-badge" title="正在进行 {{ novel_import_active_count }} 个导入任务">{{ novel_import_active_count }}</span>{% endif %}</a>
+    <button class="btn" type="button" data-open-shelf-dialog>＋ 新建书架</button>
     <a class="btn primary" href="/novels/import">＋ 导入书籍</a>
   </div>
 </div>
@@ -29,37 +30,75 @@
 </a>
 {% endfor %}
 
-{% if novels %}
-<div class="shelf">
-  {% for n in novels %}
-  <a class="shelf-book" href="/novels/{{ n.id }}" title="打开《{{ n.title }}》">
-    <div class="shelf-cover">
-      {% if n.cover_path %}
-      <img src="/novels/{{ n.id }}/cover?v={{ cover_v(n) }}" alt="《{{ n.title }}》封面" loading="lazy">
-      {% else %}
-      <div class="shelf-cover-fallback">
-        <span class="shelf-cover-title">{{ n.title }}</span>
-        <span class="shelf-cover-author">{{ n.author or '佚名' }}</span>
+{% if shelves %}
+<section class="shelf-section">
+  <div class="shelf-section-head">
+    <h2>书架</h2>
+    <span class="muted">{{ shelves|length }} 个 · 把小说拖到书架上就能收纳</span>
+  </div>
+  <div class="shelf-folders">
+    {% for s in shelves %}
+    <a class="shelf-folder" href="/novels/shelves/{{ s.id }}" data-shelf-drop="{{ s.id }}"
+       title="打开书架「{{ s.name }}」，也可以把书拖到这里">
+      <div class="shelf-folder-covers{% if not s.cover_novels %} is-empty{% endif %}">
+        {% for cn in s.cover_novels %}
+        <img class="folder-cover cover-{{ loop.index }}" src="/novels/{{ cn.id }}/cover?v={{ cover_v(cn) }}" alt="" loading="lazy">
+        {% endfor %}
+        {% if not s.cover_novels %}
+        <span class="folder-empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+        </span>
+        {% endif %}
       </div>
-      {% endif %}
-      {% if n.last_chapter_idx %}
-      <span class="shelf-progress">读到 第 {{ n.last_chapter_idx }} 章</span>
-      {% endif %}
-    </div>
-    <div class="shelf-info">
-      <div class="shelf-title">{{ n.title }}</div>
-      <div class="shelf-author">{{ n.author or '佚名' }}</div>
-      <div class="shelf-meta muted">{{ n.chapter_count }} 章 · {{ n.total_words }} 字</div>
-    </div>
-  </a>
-  {% endfor %}
-</div>
-{% else %}
-<div class="empty-state">
-  <p>书架还是空的。</p>
-  <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取。</p>
-</div>
+      <div class="shelf-folder-info">
+        <div class="shelf-folder-name">{{ s.name }}</div>
+        <div class="shelf-folder-count muted">{{ s.book_count }} 本</div>
+      </div>
+    </a>
+    {% endfor %}
+  </div>
+</section>
 {% endif %}
+
+<section class="shelf-section">
+  <div class="shelf-section-head">
+    <h2>{{ '未分类' if shelves else '全部小说' }}</h2>
+    <span class="muted">{{ novels|length }} 本{% if shelves and novels %} · 把书拖到上面的书架可收纳{% endif %}</span>
+  </div>
+  {% if novels %}
+  <div class="shelf">
+    {% for n in novels %}
+    {% set drag = true %}
+    {% include "_novel_card.html" %}
+    {% endfor %}
+  </div>
+  {% elif shelves %}
+  <div class="shelf-drop-root" data-shelf-drop="">
+    <span class="shelf-drop-root-icon" aria-hidden="true">＋</span>
+    <span>把书架里的书拖到这里，就移出书架、放回未分类</span>
+  </div>
+  {% else %}
+  <div class="empty-state">
+    <p>书架还是空的。</p>
+    <p class="muted">点右上角「导入书籍」，填一本书的目录页链接就可以开始抓取；也可以先新建书架分类收纳。</p>
+  </div>
+  {% endif %}
+</section>
+
+<dialog class="shelf-dialog" data-shelf-dialog>
+  <form class="shelf-dialog-form" method="post" action="/novels/shelves">
+    <h2>新建书架</h2>
+    <div class="import-field">
+      <label for="shelf-name">书架名称</label>
+      <input id="shelf-name" type="text" name="name" maxlength="40" required
+             autocomplete="off" placeholder="例如：玄幻 / 待读 / 经典">
+    </div>
+    <div class="shelf-dialog-actions">
+      <button class="btn" type="button" data-close-shelf-dialog>取消</button>
+      <button class="btn primary" type="submit">创建书架</button>
+    </div>
+  </form>
+</dialog>
 {% endblock %}
 
 {% block scripts %}

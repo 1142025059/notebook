@@ -739,6 +739,14 @@ CREATE INDEX IF NOT EXISTS idx_daily_slots_day
 -- 小说：一本书（novels）挂章节（novel_chapters），idx 从 1 连续递增。
 -- 封面落盘 data/files/novels/<id>/，cover_path 存相对路径；
 -- last_chapter_idx 记读到第几章（0 表示还没读过）。
+-- shelf_id 为空表示散书（和书架同级），否则挂在某个书架下（两层结构：书架 → 小说）。
+CREATE TABLE IF NOT EXISTS novel_shelves (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS novels (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     title            TEXT NOT NULL,
@@ -747,6 +755,7 @@ CREATE TABLE IF NOT EXISTS novels (
     cover_path       TEXT NOT NULL DEFAULT '',
     cover_style      INTEGER NOT NULL DEFAULT -1,
     source_url       TEXT NOT NULL DEFAULT '',
+    shelf_id         INTEGER REFERENCES novel_shelves(id) ON DELETE SET NULL,
     last_chapter_idx INTEGER NOT NULL DEFAULT 0,
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL
@@ -896,6 +905,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
     _migrate_ai_provider_models(conn)
     _migrate_novel_cover_style(conn)
     _migrate_novel_import_multi_site(conn)
+    _migrate_novel_shelves(conn)
+
+
+def _migrate_novel_shelves(conn: sqlite3.Connection) -> None:
+    """小说书架两层结构：老库 novels 补 shelf_id 列（NULL = 散书，与书架同级）。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(novels)")}
+    if cols and "shelf_id" not in cols:
+        conn.execute(
+            "ALTER TABLE novels ADD COLUMN shelf_id INTEGER REFERENCES novel_shelves(id) "
+            "ON DELETE SET NULL"
+        )
 
 
 def _migrate_novel_import_multi_site(conn: sqlite3.Connection) -> None:
