@@ -299,6 +299,9 @@ class ImportRouteTest(ImportBase):
         self.assertIn('value="overwrite"', r.text)
         self.assertIn("开始导入", r.text)
         self.assertIn('href="/novels">‹ 返回书架</a>', r.text)
+        # 和导入任务页一致：直接用页头标题 + 返回按钮，不再放多余的面包屑
+        self.assertNotIn('class="breadcrumb"', r.text)
+        self.assertIn('class="page-head"', r.text)
 
     def test_create_job_redirects_to_progress_and_status_json(self):
         r = self.client.post("/novels/imports", data={
