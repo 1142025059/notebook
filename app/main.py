@@ -83,6 +83,7 @@ from .ai.review_debate import (MAX_USER_CHARS as MAX_DEBATE_CHARS,
                                stream_turn as stream_debate_turn)
 from .api import router as api_router
 from . import daily as daily_service
+from . import novel_import
 from . import novels as novel_service
 from . import gallery as gallery_service
 from . import mcp_admin
@@ -210,6 +211,8 @@ async def lifespan(_: FastAPI):
         promptgen_service.sync_wh40k_defaults(conn)
         # 只补不删：往已有槽位里追加后来新增的示例片段（例如新的风格）
         promptgen_service.sync_extra_fragments(conn)
+        # 上次进程退出时没跑完的小说导入任务已无法继续，标成失败并提示重新发起
+        novel_import.mark_interrupted(conn)
     _start_rag_warmup()
     yield
 
@@ -7565,7 +7568,73 @@ def daily_slot_delete(slot_id: int):
 def novels_home(request: Request):
     with db() as conn:
         books = novel_service.list_novels(conn)
-    return page(request, "novels.html", novels=books)
+        active_job = novel_import.active_job(conn)
+        recent_jobs = novel_import.recent_jobs(conn, limit=3)
+    return page(request, "novels.html", novels=books, active_job=active_job,
+                recent_jobs=recent_jobs, form_url=request.query_params.get("url", ""),
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.post("/novels/imports")
+def novel_import_create(request: Request, url: str = Form(""), mode: str = Form("skip")):
+    """提交整本书导入：落一条任务记录后起后台线程，页面跳到任务进度页。"""
+    book_url = (url or "").strip()
+    if not book_url:
+        return redirect("/novels?" + urlencode({"error": "请填写书页链接"}))
+    with db() as conn:
+        active = novel_import.active_job(conn)
+        if active is not None:
+            return redirect(f"/novels/imports/{active['id']}?" + urlencode(
+                {"error": "已有一个导入任务正在进行，等它结束或先取消再提交"}))
+        try:
+            job_id = novel_import.create_job(conn, book_url, mode)
+        except novel_import.NovelImportError as exc:
+            return redirect("/novels?" + urlencode({"error": str(exc), "url": book_url}))
+    novel_import.spawn_job(job_id)
+    return redirect(f"/novels/imports/{job_id}")
+
+
+@app.get("/novels/imports/{job_id}")
+def novel_import_page(request: Request, job_id: int):
+    with db() as conn:
+        job = novel_import.get_job(conn, job_id)
+        if job is None:
+            return redirect("/novels")
+        novel = novel_service.get_novel(conn, job["novel_id"]) if job["novel_id"] else None
+    return page(request, "novel_import.html", job=job, novel=novel,
+                failed_detail=novel_import.parse_failed_detail(job["failed_detail"]),
+                note=request.query_params.get("note", ""),
+                error=request.query_params.get("error", ""))
+
+
+@app.get("/novels/imports/{job_id}/status")
+def novel_import_status(job_id: int):
+    with db() as conn:
+        job = novel_import.get_job(conn, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="导入任务不存在")
+    return JSONResponse(novel_import.job_payload(job))
+
+
+@app.post("/novels/imports/{job_id}/cancel")
+def novel_import_cancel(job_id: int):
+    with db() as conn:
+        job = novel_import.get_job(conn, job_id)
+    if job is None:
+        return redirect("/novels")
+    if job["status"] in ("pending", "running"):
+        if novel_import.request_cancel(job_id):
+            with db() as conn:
+                novel_import.update_job(conn, job_id, message="正在停止…")
+            return redirect(f"/novels/imports/{job_id}?" + urlencode(
+                {"note": "正在停止，已经抓到的章节会保留"}))
+        # 找不到运行线程（例如进程刚重启）时直接落成已取消，避免卡在运行中
+        with db() as conn:
+            novel_import.update_job(conn, job_id, status="cancelled",
+                                    message="已取消", finished_at=now())
+        return redirect(f"/novels/imports/{job_id}?" + urlencode({"note": "已取消"}))
+    return redirect(f"/novels/imports/{job_id}")
 
 
 @app.get("/novels/{novel_id}")

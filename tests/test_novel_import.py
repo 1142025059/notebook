@@ -1,0 +1,374 @@
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode
+
+import app.db as db
+import app.novels as novels
+import app.novel_import as ni
+from app.db import ROOT
+
+BOOK_URL = "https://example.com/book"
+
+
+def make_index(chapter_titles):
+    links = "".join(
+        f'<li><a href="{BOOK_URL}/{i}.html">{title}</a></li>'
+        for i, title in enumerate(chapter_titles, 1)
+    )
+    return (
+        '<h1 class="book-title">导入之书</h1>'
+        '<div class="book-meta">作者：<a href="/author/a" title="作品集">作者甲</a></div>'
+        '<div class="book-intro"><p>这是一段用来测试的简介。</p></div>'
+        f'<ul id="toc-list">{links}</ul>'
+    )
+
+
+def make_chapter(title, seed="正文"):
+    paras = [
+        f"{title} 的第 {i} 段，{seed}内容需要足够长才能通过字数校验。" * 3
+        for i in range(1, 6)
+    ]
+    body = "<br />".join(paras)
+    return (
+        f'<div class="neirong" id="neirong"><p>{body}</p></div>'
+        f'<h1 class="chapter-title">{title}</h1>'
+    )
+
+
+class FakeResponse:
+    def __init__(self, text, status=200):
+        self.text = text
+        self.status_code = status
+        self.encoding = "utf-8"
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+class FakeClient:
+    def __init__(self, pages, fail_urls=(), on_get=None):
+        self.pages = pages
+        self.fail_urls = set(fail_urls)
+        self.on_get = on_get
+        self.requested = []
+        self.closed = False
+
+    def get(self, url):
+        self.requested.append(url)
+        if self.on_get:
+            self.on_get(url)
+        if url in self.fail_urls:
+            raise RuntimeError("模拟网络错误")
+        return FakeResponse(self.pages[url])
+
+    def close(self):
+        self.closed = True
+
+
+class ImportBase(unittest.TestCase):
+    def setUp(self):
+        (ROOT / "data").mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=str(ROOT / "data"))
+        base = Path(self.tmp.name)
+        self.db_patch = patch.object(db, "DB_PATH", base / "test.db")
+        self.files_patch = patch.object(novels, "FILES_DIR", base / "novels")
+        self.db_patch.start()
+        self.files_patch.start()
+        db.init_db()
+
+    def tearDown(self):
+        self.files_patch.stop()
+        self.db_patch.stop()
+        self.tmp.cleanup()
+
+    def make_pages(self, titles, seed="正文", override=None):
+        pages = {BOOK_URL: make_index(titles)}
+        for i, title in enumerate(titles, 1):
+            pages[f"{BOOK_URL}/{i}.html"] = make_chapter(title, seed)
+        if override:
+            pages.update(override)
+        return pages
+
+    def new_job(self, mode="skip", url=BOOK_URL):
+        with db.db() as conn:
+            return ni.create_job(conn, url, mode)
+
+
+class ImportWorkerTest(ImportBase):
+    def test_whole_book_added_and_cover_generated(self):
+        job_id = self.new_job()
+        titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
+        client = FakeClient(self.make_pages(titles))
+        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            chapters = novels.list_chapters(conn, novel["id"])
+        self.assertEqual(job["status"], "done")
+        self.assertEqual((job["total"], job["done"], job["added"], job["updated"],
+                          job["skipped"], job["failed"]), (3, 3, 3, 0, 0, 0))
+        self.assertIn("导入完成：新增 3 章", job["message"])
+        self.assertEqual(job["title"], "导入之书")
+        self.assertEqual(novel["source_url"], BOOK_URL)
+        self.assertEqual([c["title"] for c in chapters], titles)
+        self.assertTrue((ROOT / novel["cover_path"]).is_file())
+        self.assertTrue(client.closed)
+
+    def test_skip_mode_does_not_refetch_existing_chapters(self):
+        titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
+        first = FakeClient(self.make_pages(titles, seed="旧"))
+        ni.run_job(self.new_job("skip"), delay=0, client_factory=lambda: first)
+
+        job_id = self.new_job("skip")
+        changed = self.make_pages(titles, seed="新")
+        second = FakeClient(changed)
+        ni.run_job(job_id, delay=0, client_factory=lambda: second)
+
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            content = novels.get_chapter(conn, novel["id"], 1)["content"]
+        self.assertEqual(second.requested, [BOOK_URL])
+        self.assertEqual((job["status"], job["done"], job["added"], job["updated"],
+                          job["skipped"], job["failed"]), ("done", 3, 0, 0, 3, 0))
+        self.assertIn("旧", content)
+        self.assertNotIn("新", content)
+
+    def test_overwrite_mode_refetches_and_updates_content(self):
+        titles = ["第一章 开始", "第二章 继续"]
+        ni.run_job(self.new_job("skip"), delay=0,
+                   client_factory=lambda: FakeClient(self.make_pages(titles, seed="旧")))
+        job_id = self.new_job("overwrite")
+        client = FakeClient(self.make_pages(titles, seed="新"))
+        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            content = novels.get_chapter(conn, novel["id"], 1)["content"]
+        self.assertEqual(client.requested, [BOOK_URL, f"{BOOK_URL}/1.html", f"{BOOK_URL}/2.html"])
+        self.assertEqual((job["status"], job["updated"], job["added"], job["skipped"]),
+                         ("done", 2, 0, 0))
+        self.assertIn("新", content)
+        self.assertNotIn("旧", content)
+
+    def test_failed_chapter_recorded_and_resume_only_fetches_missing(self):
+        titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
+        job_id = self.new_job("skip")
+        failing = FakeClient(self.make_pages(titles), fail_urls=[f"{BOOK_URL}/2.html"])
+        ni.run_job(job_id, delay=0, client_factory=lambda: failing)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            idxs = [c["idx"] for c in novels.list_chapters(conn, novel["id"])]
+        self.assertEqual(job["status"], "done")
+        self.assertEqual((job["done"], job["added"], job["failed"]), (3, 2, 1))
+        self.assertEqual(idxs, [1, 3])
+        detail = ni.parse_failed_detail(job["failed_detail"])
+        self.assertEqual(detail[0]["idx"], 2)
+
+        # 重新提交并选 skip：只补抓缺失的第 2 章
+        job2 = self.new_job("skip")
+        retry = FakeClient(self.make_pages(titles))
+        ni.run_job(job2, delay=0, client_factory=lambda: retry)
+        with db.db() as conn:
+            job2_row = ni.get_job(conn, job2)
+            idxs = [c["idx"] for c in novels.list_chapters(conn, novel["id"])]
+        self.assertEqual(retry.requested, [BOOK_URL, f"{BOOK_URL}/2.html"])
+        self.assertEqual((job2_row["status"], job2_row["added"], job2_row["skipped"],
+                          job2_row["failed"]), ("done", 1, 2, 0))
+        self.assertEqual(idxs, [1, 2, 3])
+
+    def test_consecutive_failures_abort_job(self):
+        titles = ["第一章", "第二章", "第三章"]
+        pages = self.make_pages(titles)
+        fails = [f"{BOOK_URL}/1.html", f"{BOOK_URL}/2.html", f"{BOOK_URL}/3.html"]
+        job_id = self.new_job()
+        with patch.object(ni, "MAX_CONSECUTIVE_FAILURES", 2):
+            ni.run_job(job_id, delay=0,
+                       client_factory=lambda: FakeClient(pages, fail_urls=fails))
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("连续 2 章抓取失败", job["message"])
+        self.assertEqual(job["failed"], 2)
+        self.assertEqual(job["done"], 2)
+
+    def test_cancel_keeps_already_written_chapters(self):
+        titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
+        pages = self.make_pages(titles)
+        job_id = self.new_job()
+        event = threading.Event()
+
+        def on_get(url):
+            if url == f"{BOOK_URL}/1.html":
+                event.set()  # 第 1 章抓到后请求取消；下一轮循环开头生效
+
+        client = FakeClient(pages, on_get=on_get)
+        ni.run_job(job_id, delay=0, client_factory=lambda: client, cancel_event=event)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            idxs = [c["idx"] for c in novels.list_chapters(conn, job["novel_id"])]
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual((job["done"], job["added"]), (1, 1))
+        self.assertIn("已取消", job["message"])
+        self.assertEqual(idxs, [1])
+        self.assertNotIn(f"{BOOK_URL}/2.html", client.requested)
+
+    def test_index_failure_marks_job_failed(self):
+        job_id = self.new_job()
+        client = FakeClient({}, fail_urls=[BOOK_URL])
+        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("导入失败", job["message"])
+        self.assertIn("抓取失败", job["message"])
+
+    def test_mark_interrupted_closes_stale_jobs(self):
+        running = self.new_job()
+        done = self.new_job()
+        with db.db() as conn:
+            ni.update_job(conn, running, status="running")
+            ni.update_job(conn, done, status="done")
+            changed = ni.mark_interrupted(conn)
+            self.assertEqual(changed, 1)
+            self.assertEqual(ni.get_job(conn, running)["status"], "failed")
+            self.assertIn("中断", ni.get_job(conn, running)["message"])
+            self.assertEqual(ni.get_job(conn, done)["status"], "done")
+
+
+class ImportRouteTest(ImportBase):
+    def setUp(self):
+        super().setUp()
+        from fastapi.testclient import TestClient
+        from app.main import app
+        self.client = TestClient(app)
+        self.client.__enter__()
+        self.spawn_patch = patch.object(ni, "spawn_job", lambda *a, **k: None)
+        self.spawn_patch.start()
+
+    def tearDown(self):
+        self.spawn_patch.stop()
+        self.client.__exit__(None, None, None)
+        super().tearDown()
+
+    def test_shelf_has_import_form(self):
+        r = self.client.get("/novels")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('action="/novels/imports"', r.text)
+        self.assertIn('name="mode"', r.text)
+        self.assertIn("导入整本书", r.text)
+
+    def test_create_job_redirects_to_progress_and_status_json(self):
+        r = self.client.post("/novels/imports", data={
+            "url": BOOK_URL + "/#top", "mode": "skip",
+        }, follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"], "/novels/imports/1")
+        with db.db() as conn:
+            job = ni.get_job(conn, 1)
+        self.assertEqual(job["url"], BOOK_URL)
+        self.assertEqual(job["mode"], "skip")
+        self.assertEqual(job["status"], "pending")
+
+        page = self.client.get("/novels/imports/1")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("排队中", page.text)
+        self.assertIn("data-import-job=\"1\"", page.text)
+        self.assertIn("停止任务", page.text)
+
+        status = self.client.get("/novels/imports/1/status")
+        self.assertEqual(status.status_code, 200)
+        data = status.json()
+        self.assertEqual(data["status"], "pending")
+        self.assertEqual(data["percent"], 0)
+        self.assertEqual(data["failed_detail"], [])
+
+    def test_only_one_active_job_and_invalid_url(self):
+        first = self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                                 follow_redirects=False)
+        self.assertEqual(first.status_code, 303)
+        second = self.client.post("/novels/imports", data={"url": "https://example.com/other",
+                                                           "mode": "skip"},
+                                  follow_redirects=False)
+        self.assertEqual(second.status_code, 303)
+        self.assertIn("/novels/imports/1", second.headers["location"])
+        self.assertIn("error=", second.headers["location"])
+        with db.db() as conn:
+            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
+
+        r = self.client.post("/novels/imports", data={"url": "ftp://x", "mode": "skip"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("/novels/imports/1", r.headers["location"])
+        # 把进行中的任务结束掉，再验证非法链接报错回书架
+        with db.db() as conn:
+            ni.update_job(conn, 1, status="done")
+        r = self.client.post("/novels/imports", data={"url": "ftp://x", "mode": "skip"},
+                             follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertTrue(r.headers["location"].startswith("/novels?error="))
+        with db.db() as conn:
+            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
+
+    def test_shelf_banner_when_job_active(self):
+        self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                         follow_redirects=False)
+        r = self.client.get("/novels")
+        self.assertIn("正在导入", r.text)
+        self.assertIn("/novels/imports/1", r.text)
+        self.assertIn("disabled", r.text)
+
+    def test_cancel_route(self):
+        self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                         follow_redirects=False)
+        with patch.object(ni, "request_cancel", return_value=True) as cancel:
+            r = self.client.post("/novels/imports/1/cancel", follow_redirects=False)
+            cancel.assert_called_once_with(1)
+        self.assertEqual(r.status_code, 303)
+        self.assertIn("/novels/imports/1", r.headers["location"])
+        with db.db() as conn:
+            self.assertEqual(ni.get_job(conn, 1)["message"], "正在停止…")
+
+    def test_cancel_route_without_worker_marks_cancelled(self):
+        self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                         follow_redirects=False)
+        with patch.object(ni, "request_cancel", return_value=False):
+            r = self.client.post("/novels/imports/1/cancel", follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        with db.db() as conn:
+            job = ni.get_job(conn, 1)
+        self.assertEqual(job["status"], "cancelled")
+        self.assertEqual(job["message"], "已取消")
+
+    def test_terminal_job_page_shows_novel_link_and_failed_list(self):
+        with db.db() as conn:
+            novel_id = novels.upsert_novel(conn, title="导入之书", source_url=BOOK_URL)
+            job_id = ni.create_job(conn, BOOK_URL, "overwrite")
+            ni.update_job(conn, job_id, status="done", title="导入之书", novel_id=novel_id,
+                          total=3, done=3, added=2, failed=1,
+                          failed_detail='[{"idx": 2, "title": "第二章", "error": "超时"}]',
+                          message="导入完成：新增 2 章，失败 1 章")
+        r = self.client.get(f"/novels/imports/{job_id}")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("已完成", r.text)
+        self.assertIn("查看《导入之书》", r.text)
+        self.assertIn("失败章节（1）", r.text)
+        self.assertIn("第二章", r.text)
+        self.assertNotIn("停止任务", r.text)
+
+    def test_missing_job_redirects_and_status_404(self):
+        r = self.client.get("/novels/imports/999", follow_redirects=False)
+        self.assertEqual(r.status_code, 303)
+        self.assertEqual(r.headers["location"], "/novels")
+        self.assertEqual(self.client.get("/novels/imports/999/status").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

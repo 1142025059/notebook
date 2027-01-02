@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui %}
+
+{% block title %}导入任务 #{{ job.id }} · 小说 · Notebook{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/static/novels.css?v={{ static_v('novels.css') }}">
+{% endblock %}
+{% block content %}
+{% set status_text = {'pending': '排队中', 'running': '抓取中', 'done': '已完成', 'failed': '失败', 'cancelled': '已取消'} %}
+{% set percent = (job.done * 100 // job.total) if job.total else 0 %}
+<div class="breadcrumb">
+  <a href="/novels">小说</a>
+  <span>/</span>
+  <span>导入任务 #{{ job.id }}</span>
+</div>
+
+{{ ui.toasts([('ok', note), ('err', error)]) }}
+
+<section class="card import-card" data-import-job="{{ job.id }}" data-job-status="{{ job.status }}">
+  <div class="import-head">
+    <div class="import-head-main">
+      <h1>{% if job.title %}《{{ job.title }}》{% else %}正在读取目录…{% endif %}</h1>
+      <div class="import-url muted">{{ job.url }}</div>
+    </div>
+    <span class="import-status import-status-{{ job.status }}">{{ status_text.get(job.status, job.status) }}</span>
+  </div>
+
+  <div class="import-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100"
+       aria-valuenow="{{ percent }}" data-job-bar>
+    <span data-job-progress style="width: {{ percent }}%"></span>
+  </div>
+  <div class="import-progress-meta">
+    <span>已处理 <b data-job-done>{{ job.done }}</b> / <b data-job-total>{{ job.total or '…' }}</b> 章</span>
+    <span data-job-percent>{{ percent }}%</span>
+  </div>
+
+  <div class="import-stats">
+    <div class="import-stat">
+      <span class="import-stat-num" data-job-added>{{ job.added }}</span>
+      <span class="import-stat-label">新增</span>
+    </div>
+    <div class="import-stat">
+      <span class="import-stat-num" data-job-updated>{{ job.updated }}</span>
+      <span class="import-stat-label">更新</span>
+    </div>
+    <div class="import-stat">
+      <span class="import-stat-num" data-job-skipped>{{ job.skipped }}</span>
+      <span class="import-stat-label">跳过（已存在）</span>
+    </div>
+    <div class="import-stat">
+      <span class="import-stat-num" data-job-failed>{{ job.failed }}</span>
+      <span class="import-stat-label">失败</span>
+    </div>
+  </div>
+  <div class="import-mode muted">
+    重复章节处理：{{ '跳过已存在章节' if job.mode == 'skip' else '重新抓取并覆盖' }}
+  </div>
+
+  {% if job.status in ('pending', 'running') %}
+  <div class="import-current muted" data-job-current>
+    {% if job.current_idx %}正在处理：第 {{ job.current_idx }} 章 · {{ job.current_title }}{% else %}{{ job.message or '准备中…' }}{% endif %}
+  </div>
+  {% endif %}
+
+  <div class="import-message{% if job.status == 'failed' %} is-error{% endif %}" data-job-message>
+    {{ job.message or ('任务进行中，页面会自动刷新进度…' if job.status in ('pending', 'running') else '') }}
+  </div>
+
+  <div class="import-actions">
+    {% if job.status in ('pending', 'running') %}
+    <form method="post" action="/novels/imports/{{ job.id }}/cancel"
+          data-confirm="停止这个导入任务？已经抓到的章节会保留。">
+      <button class="btn danger" type="submit">停止任务</button>
+    </form>
+    <span class="muted import-auto-hint">进度会自动刷新，关掉页面任务也会在后台继续</span>
+    {% endif %}
+    {% if novel %}
+    <a class="btn primary" href="/novels/{{ novel.id }}">查看《{{ novel.title }}》</a>
+    {% endif %}
+    <a class="btn" href="/novels">返回书架</a>
+  </div>
+
+  {% if failed_detail %}
+  <div class="import-failed">
+    <h2>失败章节（{{ failed_detail|length }}）</h2>
+    <ul>
+      {% for item in failed_detail %}
+      <li>第 {{ item.idx }} 章 · {{ item.title }}：<span class="muted">{{ item.error }}</span></li>
+      {% endfor %}
+    </ul>
+    <p class="muted">重新提交同一个链接并选择「跳过已存在章节」，只会补抓失败或缺失的章节。</p>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}
+{% block scripts %}
+<script src="/static/novels.js?v={{ static_v('novels.js') }}" defer></script>
+{% endblock %}

@@ -13,14 +13,14 @@
    `data/files/novels/<id>/cover.jpg`；
 5. 幂等入库：同一 source_url 复用同一本书，章节按 (novel_id, idx) upsert。
 
+抓取与清洗规则和网页版「整本书导入」共用 app/novel_import.py，本脚本保留
+「只抓前 N 章、全部通过才写库」的严格模式；整本书后台导入走网页。
 抓取走直连（trust_env=False），不受本机代理环境变量影响。
 """
 import argparse
-import shutil
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -30,45 +30,13 @@ import httpx  # noqa: E402
 
 from app import novels as novel_service  # noqa: E402
 from app.db import db, init_db  # noqa: E402
-
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
-    ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "zh-CN,zh;q=0.9",
-}
-# 正文明令禁止残留的站点标识（validate_chapter_text 之外再兜一层）
-FORBIDDEN_FRAGMENTS = ("51shucheng", "无忧书城", "adsbygoogle", "<script", "本章未完")
-
-
-def canonical_url(url: str) -> str:
-    url = (url or "").strip()
-    parts = urlsplit(url)
-    path = parts.path.rstrip("/")
-    return urlunsplit((parts.scheme or "https", parts.netloc, path, "", ""))
-
-
-def fetch_html(client: httpx.Client, url: str, retries: int = 3, backoff: float = 1.0) -> str:
-    """抓一页 HTML；网络错误 / 5xx 自动重试。"""
-    last_error: Exception | None = None
-    for attempt in range(1, retries + 1):
-        try:
-            resp = client.get(url)
-            resp.raise_for_status()
-            if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
-                resp.encoding = "utf-8"
-            return resp.text
-        except Exception as exc:  # noqa: BLE001 - 统一转成可读错误
-            last_error = exc
-            if attempt < retries:
-                time.sleep(backoff * attempt)
-    raise RuntimeError(f"抓取失败（{retries} 次重试）：{url}：{last_error}")
-
-
-def _normalize_title(text: str) -> str:
-    return "".join((text or "").split())
+from app.novel_import import (  # noqa: E402
+    FORBIDDEN_FRAGMENTS,
+    HEADERS,
+    canonical_url,
+    fetch_html,
+    normalize_title,
+)
 
 
 def fetch_chapters(client: httpx.Client, index_chapters: list[dict], limit: int,
@@ -85,7 +53,7 @@ def fetch_chapters(client: httpx.Client, index_chapters: list[dict], limit: int,
                 raise RuntimeError("页面里找不到正文容器 #neirong")
             cleaned = novel_service.clean_chapter_text(parsed["raw_text"])
             page_title = parsed["title"] or toc_title
-            if _normalize_title(page_title) != _normalize_title(toc_title):
+            if normalize_title(page_title) != normalize_title(toc_title):
                 raise RuntimeError(
                     f"章节页标题与目录不一致：目录「{toc_title}」 / 页面「{page_title}」"
                 )
@@ -124,7 +92,7 @@ def validate_batch(chapters: list[dict], expected_count: int) -> list[str]:
     urls = [c["url"] for c in chapters]
     if len(set(urls)) != len(urls):
         problems.append("存在重复的章节地址")
-    titles = [_normalize_title(c["title"]) for c in chapters]
+    titles = [normalize_title(c["title"]) for c in chapters]
     if len(set(titles)) != len(titles):
         problems.append("存在重复的章节标题")
     for c in chapters:
@@ -136,32 +104,6 @@ def validate_batch(chapters: list[dict], expected_count: int) -> list[str]:
                 f"第 {c['idx']} 章清洗后字数异常（原文 {c['raw_chars']} → {c['word_count']}）"
             )
     return problems
-
-
-def ensure_cover(conn, novel_id: int, title: str, author: str, tagline: str,
-                 cover_src: str = "", refresh: bool = False) -> Path:
-    """封面落盘并写回 cover_path；已有封面且不刷新时直接复用。"""
-    row = novel_service.get_novel(conn, novel_id)
-    existing = novel_service.resolve_cover_path(row["cover_path"]) if row else None
-    if existing is not None and not refresh and not cover_src:
-        return existing
-    folder = novel_service.FILES_DIR / str(novel_id)
-    folder.mkdir(parents=True, exist_ok=True)
-    if cover_src:
-        src = Path(cover_src)
-        if not src.is_file():
-            raise RuntimeError(f"封面文件不存在：{cover_src}")
-        ext = src.suffix.lower()
-        if ext not in novel_service.COVER_EXTS:
-            raise RuntimeError("封面只支持 jpg / png / webp")
-        target = folder / f"cover{ext}"
-        shutil.copyfile(src, target)
-    else:
-        target = folder / "cover.jpg"
-        novel_service.generate_cover(target, title, author, tagline)
-    rel = target.relative_to(ROOT).as_posix()
-    novel_service.update_cover(conn, novel_id, rel)
-    return target
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -239,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
             novel_service.upsert_chapter(conn, novel_id, ch["idx"], ch["title"],
                                          ch["content"], ch["url"])
         tagline = (info["description"] or "").splitlines()[0] if info["description"] else ""
-        cover_path = ensure_cover(conn, novel_id, info["title"], info["author"],
-                                  tagline, args.cover, args.refresh_cover)
+        cover_path = novel_service.ensure_cover(conn, novel_id, info["title"], info["author"],
+                                                tagline, args.cover, args.refresh_cover)
 
     # 入库后复核：从库里读回章节数与字数
     with db() as conn:

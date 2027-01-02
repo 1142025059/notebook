@@ -507,3 +507,166 @@ a.reader-pager-link:hover { text-decoration: none; background: var(--reader-hove
 @media (max-width: 560px) {
   .shelf { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 22px 16px; }
 }
+
+/* ---------- 导入书籍 / 导入任务 ---------- */
+.novel-job-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 16px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: var(--radius);
+}
+.novel-job-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px rgba(59, 91, 219, .18);
+  animation: novel-pulse 1.2s ease-in-out infinite;
+}
+@keyframes novel-pulse { 50% { opacity: .35; } }
+.novel-job-link { font-weight: 600; }
+
+.novel-import {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 16px 18px;
+  margin-bottom: 8px;
+}
+.novel-import-fields {
+  flex: 1 1 520px;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.novel-import label {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.novel-import-url { flex: 1 1 320px; min-width: 0; }
+.novel-import-mode { flex: 0 1 248px; min-width: 0; }
+.novel-import-url input,
+.novel-import-mode select { width: 100%; }
+.novel-import .btn { flex: none; }
+.novel-import .btn[disabled] { opacity: .5; cursor: not-allowed; }
+.novel-import-hint { margin: 0 2px 18px; font-size: 12.5px; }
+.novel-jobs-recent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: -8px 2px 18px;
+  font-size: 12px;
+}
+.novel-jobs-recent a { color: var(--muted); }
+.novel-jobs-recent a:hover { color: var(--primary); }
+
+.import-card { padding: 22px 24px 24px; }
+.import-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.import-head-main { min-width: 0; }
+.import-head h1 { margin: 0 0 4px; font-size: 22px; }
+.import-url { font-size: 12.5px; word-break: break-all; }
+.import-status {
+  flex: none;
+  padding: 3px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid transparent;
+  border-radius: 999px;
+}
+.import-status-pending,
+.import-status-running { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-border); }
+.import-status-done { color: var(--good); background: var(--good-soft); }
+.import-status-failed { color: var(--bad); background: var(--bad-soft); }
+.import-status-cancelled { color: var(--muted); background: var(--surface-sunken); border-color: var(--border); }
+
+.import-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+.import-progress span {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--primary), #5c7cfa);
+  transition: width .3s ease;
+}
+.import-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 7px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.import-progress-meta b { color: var(--text); }
+.import-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin: 16px 0 12px;
+}
+.import-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.import-stat-num {
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.import-stat-label { font-size: 12px; color: var(--muted); }
+.import-mode { margin-bottom: 10px; font-size: 12px; }
+.import-current { margin: 10px 0 6px; min-height: 20px; font-size: 13px; }
+.import-message {
+  margin: 8px 0 16px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+.import-message.is-error { color: var(--bad); }
+.import-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.import-auto-hint { font-size: 12px; }
+.import-failed { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); }
+.import-failed h2 { margin: 0 0 8px; font-size: 14px; }
+.import-failed ul { margin: 0 0 10px; padding-left: 20px; font-size: 13px; line-height: 1.8; color: var(--text-2); }
+.import-failed p { margin: 0; font-size: 12.5px; }
+
+@media (max-width: 760px) {
+  .import-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .import-card { padding: 16px 14px 18px; }
+  .import-head { flex-direction: column; gap: 8px; }
+  .novel-import { align-items: stretch; }
+  .novel-import .btn { width: 100%; }
+}

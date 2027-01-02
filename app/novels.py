@@ -516,6 +516,33 @@ def update_cover(conn, novel_id: int, rel_path: str) -> None:
     )
 
 
+def ensure_cover(conn, novel_id: int, title: str, author: str, tagline: str,
+                 cover_src: str = "", refresh: bool = False) -> Path:
+    """封面落盘并写回 cover_path；已有封面且不刷新时直接复用。"""
+    row = get_novel(conn, novel_id)
+    existing = resolve_cover_path(row["cover_path"]) if row else None
+    if existing is not None and not refresh and not cover_src:
+        return existing
+    folder = FILES_DIR / str(novel_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    if cover_src:
+        src = Path(cover_src)
+        if not src.is_file():
+            raise NovelError(f"封面文件不存在：{cover_src}")
+        ext = src.suffix.lower()
+        if ext not in COVER_EXTS:
+            raise NovelError("封面只支持 jpg / png / webp")
+        target = folder / f"cover{ext}"
+        import shutil
+        shutil.copyfile(src, target)
+    else:
+        target = folder / "cover.jpg"
+        generate_cover(target, title, author, tagline)
+    rel = target.relative_to(ROOT).as_posix()
+    update_cover(conn, novel_id, rel)
+    return target
+
+
 # ---------- 封面生成（原站没有封面图时用 Pillow 画一张） ----------
 
 _COVER_SERIF_FONTS = (

@@ -764,6 +764,34 @@ CREATE TABLE IF NOT EXISTS novel_chapters (
     updated_at TEXT NOT NULL,
     UNIQUE (novel_id, idx)
 );
+
+-- 整本书导入任务：网页提交链接后在后台线程逐章抓取，页面按 id 轮询进度。
+-- mode=skip 已存在的章节直接跳过（断点续传）；overwrite 重新抓取并更新。
+-- status: pending / running / done / failed / cancelled。
+CREATE TABLE IF NOT EXISTS novel_import_jobs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    url           TEXT NOT NULL,
+    mode          TEXT NOT NULL DEFAULT 'skip' CHECK (mode IN ('skip', 'overwrite')),
+    status        TEXT NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending', 'running', 'done', 'failed', 'cancelled')),
+    title         TEXT NOT NULL DEFAULT '',
+    novel_id      INTEGER REFERENCES novels(id) ON DELETE SET NULL,
+    total         INTEGER NOT NULL DEFAULT 0,
+    done          INTEGER NOT NULL DEFAULT 0,
+    added         INTEGER NOT NULL DEFAULT 0,
+    updated       INTEGER NOT NULL DEFAULT 0,
+    skipped       INTEGER NOT NULL DEFAULT 0,
+    failed        INTEGER NOT NULL DEFAULT 0,
+    current_idx   INTEGER NOT NULL DEFAULT 0,
+    current_title TEXT NOT NULL DEFAULT '',
+    message       TEXT NOT NULL DEFAULT '',
+    failed_detail TEXT NOT NULL DEFAULT '[]',
+    created_at    TEXT NOT NULL,
+    updated_at    TEXT NOT NULL,
+    finished_at   TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_novel_import_jobs_status
+    ON novel_import_jobs(status, id);
 """
 
 
