@@ -6,6 +6,8 @@
 - 跳过 / 覆盖：`skip` 模式下库里已有的章节不再请求原站（断点续传、补缺）；
   `overwrite` 模式重新抓取并覆盖正文。
 - 单章失败不拖垮整本书：写进 failed_detail 继续往后抓；连续失败达到阈值才中止。
+- 安全提速：小并发预取（同时在途最多 FETCH_WORKERS 个请求），但全局请求启动
+  间隔不小于 delay 秒（默认约 2.5 请求/秒）；遇到 403 / 429 立即停止任务。
 - 同一时间只允许一个导入任务在跑（页面会引导到正在跑的任务）。
 - 取消靠线程事件，已落库的章节保留；服务重启（含开发热重载）时残留的
   pending / running 任务会在启动后自动接着抓（同一任务 id，skip 模式跳过已抓章节）。
@@ -14,6 +16,8 @@
 import json
 import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -31,9 +35,11 @@ HEADERS = {
 }
 # 正文明令禁止残留的站点标识（validate_chapter_text 之外再兜一层）
 FORBIDDEN_FRAGMENTS = ("51shucheng", "无忧书城", "adsbygoogle", "<script", "本章未完")
-DEFAULT_DELAY = 0.2
+DEFAULT_DELAY = 0.4          # 全局最小请求间隔（秒），控制整体速率上限
+FETCH_WORKERS = 3            # 章节预取并发（仅在途请求数，写库仍单线程按顺序）
 MAX_CONSECUTIVE_FAILURES = 10
 ALLOWED_MODES = ("skip", "overwrite")
+RATE_LIMIT_STATUSES = (403, 429)
 
 _JOB_COLUMNS = {
     "title", "novel_id", "total", "done", "added", "updated", "skipped", "failed",
@@ -46,6 +52,43 @@ _threads: dict[int, threading.Thread] = {}
 
 class NovelImportError(RuntimeError):
     """导入任务级别的可读错误。"""
+
+
+class RateLimitError(NovelImportError):
+    """源站返回限流 / 拒绝状态码：任务立刻停止，不再继续发请求。"""
+
+
+class _RateLimiter:
+    """跨线程的请求节流：保证任意两次请求启动至少间隔 interval 秒。"""
+
+    def __init__(self, interval: float):
+        self.interval = max(0.0, float(interval or 0))
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+
+    def wait(self, cancel_event: threading.Event | None = None) -> bool:
+        if self.interval <= 0:
+            return True
+        with self._lock:
+            slot = max(time.monotonic(), self._next_at)
+            self._next_at = slot + self.interval
+        while True:
+            remaining = slot - time.monotonic()
+            if remaining <= 0:
+                return True
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            time.sleep(min(0.05, remaining))
+
+
+def _fetch_entry(client, entry: dict, retries: int, limiter: _RateLimiter,
+                 cancel_event: threading.Event) -> str | None:
+    """线程池里的单章任务：限速后抓取清洗；取消返回 None。"""
+    if cancel_event.is_set():
+        return None
+    if not limiter.wait(cancel_event):
+        return None
+    return fetch_clean_chapter(client, entry, retries=retries)
 
 
 # ---------- 抓取与清洗（与脚本共用） ----------
@@ -71,10 +114,17 @@ def fetch_html(client, url: str, retries: int = 3, backoff: float = 1.0) -> str:
     for attempt in range(1, retries + 1):
         try:
             resp = client.get(url)
+            if resp.status_code in RATE_LIMIT_STATUSES:
+                raise RateLimitError(
+                    f"站点返回 HTTP {resp.status_code}，可能触发了访问限制，任务已停止"
+                    "（稍后可重新导入并选择「跳过已存在章节」继续）"
+                )
             resp.raise_for_status()
             if not resp.encoding or resp.encoding.lower() in ("iso-8859-1", "ascii"):
                 resp.encoding = "utf-8"
             return resp.text
+        except RateLimitError:
+            raise
         except Exception as exc:  # noqa: BLE001 - 统一转成可读错误
             last_error = exc
             if attempt < retries:
@@ -104,6 +154,8 @@ def fetch_clean_chapter(client, entry: dict, retries: int = 3, attempts: int = 2
             if issues:
                 raise NovelImportError("；".join(issues))
             return cleaned
+        except RateLimitError:
+            raise
         except Exception as exc:  # noqa: BLE001
             last_error = exc
             if attempt + 1 < attempts:
@@ -273,9 +325,13 @@ def _cancel_job(job_id: int, counts: dict) -> None:
 
 
 def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
-            timeout: float = 25.0, client_factory=None,
-            cancel_event: threading.Event | None = None) -> None:
-    """执行一个导入任务。正常由后台线程调用；测试里可同步调用并注入假客户端。"""
+            timeout: float = 25.0, workers: int = FETCH_WORKERS,
+            client_factory=None, cancel_event: threading.Event | None = None) -> None:
+    """执行一个导入任务。正常由后台线程调用；测试里可同步调用并注入假客户端。
+
+    delay 是全局最小请求启动间隔（秒），workers 是同时在途的预取请求数；
+    写库和进度更新仍按目录顺序在单线程里完成。
+    """
     cancel_event = cancel_event or threading.Event()
     factory = client_factory or (lambda: _new_client(timeout))
     with db() as conn:
@@ -324,56 +380,87 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
                            total=len(chapters), done=counts["done"],
                            skipped=counts["skipped"], message="正在抓取章节…")
 
-            for entry in chapters:
-                if cancel_event.is_set():
-                    _cancel_job(job_id, counts)
-                    return
-                idx, toc_title = entry["idx"], entry["title"]
+            workers = max(1, int(workers or 1))
+            pending = [
+                entry for entry in chapters
+                if not (mode == "skip" and entry["idx"] in existing)
+            ]
+            limiter = _RateLimiter(delay)
+            inflight: deque = deque()
+            next_pos = 0
+            executor = ThreadPoolExecutor(max_workers=workers,
+                                          thread_name_prefix="novel-fetch")
 
-                if mode == "skip" and idx in existing:
-                    consecutive_failures = 0
-                    continue
+            def submit_more() -> None:
+                nonlocal next_pos
+                while next_pos < len(pending) and len(inflight) < workers:
+                    entry = pending[next_pos]
+                    next_pos += 1
+                    future = executor.submit(
+                        _fetch_entry, client, entry, retries, limiter, cancel_event
+                    )
+                    inflight.append((entry, future))
 
-                try:
-                    content = fetch_clean_chapter(client, entry, retries=retries)
-                except Exception as exc:  # noqa: BLE001 - 单章失败继续，记录到任务里
-                    counts["failed"] += 1
-                    counts["done"] += 1
-                    consecutive_failures += 1
-                    failed_detail.append({
-                        "idx": idx, "title": toc_title, "error": str(exc)[:300],
-                    })
-                    with db() as conn:
-                        update_job(
-                            conn, job_id, done=counts["done"], failed=counts["failed"],
-                            failed_detail=json.dumps(failed_detail, ensure_ascii=False),
-                            current_idx=idx, current_title=toc_title,
-                        )
-                    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
-                        raise NovelImportError(
-                            f"连续 {consecutive_failures} 章抓取失败，任务中止（已抓到的章节保留）"
-                        )
-                else:
-                    existed = idx in existing
-                    if existed:
-                        counts["updated"] += 1
+            try:
+                submit_more()
+                while inflight:
+                    if cancel_event.is_set():
+                        _cancel_job(job_id, counts)
+                        return
+                    entry, future = inflight.popleft()
+                    # 等这一章时也盯着取消：不阻塞到慢请求超时
+                    while not future.done():
+                        if cancel_event.is_set():
+                            _cancel_job(job_id, counts)
+                            return
+                        time.sleep(0.05)
+                    idx, toc_title = entry["idx"], entry["title"]
+                    try:
+                        content = future.result()
+                    except RateLimitError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - 单章失败继续，记录到任务里
+                        counts["failed"] += 1
+                        counts["done"] += 1
+                        consecutive_failures += 1
+                        failed_detail.append({
+                            "idx": idx, "title": toc_title, "error": str(exc)[:300],
+                        })
+                        with db() as conn:
+                            update_job(
+                                conn, job_id, done=counts["done"], failed=counts["failed"],
+                                failed_detail=json.dumps(failed_detail, ensure_ascii=False),
+                                current_idx=idx, current_title=toc_title,
+                            )
+                        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                            raise NovelImportError(
+                                f"连续 {consecutive_failures} 章抓取失败，任务中止（已抓到的章节保留）"
+                            )
                     else:
-                        counts["added"] += 1
-                        existing.add(idx)
-                    counts["done"] += 1
-                    consecutive_failures = 0
-                    with db() as conn:
-                        novel_service.upsert_chapter(conn, novel_id, idx, toc_title,
-                                                     content, entry["url"])
-                        update_job(
-                            conn, job_id, done=counts["done"], added=counts["added"],
-                            updated=counts["updated"], skipped=counts["skipped"],
-                            failed=counts["failed"], current_idx=idx, current_title=toc_title,
-                        )
-
-                if delay > 0 and not _sleep(delay, cancel_event):
-                    _cancel_job(job_id, counts)
-                    return
+                        if content is None:
+                            _cancel_job(job_id, counts)
+                            return
+                        existed = idx in existing
+                        if existed:
+                            counts["updated"] += 1
+                        else:
+                            counts["added"] += 1
+                            existing.add(idx)
+                        counts["done"] += 1
+                        consecutive_failures = 0
+                        with db() as conn:
+                            novel_service.upsert_chapter(conn, novel_id, idx, toc_title,
+                                                         content, entry["url"])
+                            update_job(
+                                conn, job_id, done=counts["done"], added=counts["added"],
+                                updated=counts["updated"], skipped=counts["skipped"],
+                                failed=counts["failed"], current_idx=idx,
+                                current_title=toc_title,
+                            )
+                    submit_more()
+            finally:
+                # 取消 / 中止时不等还在途的请求：最多 workers 个，结果直接丢弃
+                executor.shutdown(wait=False, cancel_futures=True)
 
             elapsed = _format_elapsed(time.time() - started)
             parts = [f"新增 {counts['added']} 章"]
@@ -412,11 +499,13 @@ def run_job(job_id: int, *, delay: float = DEFAULT_DELAY, retries: int = 3,
             _threads.pop(job_id, None)
 
 
-def spawn_job(job_id: int, *, delay: float = DEFAULT_DELAY) -> None:
+def spawn_job(job_id: int, *, delay: float = DEFAULT_DELAY,
+              workers: int = FETCH_WORKERS) -> None:
     """起一个守护线程执行任务；函数立即返回，进度看任务表。"""
     event = threading.Event()
     thread = threading.Thread(
-        target=run_job, args=(job_id,), kwargs={"delay": delay, "cancel_event": event},
+        target=run_job, args=(job_id,),
+        kwargs={"delay": delay, "workers": workers, "cancel_event": event},
         name=f"novel-import-{job_id}", daemon=True,
     )
     with _registry_lock:

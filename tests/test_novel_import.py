@@ -1,5 +1,6 @@
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -69,6 +70,28 @@ class FakeClient:
         self.closed = True
 
 
+class SlowConcurrentClient(FakeClient):
+    """模拟慢响应并统计同时在途的请求数，用来验证小并发抓取。"""
+
+    def __init__(self, pages, delay=0.06):
+        super().__init__(pages)
+        self.delay = delay
+        self.active = 0
+        self.max_active = 0
+        self._lock = threading.Lock()
+
+    def get(self, url):
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            time.sleep(self.delay)
+            return super().get(url)
+        finally:
+            with self._lock:
+                self.active -= 1
+
+
 class ImportBase(unittest.TestCase):
     def setUp(self):
         (ROOT / "data").mkdir(parents=True, exist_ok=True)
@@ -103,7 +126,7 @@ class ImportWorkerTest(ImportBase):
         job_id = self.new_job()
         titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
         client = FakeClient(self.make_pages(titles))
-        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
 
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
@@ -122,12 +145,12 @@ class ImportWorkerTest(ImportBase):
     def test_skip_mode_does_not_refetch_existing_chapters(self):
         titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
         first = FakeClient(self.make_pages(titles, seed="旧"))
-        ni.run_job(self.new_job("skip"), delay=0, client_factory=lambda: first)
+        ni.run_job(self.new_job("skip"), delay=0, workers=1, client_factory=lambda: first)
 
         job_id = self.new_job("skip")
         changed = self.make_pages(titles, seed="新")
         second = FakeClient(changed)
-        ni.run_job(job_id, delay=0, client_factory=lambda: second)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: second)
 
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
@@ -145,7 +168,7 @@ class ImportWorkerTest(ImportBase):
                    client_factory=lambda: FakeClient(self.make_pages(titles, seed="旧")))
         job_id = self.new_job("overwrite")
         client = FakeClient(self.make_pages(titles, seed="新"))
-        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
 
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
@@ -161,7 +184,7 @@ class ImportWorkerTest(ImportBase):
         titles = ["第一章 开始", "第二章 继续", "第三章 结束"]
         job_id = self.new_job("skip")
         failing = FakeClient(self.make_pages(titles), fail_urls=[f"{BOOK_URL}/2.html"])
-        ni.run_job(job_id, delay=0, client_factory=lambda: failing)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: failing)
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
             novel = novels.get_novel(conn, job["novel_id"])
@@ -175,7 +198,7 @@ class ImportWorkerTest(ImportBase):
         # 重新提交并选 skip：只补抓缺失的第 2 章
         job2 = self.new_job("skip")
         retry = FakeClient(self.make_pages(titles))
-        ni.run_job(job2, delay=0, client_factory=lambda: retry)
+        ni.run_job(job2, delay=0, workers=1, client_factory=lambda: retry)
         with db.db() as conn:
             job2_row = ni.get_job(conn, job2)
             idxs = [c["idx"] for c in novels.list_chapters(conn, novel["id"])]
@@ -206,24 +229,25 @@ class ImportWorkerTest(ImportBase):
         event = threading.Event()
 
         def on_get(url):
-            if url == f"{BOOK_URL}/1.html":
-                event.set()  # 第 1 章抓到后请求取消；下一轮循环开头生效
+            if url == f"{BOOK_URL}/2.html":
+                event.set()  # 第 1 章已落库、开始抓第 2 章时请求取消
 
         client = FakeClient(pages, on_get=on_get)
-        ni.run_job(job_id, delay=0, client_factory=lambda: client, cancel_event=event)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client, cancel_event=event)
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
             idxs = [c["idx"] for c in novels.list_chapters(conn, job["novel_id"])]
         self.assertEqual(job["status"], "cancelled")
-        self.assertEqual((job["done"], job["added"]), (1, 1))
+        # 第 2 章已在途并成功返回，会照常入库；之后不再发起新请求
+        self.assertEqual((job["done"], job["added"]), (2, 2))
         self.assertIn("已取消", job["message"])
-        self.assertEqual(idxs, [1])
-        self.assertNotIn(f"{BOOK_URL}/2.html", client.requested)
+        self.assertEqual(idxs, [1, 2])
+        self.assertNotIn(f"{BOOK_URL}/3.html", client.requested)
 
     def test_index_failure_marks_job_failed(self):
         job_id = self.new_job()
         client = FakeClient({}, fail_urls=[BOOK_URL])
-        ni.run_job(job_id, delay=0, client_factory=lambda: client)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
         with db.db() as conn:
             job = ni.get_job(conn, job_id)
         self.assertEqual(job["status"], "failed")
@@ -261,6 +285,73 @@ class ImportWorkerTest(ImportBase):
         self.assertEqual(row["failed_detail"], "[]")
         self.assertEqual(row["finished_at"], "")
         self.assertEqual(row["current_idx"], 0)
+
+
+class ImportConcurrencyTest(ImportBase):
+    def test_small_concurrency_speeds_up_and_keeps_order(self):
+        titles = [f"第{i}章" for i in range(1, 7)]
+        job_id = self.new_job("skip")
+        client = SlowConcurrentClient(self.make_pages(titles), delay=0.06)
+        ni.run_job(job_id, delay=0, workers=3, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"])
+            chapters = novels.list_chapters(conn, novel["id"])
+        self.assertEqual((job["status"], job["done"], job["added"], job["failed"]),
+                         ("done", 6, 6, 0))
+        self.assertEqual([c["idx"] for c in chapters], [1, 2, 3, 4, 5, 6])
+        self.assertGreaterEqual(client.max_active, 2)  # 确实并发在途
+        self.assertLessEqual(client.max_active, 3)     # 并发上限受 workers 约束
+
+    def test_rate_limit_status_stops_job_without_retrying(self):
+        job_id = self.new_job("overwrite")
+        pages = self.make_pages(["第一章", "第二章", "第三章"])
+
+        class RateLimitedClient(FakeClient):
+            def __init__(self, mapping):
+                super().__init__(mapping)
+                self.calls = []
+
+            def get(self, url):
+                self.calls.append(url)
+                if url == BOOK_URL:
+                    return FakeResponse(pages[url])
+                return FakeResponse("too many requests", status=429)
+
+        client = RateLimitedClient(pages)
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+            novel = novels.get_novel(conn, job["novel_id"]) if job["novel_id"] else None
+            chapter_count = len(novels.list_chapters(conn, novel["id"])) if novel else 0
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("429", job["message"])
+        self.assertIn("访问限制", job["message"])
+        # 404/429 不重试，也不继续请求后面的章节
+        self.assertEqual(client.calls, [BOOK_URL, f"{BOOK_URL}/1.html"])
+        self.assertEqual(chapter_count, 0)
+
+    def test_rate_limit_on_index_aborts_without_retry(self):
+        job_id = self.new_job()
+
+        class BlockedClient:
+            def __init__(self):
+                self.calls = 0
+
+            def get(self, url):
+                self.calls += 1
+                return FakeResponse("forbidden", status=403)
+
+            def close(self):
+                pass
+
+        client = BlockedClient()
+        ni.run_job(job_id, delay=0, workers=1, client_factory=lambda: client)
+        with db.db() as conn:
+            job = ni.get_job(conn, job_id)
+        self.assertEqual(job["status"], "failed")
+        self.assertIn("403", job["message"])
+        self.assertEqual(client.calls, 1)
 
 
 class ImportRouteTest(ImportBase):
