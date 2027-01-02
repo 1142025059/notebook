@@ -7734,6 +7734,7 @@ def novel_detail(request: Request, novel_id: int):
         if novel is None:
             return redirect("/novels")
         chapters = novel_service.list_chapters(conn, novel_id)
+        size_bytes = novel_service.novel_size_bytes(conn, novel_id)
     total_words = sum(c["word_count"] for c in chapters)
     last_idx = novel["last_chapter_idx"] if chapters else 0
     current = next((c for c in chapters if c["idx"] == last_idx), None)
@@ -7741,7 +7742,9 @@ def novel_detail(request: Request, novel_id: int):
         current = chapters[0] if chapters else None
     resume_idx = current["idx"] if current else 0
     return page(request, "novel_detail.html", novel=novel, chapters=chapters,
-                total_words=total_words, resume_idx=resume_idx,
+                total_words=total_words, size_bytes=size_bytes,
+                size_text=novel_service.format_size(size_bytes),
+                resume_idx=resume_idx,
                 resume_title=current["title"] if current else "",
                 has_progress=bool(novel["last_chapter_idx"] and current))
 

@@ -31,6 +31,7 @@
     <div class="novel-stats">
       <span class="novel-stat"><b>{{ chapters|length }}</b> 章</span>
       <span class="novel-stat"><b>{{ total_words }}</b> 字</span>
+      <span class="novel-stat" title="本地正文与封面占用（{{ size_bytes }} 字节）"><b>{{ size_text }}</b></span>
       {% if novel.source_url %}
       <a class="novel-stat novel-source" href="{{ novel.source_url }}" target="_blank" rel="noopener noreferrer">来源：51书城</a>
       {% endif %}

@@ -55,6 +55,16 @@ def count_words(text: str) -> int:
     return len(re.sub(r"\s+", "", text or ""))
 
 
+def format_size(num_bytes: int) -> str:
+    """把字节数格式化成人类可读的体积（1024 进制）。"""
+    value = float(max(0, num_bytes or 0))
+    for unit in ("B", "KB", "MB", "GB"):
+        if value < 1024 or unit == "GB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+        value /= 1024
+    return f"{value:.1f} GB"
+
+
 def split_paragraphs(text: str) -> list[str]:
     """把正文按行拆成段落，丢掉空行。"""
     return [line.strip() for line in (text or "").splitlines() if line.strip()]
@@ -402,6 +412,21 @@ def list_chapters(conn, novel_id: int) -> list[dict]:
         (novel_id,),
     ).fetchall()
     return [dict(r) for r in rows]
+
+
+def novel_size_bytes(conn, novel_id: int) -> int:
+    """本书本地占用：章节标题与正文的 UTF-8 字节数 + 封面文件大小。"""
+    row = conn.execute(
+        "SELECT COALESCE(SUM(LENGTH(CAST(title AS BLOB)) + LENGTH(CAST(content AS BLOB))), 0) "
+        "AS size_bytes FROM novel_chapters WHERE novel_id = ?",
+        (novel_id,),
+    ).fetchone()
+    total = int(row["size_bytes"]) if row else 0
+    novel = get_novel(conn, novel_id)
+    cover = resolve_cover_path(novel["cover_path"]) if novel else None
+    if cover is not None:
+        total += cover.stat().st_size
+    return total
 
 
 def get_chapter(conn, novel_id: int, idx: int):

@@ -145,6 +145,23 @@ class NovelServiceTest(NovelTestBase):
             novels.set_progress(conn, nid, 1)
             self.assertEqual(novels.get_novel(conn, nid)["last_chapter_idx"], 1)
 
+    def test_format_size_and_novel_size_bytes(self):
+        self.assertEqual(novels.format_size(0), "0 B")
+        self.assertEqual(novels.format_size(512), "512 B")
+        self.assertEqual(novels.format_size(2048), "2.0 KB")
+        self.assertEqual(novels.format_size(3 * 1024 * 1024), "3.0 MB")
+
+        with db.db() as conn:
+            nid = novels.upsert_novel(conn, title="书")
+            novels.upsert_chapter(conn, nid, 1, "第一章", "正文内容")
+            expected = len("第一章".encode()) + len("正文内容".encode())
+            self.assertEqual(novels.novel_size_bytes(conn, nid), expected)
+            cover = self.files / str(nid) / "cover.jpg"
+            cover.parent.mkdir(parents=True, exist_ok=True)
+            cover.write_bytes(b"12345")
+            novels.update_cover(conn, nid, cover.relative_to(ROOT).as_posix())
+            self.assertEqual(novels.novel_size_bytes(conn, nid), expected + 5)
+
     def test_cover_path_must_stay_inside_novels_dir(self):
         self.files.mkdir(parents=True, exist_ok=True)
         inside = self.files / "1" / "cover.jpg"
@@ -195,6 +212,10 @@ class NovelRouteTest(NovelTestBase):
         self.assertIn("第二节：继续", r.text)
         self.assertIn("开始阅读", r.text)
         self.assertIn("简介第一行", r.text)
+        with db.db() as conn:
+            expected = novels.format_size(novels.novel_size_bytes(conn, self.nid))
+        self.assertIn("本地正文与封面占用", r.text)
+        self.assertIn(f"<b>{expected}</b>", r.text)
         # 未读时没有进度
         self.assertEqual(self.client.get(f"/novels/{self.nid}/read/1").status_code, 200)
         r = self.client.get(f"/novels/{self.nid}")
