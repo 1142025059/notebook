@@ -7723,14 +7723,10 @@ def novel_import_new(request: Request):
     if mode not in novel_import.ALLOWED_MODES:
         mode = "skip"
     form_url = request.query_params.get("url", "")
-    with db() as conn:
-        site = novel_import.site_key(form_url) if form_url else None
-        active = novel_import.active_job(conn, site) if site else novel_import.active_job(conn)
     return page(request, "novel_import_form.html",
                 form_url=form_url,
                 form_mode=mode,
                 form_limit=request.query_params.get("limit", ""),
-                active_job=novel_import.job_payload(active) if active else None,
                 note=request.query_params.get("note", ""),
                 error=request.query_params.get("error", ""))
 
@@ -7789,11 +7785,6 @@ async def novel_import_create(request: Request):
     if not book_url:
         return fail("请填写书页链接")
     with db() as conn:
-        active = novel_import.active_job(conn, novel_import.site_key(book_url))
-        if active is not None:
-            return fail("该站点已有导入任务正在进行，等它结束或先取消再提交；其他站点可同时导入",
-                        status=409, active_job_id=active["id"],
-                        active_job_url=f"/novels/imports/{active['id']}")
         try:
             job_id = novel_import.create_job(conn, book_url, mode, limit=limit)
         except novel_import.NovelImportError as exc:
@@ -7866,10 +7857,6 @@ async def novel_import_resume(request: Request, job_id: int):
             return redirect("/novels/imports")
         if job["status"] in ("pending", "running"):
             return redirect(f"/novels/imports/{job_id}")
-        active = novel_import.active_job(conn, novel_import.site_key(job["url"]))
-        if active is not None:
-            return redirect(f"/novels/imports/{job_id}?" + urlencode(
-                {"error": f"同站点任务 #{active['id']} 正在进行，等它结束或先停止再重试"}))
         novel_import.reset_job_for_resume(conn, job_id, clear_limit=full)
     novel_import.spawn_job(job_id)
     note = ("已改为导入整本，已抓到的章节会自动跳过" if full
@@ -7888,10 +7875,6 @@ def novel_sync(novel_id: int):
         if not source_url:
             return redirect(f"/novels/{novel_id}?" + urlencode(
                 {"error": "这本书没有来源链接，无法同步更新"}))
-        active = novel_import.active_job(conn, novel_import.site_key(source_url))
-        if active is not None:
-            return redirect(f"/novels/imports/{active['id']}?" + urlencode(
-                {"note": "该站点已有导入任务在进行，已跳转到进行中的任务"}))
         try:
             job_id = novel_import.create_job(conn, source_url, "skip", limit=0)
         except novel_import.NovelImportError as exc:

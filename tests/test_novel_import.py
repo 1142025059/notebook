@@ -505,31 +505,25 @@ class ImportRouteTest(ImportBase):
         self.assertEqual(job["mode"], "overwrite")
         self.assertEqual(job["status"], "pending")
 
-    def test_only_one_active_job_and_invalid_url(self):
-        first = self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
-                                 follow_redirects=False)
-        self.assertEqual(first.status_code, 303)
-        second = self.client.post("/novels/imports", data={"url": "https://example.com/other",
-                                                           "mode": "skip"},
-                                  follow_redirects=False)
-        self.assertEqual(second.status_code, 303)
-        self.assertIn("/novels/imports/1", second.headers["location"])
-        self.assertIn("error=", second.headers["location"])
+    def test_accepts_multiple_jobs_and_rejects_invalid_url(self):
+        # 后端接受所有合法提交（同站点多任务由站点级限速器统一节流，不在这里拒绝）
+        with patch.object(ni, "spawn_job"):
+            first = self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                                     follow_redirects=False)
+            self.assertEqual(first.status_code, 303)
+            self.assertIn("/novels/imports/1", first.headers["location"])
+            second = self.client.post("/novels/imports",
+                                      data={"url": BOOK_URL + "2", "mode": "skip"},
+                                      follow_redirects=False)
+            self.assertEqual(second.status_code, 303)
+            self.assertIn("/novels/imports/2", second.headers["location"])
+            r = self.client.post("/novels/imports", json={"url": "https://example.com/other"},
+                                 headers={"Accept": "application/json"})
+            self.assertEqual(r.status_code, 201)
+            self.assertEqual(r.json()["job_id"], 3)
         with db.db() as conn:
-            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
+            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 3)
 
-        # JSON 路径：已有任务在跑返回 409，并给出进行中任务的地址
-        r = self.client.post("/novels/imports", json={"url": "https://example.com/other"},
-                             headers={"Accept": "application/json"})
-        self.assertEqual(r.status_code, 409)
-        body = r.json()
-        self.assertFalse(body["ok"])
-        self.assertEqual(body["active_job_id"], 1)
-        self.assertEqual(body["active_job_url"], "/novels/imports/1")
-
-        # 把进行中的任务结束掉，再验证非法链接
-        with db.db() as conn:
-            ni.update_job(conn, 1, status="done")
         r = self.client.post("/novels/imports", data={"url": "ftp://x", "mode": "skip"},
                              follow_redirects=False)
         self.assertEqual(r.status_code, 303)
@@ -540,7 +534,7 @@ class ImportRouteTest(ImportBase):
         self.assertFalse(r.json()["ok"])
         self.assertIn("http", r.json()["error"])
         with db.db() as conn:
-            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 1)
+            self.assertEqual(len(ni.recent_jobs(conn, limit=10)), 3)
 
     def test_shelf_banner_and_badge_when_job_active(self):
         r = self.client.get("/novels")
@@ -628,37 +622,36 @@ class ImportRouteTest(ImportBase):
         self.assertIn("继续导入整本", page.text)
         self.assertEqual(page.text.count('name="full"'), 1)
 
-    def test_resume_route_blocked_by_another_active_job(self):
+    def test_resume_route_allowed_while_other_job_active(self):
         with db.db() as conn:
             running_id = ni.create_job(conn, BOOK_URL, "skip")
             ni.update_job(conn, running_id, status="running")
             failed_id = ni.create_job(conn, "https://example.com/other", "skip")
             ni.update_job(conn, failed_id, status="failed")
+        # 其他任务在跑也允许续传失败任务（后端按站点限速，不做任务级互斥）
         with patch.object(ni, "spawn_job") as spawn:
             r = self.client.post(f"/novels/imports/{failed_id}/resume", follow_redirects=False)
-            spawn.assert_not_called()
+            spawn.assert_called_once_with(failed_id)
         self.assertEqual(r.status_code, 303)
-        self.assertIn("error=", r.headers["location"])
         with db.db() as conn:
-            self.assertEqual(ni.get_job(conn, failed_id)["status"], "failed")
+            self.assertEqual(ni.get_job(conn, failed_id)["status"], "pending")
         # 对已经在跑的任务再点恢复：不重复起线程
         with patch.object(ni, "spawn_job") as spawn:
             r = self.client.post(f"/novels/imports/{running_id}/resume", follow_redirects=False)
             spawn.assert_not_called()
         self.assertEqual(r.status_code, 303)
 
-    def test_import_page_shows_active_job_banner_and_prefill(self):
-        self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
-                         follow_redirects=False)
+    def test_import_page_not_blocked_by_active_job_and_prefill(self):
+        with patch.object(ni, "spawn_job"):
+            self.client.post("/novels/imports", data={"url": BOOK_URL, "mode": "skip"},
+                             follow_redirects=False)
         r = self.client.get("/novels/import")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("已有导入任务在进行", r.text)
-        self.assertIn("/novels/imports/1", r.text)
-        self.assertIn("disabled", r.text)
+        # 导入页不再因为已有任务而禁用表单 / 弹进行中横幅
+        self.assertNotIn("已有导入任务在进行", r.text)
+        self.assertNotIn("disabled", r.text)
 
         # 错误回显时保留刚才填的链接和所选方式
-        with db.db() as conn:
-            ni.update_job(conn, 1, status="done")
         r = self.client.get("/novels/import?" + urlencode({
             "error": "链接格式不对", "url": "https://x/book", "mode": "overwrite",
         }))
@@ -804,17 +797,17 @@ class MultiSourceTest(ImportBase):
                                  headers={"Accept": "application/json"})
             self.assertEqual(second.status_code, 201)
             self.assertNotEqual(first.json()["job_id"], second.json()["job_id"])
-            # 同站点再来一个仍被拦截
+            # 同站点再来一个也照单全收：任务之间不互斥，靠站点级限速器节流
             third = client.post("/novels/imports", json={"url": self.OTHER_URL + "/x"},
                                 headers={"Accept": "application/json"})
-            self.assertEqual(third.status_code, 409)
-            self.assertEqual(third.json()["active_job_id"], second.json()["job_id"])
+            self.assertEqual(third.status_code, 201)
+            self.assertNotEqual(third.json()["job_id"], second.json()["job_id"])
             with db.db() as conn:
-                self.assertEqual(len(ni.active_jobs(conn)), 2)
+                self.assertEqual(len(ni.active_jobs(conn)), 3)
                 r = client.get("/novels")
-                self.assertEqual(r.text.count('data-job-banner='), 2)
-                ni.update_job(conn, 1, status="done")
-                ni.update_job(conn, 2, status="done")
+                self.assertEqual(r.text.count('data-job-banner='), 3)
+                for jid in (1, 2, 3):
+                    ni.update_job(conn, jid, status="done")
             # 不同站点的限速器互不共享
             a = ni.get_limiter("site-a.org", 0.4)
             b = ni.get_limiter("site-b.org", 0.4)

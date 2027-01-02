@@ -502,15 +502,16 @@ class NovelShelfRouteTest(NovelTestBase):
             self.assertEqual(job["chapter_limit"], 0)
             spawn.assert_called_once_with(job["id"])
 
-        # 同站点已有任务时跳到进行中的任务，不新建
+        # 同站点已有任务在跑时同步也照常建任务（由站点级限速器统一节流）
         with db.db() as conn:
             running_id = ni.create_job(conn, "https://example.com/other", "skip")
             ni.update_job(conn, running_id, status="running")
         with patch("app.novel_import.spawn_job") as spawn:
             r = self.client.post(f"/novels/{self.in_id}/sync", follow_redirects=False)
-            spawn.assert_not_called()
-        self.assertEqual(r.status_code, 303)
-        self.assertIn(f"/novels/imports/{running_id}", r.headers["location"])
+            self.assertEqual(r.status_code, 303)
+            self.assertIn("/novels/imports/", r.headers["location"])
+            self.assertNotIn(f"/novels/imports/{running_id}", r.headers["location"])
+            spawn.assert_called_once()
 
     def test_sync_without_source_url_redirects_with_error(self):
         with patch("app.novel_import.spawn_job") as spawn:

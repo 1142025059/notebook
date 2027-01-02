@@ -17,26 +17,15 @@
 
 {{ ui.toasts([('ok', note), ('err', error)]) }}
 
-{% if active_job %}
-<a class="novel-job-banner" href="/novels/imports/{{ active_job.id }}"
-   data-job-banner="{{ active_job.id }}" data-job-status="{{ active_job.status }}">
-  <span class="novel-job-dot" aria-hidden="true"></span>
-  <span>已有导入任务在进行：{% if active_job.title %}《{{ active_job.title }}》{% else %}新书{% endif %}，
-    <b data-banner-done>{{ active_job.done }}</b> / <b data-banner-total>{{ active_job.total or '…' }}</b> 章（<span data-banner-percent>{{ active_job.percent_text }}</span>%）</span>
-  <span class="novel-job-link push-right">查看进度 ›</span>
-</a>
-{% endif %}
-
 <form class="card import-form" method="post" action="/novels/imports" data-import-form>
   <div class="import-field">
     <label for="import-url">书页链接</label>
     <input id="import-url" type="url" name="url" value="{{ form_url }}" required
            autocomplete="off" spellcheck="false"
-           placeholder="https://www.51shucheng.net/wangluo/guzhenren"
-           {% if active_job %}disabled{% endif %}>
+           placeholder="https://www.51shucheng.net/wangluo/guzhenren">
   </div>
 
-  <fieldset class="import-mode-field" {% if active_job %}disabled{% endif %}>
+  <fieldset class="import-mode-field">
     <legend>重复章节怎么处理</legend>
     <div class="import-mode-options">
       <label class="import-mode-card{% if form_mode == 'skip' %} is-active{% endif %}">
@@ -53,15 +42,13 @@
   <div class="import-field import-limit-field">
     <label for="import-limit">只导入前 N 章（选填）</label>
     <input id="import-limit" type="number" name="limit" min="1" max="10000" step="1"
-           value="{{ form_limit }}" placeholder="留空则导入整本"
-           {% if active_job %}disabled{% endif %}>
+           value="{{ form_limit }}" placeholder="留空则导入整本">
   </div>
 
   <div class="import-form-error" data-import-error role="alert" hidden></div>
 
   <div class="import-form-foot">
-    <button class="btn primary import-submit" type="submit" data-busy-text="提交中…"
-            {% if active_job %}disabled{% endif %}>开始导入</button>
+    <button class="btn primary import-submit" type="submit" data-busy-text="提交中…">开始导入</button>
   </div>
 </form>
 {% endblock %}
